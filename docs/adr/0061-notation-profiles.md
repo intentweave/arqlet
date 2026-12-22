@@ -9,13 +9,15 @@ Relates to: [ADR 0011](0011-notations-as-adapters-and-label-constraints.md) (not
 
 Hosts ask for diagrams of a known kind: a type diagram from code, a block diagram of a vehicle's software, a state machine, an activity. ADR 0011 settled that the engine does not switch on a notation's name. What is missing is a place for what a notation needs and the engine must not know: which shape a node kind has, which rows it shows, how an edge kind ends, which options give a good picture. Today a host collects this in code (the three viewer presets cover the style only). Every host would redo it.
 
-Not wanted: a UML mode, an AUTOSAR mode, a full modelling tool. The type diagrams meant here are language-near: they show what the code says (member compartments that fold, the base type and interfaces compact at the head, interfaces as lollipops, a member shown as an association or a collection association from its row), always derived from code, not edited as a model.
+Not wanted: a UML mode, an AUTOSAR mode, a full modelling tool. The type diagrams meant here are language-near: they show what the code says (member compartments that fold, the base type and interfaces compact at the head, a used interface as a dashed `uses` edge, a member shown as an association or a collection association from its row), always derived from code, not edited as a model.
 
 ## 2. Decision: three layers
 
 1. **The engine** knows generic building blocks only: nodes, rows (and compartments of rows), ports with side and order, containers, nets, edge kinds, directions, lenses, drill-down, labels. It never switches behaviour on a notation's name (ADR 0011). A feature that a profile needs is a generic feature with its own acceptance criteria, not a mode.
-2. **Notation profiles** are data, shipped by Arqlet (package of the viewer side), like `STYLE_PRESETS` but wider (section 4). A host applies a profile and may override any part of it.
+2. **Notation profiles** are data, shipped by Arqlet in packages of their own (owner decision, 2026-12-22), like `STYLE_PRESETS` but wider (section 4). A host applies a profile and may override any part of it.
 3. **Extractors** per source (code, models) stay with the host, or are optional separate tools like `tools/intentweave-export`. They produce the graph (node kinds, edge kinds, rows) the profile talks about. They are never in the engine and never in a core crate.
+
+**Profiles are templates, not diagram types.** Arqlet has no diagram type of its own: a block diagram, for example, is layered placement with declared ports, containers and nets. A profile only combines building blocks; the format is public, so a host builds its own diagram types or styles from the same building blocks, and the profiles Arqlet ships are examples of that format, not a closed list. The test of the building blocks is that a host's own profile never needs an engine change. SysML v2 takes the same stance: it defines standard views (General, Interconnection, Action Flow, State Transition, Sequence, Geometry, Grid, Browser; Part 1, 9.2.20, Table 34) and allows user-defined views beyond them (8.2.3.26), and a view node has any number of textual or graphical compartments (8.2.3.1).
 
 A profile names kinds that an extractor writes. It does not read sources. The contract between layers 2 and 3 is the kind vocabulary of the profile (section 6 lists it per profile).
 
@@ -28,7 +30,7 @@ A profile names kinds that an extractor writes. It does not read sources. The co
 | Ports with side, order, fixed ports, forwarded ports, nets | Exists or planned: block diagrams #769, #1136 to #1143. |
 | One label per edge, placed off nodes | Exists (`edgeLabels`, `LabelSpec`, anchor #772). |
 | Labels at the two ends of an edge (role, multiplicity) | Missing. #1151. |
-| Arrowhead and line style | One filled triangle, a colour, `dash`, `flow` (#1108). Hollow triangle, diamond, lollipop missing. #1152. |
+| Arrowhead and line style | One filled triangle, a colour, `dash`, `flow` (#1108). Hollow triangle, diamond, open arrow for `uses` missing. #1152. |
 | A row becomes an edge and back | Missing. #1153. |
 | Style rules by kind (`[kind=..]`, `auto`) | Exists (`createStyle`). |
 | Profile format, validation, types | Missing. #1154. |
@@ -45,11 +47,12 @@ JSON, versioned, validated, with a hand-written `.d.ts`. Parts, all optional exc
   "nodeKinds": {
     "class":     {"shape": "box", "compartments": [{"id": "fields", "title": "Fields", "folded": false}, {"id": "methods", "title": "Methods", "folded": true}],
                   "head": ["baseType", "interfaces"], "icon": "class"},
-    "interface": {"shape": "box", "lollipop": true, "compartments": [{"id": "methods"}]}
+    "interface": {"shape": "box", "compartments": [{"id": "methods"}]}
   },
   "edgeKinds": {
     "inherits":   {"head": "triangle-hollow", "line": "solid", "setsDirection": true},
     "implements": {"head": "triangle-hollow", "line": "dashed", "setsDirection": true},
+    "uses":       {"head": "arrow-open", "line": "dashed"},
     "uses":       {"head": "open", "line": "dashed", "setsDirection": false},
     "has":        {"tail": "diamond", "head": "open", "endLabels": true}
   },
@@ -76,7 +79,7 @@ Rules:
 | A dependency-injection framework such as Spring | beans, injection points (constructor, field), contexts, aspects | Beans as nodes; context as container; injection as `injects` edge from the injection point's row (row port) to the bean; aspects as a node kind with `advises` edges (dashed); a lens per context; drill-down context, bean, injection points. |
 | Classic AUTOSAR | software components (SWCs), sender-receiver and client-server ports, runnables, compositions, delegation connectors | Block diagram (#769, #1136 to #1143): SWC as box, composition as container; ports fixed on the sides with fixed order (#1136), provided and required distinguished by the port's side and glyph; assembly connector as net or edge; delegation connector as a forwarded port through the container border (#1139); runnables as rows. |
 | Adaptive AUTOSAR | services, service interfaces, executables, machines, deployment | Service graph: executables as nodes, service interfaces as ports or nodes, `provides`/`requires` edges; a deployment lens that groups executables by machine (container per machine, by a lens grouping, #753). |
-| C (and much embedded C++): a time-sliced scheduler | a central scheduler that calls functions in recurring time slices (for example 1 ms, 10 ms, 100 ms) in a fixed order; shared variables or signals that the functions read and write | A **scheduler diagram** (its own profile): one lane per time slice in the order of its period (swimlanes, #1115), the called functions as nodes in call order (a `calls next` edge kind that sets the main direction), shared variables as nodes with `reads` and `writes` edges (as the rule dependency preset); findings as an overlay (#1008): a variable written in a slower slice and read in a faster one, a read before the write within one cycle, a variable written in two slices; a lens per slice, drill-down slice, function, variables. The architecture is often the strongest structure of such code, more than its types. |
+| C (and much embedded C++): a time-sliced scheduler | a central scheduler that calls functions in recurring time slices (for example 1 ms, 10 ms, 100 ms) in a fixed order; shared variables or signals that the functions read and write | A **scheduler diagram**: at its core a time series of the functions the scheduler calls; it becomes interesting when it also shows the data communication between them. A profile over building blocks: one lane per time slice in the order of its period (swimlanes, #1115), the called functions as nodes in call order (a `calls next` edge kind that sets the main direction), shared variables as nodes with `reads` and `writes` edges (as the rule dependency preset); findings as an overlay (#1008): a variable written in a slower slice and read in a faster one, a read before the write within one cycle, a variable written in two slices; a lens per slice, drill-down slice, function, variables. The architecture is often the strongest structure of such code, more than its types. |
 | State machines | states, transitions | Section 5.1. |
 | Activities | actions, flows | Section 5.1. |
 
@@ -92,21 +95,21 @@ Reference for concepts and names is SysML v2 (the newer OMG standard), whose sem
 | transition with trigger, guard, effect | Edge; a label `trigger [guard] / effect` (middle label). |
 | initial, final, choice, fork, join, decision, merge | Small node kinds with shape (disc, bar, diamond); fork and join as bars with ports. |
 | action succession | Edge kind `succession`, sets the main direction. |
-| item flow | Edge kind `flow`, label with the item type, different line. |
-| parts, ports, interfaces | Nodes, ports, `connects` edges or nets (as the block diagram profile). |
+| flow (flow usage; a message is a flow usage, a streaming flow too) | Edge kind `flow`, label with the payload type, different line. |
+| parts, ports, interfaces | Nodes, ports, `connects` edges or nets (as the block diagram profile). An interface in SysML v2 is a connection between two ports, with a role name and a multiplicity at each end (8.2.3.14); there is no lollipop (that was SysML v1 and UML). End labels: #1151. |
 
 Graphically the SysML v2 state and action notation stays close to UML (rounded states, pseudostates, fork bars), so the profiles draw what UML readers know. The profiles use the SysML v2 names only; a UML naming variant (a table of display names) is added when a host asks for it, not before (owner decision, 2026-12-22).
 
 Possible extractor sources, on the host side: the SysML v2 textual notation and the Systems Modeling API.
 
-**Verification status.** Public OMG pages could not be reached for this draft (the specification site refused the request); a web search found vendor documentation and OMG issue entries only. What those secondary sources support: a state has entry, do and exit behaviour; a transition has a trigger (an accept), a guard (a Boolean expression) and an effect; on a transition the source's exit runs first, then the effect, then the target's entry; behaviour keywords specialise KerML `Behavior`. **To be checked against the OMG specifications (SysML v2 and KerML, and the Systems Modeling API and Services):** the exact names of the concepts above (definition and usage, succession, item flow), that fork, join, decision and merge are the control nodes of actions, that the graphical notation keeps the UML shapes, that KerML is the semantic foundation, the existence and scope of the textual notation and of the API, and the UML name variants. Statecharts: #1007.
+**Verification status.** Checked against the SysML v2.0 Part 1 language specification (OMG formal/2026-03-02): state and action definitions and usages (`state def`, `action def`), the owned entry, do and exit actions of a state (7.18), successions, flow usages (messages and streaming flows are flow usages; "item flow" survives only in passing), fork, join, decision and merge nodes, port and interface definitions, KerML as the foundation, the textual notation, the graphical notation and its standard views (9.2.20), including swimlanes in action flows and lifelines in the sequence view. Not in that document: the Systems Modeling API and Services (a separate specification); its scope as an extractor source is to be checked when a host needs it. Statecharts: #1007.
 
 ## 6. The first profiles Arqlet ships
 
 Proposal, in this order of need:
 
 1. **type diagram** (section 5, first two rows). Needs #1150 to #1153.
-2. **block diagram** (classic AUTOSAR fits; also hardware and electrical blocks). Needs #769, #1136 to #1143.
+2. **block diagram** (classic AUTOSAR fits; also hardware and electrical blocks; the SysML v2 interconnection view). Not a diagram type of its own: layered placement, declared ports, containers and nets. Needs #1136 to #1143.
 3. **scheduler diagram** (C and embedded C++ with a time-sliced scheduler). Needs swimlanes #1115 and the findings overlay #1008; the extractor (scheduler tables, call order, reads and writes of shared variables) stays with the host.
 4. **state machine** (SysML v2 names). Needs #1150, #1007.
 5. **activity** (SysML v2 actions). Needs swimlanes #1115 for partitions.
@@ -132,11 +135,12 @@ Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in it
 
 ## 9. Open questions
 
-1. Where do profiles live: in `packages/viewer` beside the style modules, or in their own package? (Sketch: own module in the viewer package, tree-shaken, #1131.)
-2. Is `lollipop` a shape of the node (the interface is drawn as a small disc on a stem) or of the edge end (`implements` ends in a disc)? Proposal: the edge end (#1152), with a node kind that shrinks to a disc when all its members are folded.
+1. Decided (2026-12-22): profiles live in packages of their own, not in the viewer.
+2. Decided (2026-12-22): no lollipop (SysML v1 and UML only); a used interface is a dashed `uses` edge, an interface between ports a connection with end labels.
 3. Does the profile carry the extractor's kind vocabulary as a schema the validator can check a graph against? Proposal: later, optional.
 4. Fold state: per profile default only, or also remembered in the session across lens changes?
 5. Decided (2026-12-22): no UML naming variant until a host asks for one.
 6. Which of the SysML v2 names are stable enough to ship (section 5.1 verification)?
-8. Scheduler diagram: is a time axis needed beside the lanes (functions placed by their offset within the cycle, a timeline per period), or are lanes in call order enough for the first version?
+8. Scheduler diagram: a time series needs a building block the engine lacks, placement along one axis by a host-given coordinate (time) with lanes on the other; data communication between calls then is edges between those placed nodes, as messages between lifelines in the SysML v2 sequence view. First version with lanes in call order, the time axis when a host needs it?
+9. Is the profile format enough for a host's own diagram types without engine changes? To be shown by one profile written outside Arqlet's packages (a test or an example).
 7. Order: type diagram first (largest demand) or block diagram (its building blocks exist already)?
