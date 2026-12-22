@@ -1581,6 +1581,10 @@ pub struct RouteConflict {
 #[derive(Debug, Clone)]
 pub struct Resolved {
     pub table: ids::Table,
+    /// Provisional (#528): the table of the graph's edge ids by position, which validation built to check them unique, kept for
+    /// whoever indexes the same edge list next (`PatchCache::edge_table`). For the list validated; a caller that drops edges
+    /// afterwards (`resolved_source`) does not use it.
+    pub edge_table: ids::Table,
     pub parent: Vec<Option<usize>>,
     pub ends: Vec<(Option<usize>, Option<usize>)>,
 }
@@ -1781,6 +1785,7 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
     }
     Ok(collect.then(|| Resolved {
         table: nodes.into_table(),
+        edge_table: edges.into_table(),
         parent: parents,
         ends,
     }))
@@ -3103,6 +3108,7 @@ impl GraphIndex {
             table,
             parent,
             ends,
+            ..
         } = found;
         let ends: Vec<_> = if ends.len() == graph.edges.len() {
             ends
@@ -8253,7 +8259,19 @@ mod validate_tests {
                 // Validated with the unresolved edge, as an import does, then the graph without it.
                 let mut with: Graph = serde_json::from_value(value.clone()).unwrap();
                 with.nodes = graph.nodes.clone();
-                validate_resolved(&with).unwrap()
+                let found = validate_resolved(&with).unwrap();
+                // (#528) The table of the edge ids that validation built is the list's, by position.
+                for (at, e) in with.edges.iter().enumerate() {
+                    assert_eq!(
+                        found.edge_table.get(&e.id, |p| with.edges[p].id.as_str()),
+                        Some(at)
+                    );
+                }
+                assert_eq!(
+                    found.edge_table.get("e9", |p| with.edges[p].id.as_str()),
+                    None
+                );
+                found
             };
             let graph = std::sync::Arc::new(graph);
             let made = GraphIndex::resolved(graph.clone(), found);
