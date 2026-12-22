@@ -91,7 +91,7 @@ let clearHover = null;
  * A scene. `view` = {before (an earlier scene, to count the boxes that kept their place), refused (the refusal's answer), hits (node ids)}.
  * Returns `{geometry, summary, text}`.
  */
-export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet, grouped, hulls = false, note}) {
+export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet, hulls = false, note, grouped}) {
   // Hover path (#984, stage 1): what comes before and after the box or line under the pointer, from this scene alone.
   clearHover?.(); clearHover = null; canvas.classList.remove('lw-hp-on');
   const onHover = target => {

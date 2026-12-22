@@ -3,6 +3,7 @@
   "budgetBytes": 16900000,
   "allow": [
     {"text": "100 nodes", "record": "apps/demo/tour.json: step import, the request's limit (the other steps on the object send the same limit)"},
-    {"text": "150 nodes", "record": "apps/demo/tour.json: step lenses, the request's nodeBudget"}
+    {"text": "150 nodes", "record": "apps/demo/tour.json: step lenses, the request's nodeBudget"},
+    {"text": "400 nodes", "record": "apps/demo/tour.json: step galaxy, the request's nodeBudget"}
   ]
 }
