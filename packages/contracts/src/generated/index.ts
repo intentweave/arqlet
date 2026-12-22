@@ -192,6 +192,7 @@ export * from './StoredChain';
 export * from './StoredLaneOffset';
 export * from './StoredLink';
 export * from './StoredPortOffset';
+export * from './Swimlanes';
 export * from './TraceAnswer';
 export * from './Trunks';
 export * from './ValidationRecord';
