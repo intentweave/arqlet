@@ -12,6 +12,10 @@ export interface RenderSvgOptions {
   highlight?: Iterable<string>;
   /** Provisional (#1065): a text whose drawn size (font size times `scale`) is below `minSize` is left out (leaf names, rows, glyph names, edge labels); a container's title below `containerMinSize` (default 0.6 times `minSize`). Names stay in the accessible name. */
   labels?: {minSize: number; containerMinSize?: number};
+  /** Provisional (#1108): flowing routes: dashes that move along each route from its source to its target, in place of arrowheads (`{speed, dash}`: the base speed in units per second, capped, and the pattern; `true` for the defaults). Routes of a net (`trunks`) are not animated. Under `prefers-reduced-motion` (or `reducedMotion: true`) nothing moves: the dashes stand still and the arrowhead stays. The animation rules are embedded as a `<style>` element; under a strict content security policy, add `FLOW_CSS` (flow.js) to the page's style sheet. */
+  flow?: boolean | {speed?: number; dash?: string};
+  /** Provisional (#1108): overrides the `prefers-reduced-motion` media query for `flow`. */
+  reducedMotion?: boolean;
   /** Compare with the previous drawing and keep unchanged elements (needs a real DOM). Default `false`. */
   keyed?: boolean;
   /** Document used to create elements; default `host.ownerDocument`. */

@@ -146,6 +146,8 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 #top[data-sheet="signal"] svg.hero-svg[data-sheet="volt"], #top[data-sheet="volt"] svg.hero-svg[data-sheet="signal"] { display: none; }
 .stage svg:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 .style-toggle { display: flex; gap: 8px; margin: 8px 0 0; padding: 0 12px; }
+/* Flowing edges (#1108): the rules of packages/viewer/flow.js (FLOW_CSS; a test compares them), here because the page's content security policy has no inline style element. */
+.lw-flow{animation:lw-flow var(--lw-flow-duration,1s) linear infinite}@keyframes lw-flow{to{stroke-dashoffset:calc(-1 * var(--lw-flow-period,15))}}@media (prefers-reduced-motion:reduce){.lw-flow{animation:none}}
 .stage .summary { margin: 8px 0 0; font-size: 13px; max-height: 6.5em; overflow: auto; }
 .beat { min-height: 130vh; padding-top: 18vh; outline: none; }
 .beat:last-child { min-height: 80vh; }

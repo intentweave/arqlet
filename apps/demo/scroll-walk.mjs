@@ -95,14 +95,14 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const state = () => evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); const bs = [...document.querySelectorAll('#${id} .style-toggle button')];
           return {routes: !!s?.querySelector('g.overview-edges'), liquid: !!g, pressed: bs.map(b => b.getAttribute('aria-pressed')), active: document.activeElement?.dataset?.style ?? null, swap: !!s?.classList.contains('swap')}; })())`).then(JSON.parse);
         const off = await state();
-        check(off.routes && !off.liquid && off.pressed.join() === 'true,false', `${id}: the toggle is off by default and the rounded routes are drawn (${JSON.stringify(off)})`);
+        check(off.routes && !off.liquid && off.pressed.join() === 'true,false,false', `${id}: the toggle is off by default and the rounded routes are drawn (${JSON.stringify(off)})`);
         // By keyboard: focus the second button and press Enter.
         await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').focus()`);
         await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
         await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
         await sleep(reduced ? 100 : 300);
         const on = await state();
-        check(on.liquid && !on.routes && on.pressed.join() === 'false,true' && on.active === 'liquid', `${id}: Enter on the focused toggle switches to the liquid style (${JSON.stringify(on)})`);
+        check(on.liquid && !on.routes && on.pressed.join() === 'false,true,false' && on.active === 'liquid', `${id}: Enter on the focused toggle switches to the liquid style (${JSON.stringify(on)})`);
         if (reduced) check(!on.swap, `${id}: reduced motion: the switch is instant (no fade class)`);
       }
       const lq = await evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); if (!g) return null;
@@ -127,6 +127,47 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         await sleep(200);
         const back = await evaluate(`!!document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-edges') && !document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-liquid')`);
         check(back, `${id}: the toggle back gives the rounded routes again`);
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').click()`);
+        await sleep(200);
+        // Flowing edges (#1108): the faint lines of the liquid style flow from the source to the target (the dashes move, a CSS animation), or with reduced motion stand
+        // still (no animation, static dashes, a small arrowhead for the direction). Only the pairs with one direction flow.
+        const fl = await evaluate(`(async () => JSON.stringify(await (async () => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'); const ps = [...s.querySelectorAll('g.overview-liquid path.faint, g.overview-liquid line.faint')];
+          const flowing = ps.filter(p => p.classList.contains('lw-flow')), dashed = ps.filter(p => p.getAttribute('stroke-dasharray')), arrows = ps.filter(p => p.getAttribute('marker-end')), oneWay = ps.length, both = ps.filter(p => p.dataset.way === 'both'), pairs = new Set(both.map(p => [p.dataset.a, p.dataset.b].join()));
+          const a = flowing[0]; const off = () => a ? getComputedStyle(a).strokeDashoffset : null; const o1 = off(); await new Promise(r => setTimeout(r, 250)); const o2 = off();
+          return {oneWay, bothLines: both.length, bothPairs: pairs.size, bothFrom: new Set(both.map(p => p.dataset.a + '|' + p.dataset.b + '|' + p.dataset.from)).size, total: ps.length, flowing: flowing.length, dashed: dashed.length, arrows: arrows.length, animated: flowing.filter(p => getComputedStyle(p).animationName === 'lw-flow' && p.getAnimations().length > 0).length, moved: o1 !== o2, anyAnimation: ps.filter(p => p.getAnimations().length > 0).length}; })()))()`).then(JSON.parse);
+        if (reduced) check(fl.total > 0 && fl.flowing === 0 && fl.anyAnimation === 0 && fl.dashed === fl.oneWay && fl.dashed === fl.arrows && !fl.moved, `${id}: reduced motion: the faint lines stand still (no animation), ${fl.dashed} static dashed lines with an arrowhead (${JSON.stringify(fl)})`);
+        else check(fl.flowing === fl.oneWay && fl.animated === fl.flowing && (fl.flowing === 0 || fl.moved) && fl.arrows === 0, `${id}: the faint lines flow: ${fl.flowing} of ${fl.total} animated, the dash offset moves (${JSON.stringify(fl)})`);
+        // Pairs with edges both ways (decision of 2026-12-22): two lines each, one per direction, from different sources.
+        check(fl.bothPairs > 0 && fl.bothLines === 2 * fl.bothPairs && fl.bothFrom === fl.bothLines, `${id}: ${fl.bothPairs} faint pairs with edges both ways are drawn as ${fl.bothLines} lines, one per direction`);
+        // Hierarchical bundling (#1109): the third choice, by keyboard (focus, Enter), one strand per edge from its source disc to its target disc, in the colour of the
+        // source, 1.5 px, under the discs, flowing like the faint lines (or still with an arrowhead), and Space on the first button goes back to the rounded routes.
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=bundled]').focus()`);
+        await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
+        await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+        await sleep(reduced ? 150 : 400);
+        const bd = await evaluate(`(async () => JSON.stringify(await (async () => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-bundled'); if (!g) return null;
+          const discs = new Map([...s.querySelectorAll('circle.disc')].map(c => [c.dataset.nodeId, {x: +c.getAttribute('cx'), y: +c.getAttribute('cy'), r: +c.getAttribute('r')}]));
+          const ps = [...g.children]; let onSource = 0, onTarget = 0, trimmed = 0, missing = 0, finite = 0; const both = [];
+          for (const p of ps) { const a = discs.get(p.dataset.source), b = discs.get(p.dataset.target); if (!a || !b) { missing++; continue; }
+            const n = p.getTotalLength(), q0 = p.getPointAtLength(0), q1 = p.getPointAtLength(n);
+            if (Math.abs(Math.hypot(q0.x - a.x, q0.y - a.y) - a.r) < 0.01 * a.r + 0.01) onSource++; if (Math.abs(Math.hypot(q1.x - b.x, q1.y - b.y) - b.r) < 0.01 * b.r + 0.01) onTarget++; if (p.dataset.trimmed === 'true') trimmed++; if (p.dataset.bothWays === 'true') both.push(p); if (Number.isFinite(n) && n > 0) finite++; }
+          const flowing = ps.filter(p => p.classList.contains('lw-flow')), o = () => flowing[0] ? getComputedStyle(flowing[0]).strokeDashoffset : null; const o1 = o(); await new Promise(r => setTimeout(r, 250));
+          const bs = [...document.querySelectorAll('#${id} .style-toggle button')];
+          const bothSplit = both.filter(p => both.some(q => q !== p && q.dataset.source === p.dataset.target && q.dataset.target === p.dataset.source && q.getAttribute('d') !== p.getAttribute('d'))).length;
+          return {strands: ps.length, onSource, onTarget, trimmed, bothWays: both.length, bothSplit, missing, finite, colours: new Set(ps.map(p => p.getAttribute('stroke'))).size, width: g.getAttribute('stroke-width'), opacity: Number(ps[0]?.getAttribute('stroke').split(',')[3]?.replace(')', '')),
+            discsAfter: [...s.children].indexOf(s.querySelector('circle.disc')) > [...s.children].indexOf(g), others: s.querySelectorAll('g.overview-edges, g.overview-liquid').length,
+            flowing: flowing.length, animated: flowing.filter(p => p.getAnimations().length > 0).length, moved: o() !== o1, arrows: ps.filter(p => p.getAttribute('marker-end')).length, anyAnimation: ps.filter(p => p.getAnimations().length > 0).length,
+            pressed: bs.map(b => b.getAttribute('aria-pressed')), active: document.activeElement?.dataset?.style ?? null, text: /Connections \\(\\d+ edges, each from its source to its target\\)/.test(document.querySelector('#${id} .text').textContent)}; })()))()`).then(JSON.parse);
+        check(bd && bd.pressed.join() === 'false,false,true' && bd.active === 'bundled' && bd.others === 0, `${id}: Enter on the focused third button switches to the bundled style (${JSON.stringify(bd)})`);
+        check(bd && bd.strands > 0 && bd.missing === 0 && bd.trimmed > 0 && bd.onSource >= bd.trimmed && bd.onTarget >= bd.trimmed && bd.bothWays > 0 && bd.bothSplit === bd.bothWays && bd.finite === bd.strands && bd.colours >= 2 && bd.width === '1.5' && bd.opacity > 0.2 && bd.opacity < 0.8 && bd.discsAfter && bd.text,
+          `${id}: bundled: ${bd?.strands} strands, ${bd?.trimmed} cut at the boundaries of their source and target discs (${bd?.onSource} start, ${bd?.onTarget} end on a boundary), ${bd?.bothWays} strands of pairs with edges both ways (${bd?.bothSplit} with their own offset partner), ${bd?.colours} source colours, 1.5 px, opacity ${bd?.opacity}, under the discs, directions in words in the text view`);
+        if (reduced) check(bd && bd.flowing === 0 && bd.anyAnimation === 0 && bd.arrows === bd.strands && !bd.moved, `${id}: reduced motion: the strands stand still, each with an arrowhead`);
+        else check(bd && bd.flowing === bd.strands && bd.animated === bd.strands && bd.moved && bd.arrows === 0, `${id}: the strands flow (${bd?.animated} animated, the dash offset moves)`);
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=rounded]').focus()`);
+        await send('Input.dispatchKeyEvent', {type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' '});
+        await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32});
+        await sleep(200);
+        check(await evaluate(`!!document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-edges') && !document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-bundled')`), `${id}: Space on the first button gives the rounded routes again`);
         await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').click()`);
         await sleep(200);
       }
@@ -250,6 +291,55 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     } catch (error) {
       fail(`${label}, ${id} transition: ${error.message}`);
     }
+  }
+
+  // --- The organic beat of `strategies` (#1107, #1110): the groups are soft hulls under the edges and boxes, every member lies inside its hull (the corners of its box,
+  // by the browser's own hit test), no frame is drawn there, and the edges are curves (the sampled curve has diagonal segments, the orthogonal routes of the other beats have none).
+  try {
+    await load('strategies'); await until(async () => (await beatOf('strategies')) === '0' && !(await busy('strategies')) && (await cameraOf('strategies')).length > 0, `${label}: strategies b0`, 90000);
+    const drawn = () => evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#strategies svg.drawing:not([hidden])'); if (!s) return null;
+      const diagonal = [...s.querySelectorAll('polyline[data-route-id]')].filter(l => l.getAttribute('points').trim().split(/\\s+/).map(p => p.split(',').map(Number)).some((p, i, all) => i && Math.abs(p[0] - all[i - 1][0]) > 0.5 && Math.abs(p[1] - all[i - 1][1]) > 0.5)).length;
+      const hulls = [...s.querySelectorAll('path.bubble-hull')];
+      const layer = s.querySelector('g.bubble-hulls');
+      const members = hulls.map(h => (h.dataset.members || '').split(' ').filter(Boolean));
+      const missed = [];
+      hulls.forEach((h, k) => { for (const id of members[k]) { const r = s.querySelector('g[data-node-id="' + CSS.escape(id) + '"] rect'); if (!r) { missed.push(id + ' (no box)'); continue; }
+        const b = r.getBBox(); for (const [x, y] of [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]]) if (!h.isPointInFill(new DOMPoint(x, y))) { missed.push(h.dataset.hullId + ':' + id); break; } } });
+      const first = [...s.children].find(c => !['defs', 'title', 'desc'].includes(c.localName));
+      const frames = [...s.querySelectorAll('[data-container-id]:not(text):not(.lw-header)')].filter(f => f.getAttribute('stroke') !== 'none').length;
+      // Hulls of different top-level groups do not overlap (the outline of one, sampled along its length, is not inside the other); the title boxes do not intersect and each lies inside its own hull.
+      const top = hulls.filter(h => h.dataset.depth === '0'); let overlaps = 0;
+      for (const a of top) for (const b of top) if (a !== b) { const n = a.getTotalLength(); let hit = false; for (let d = 0; d < n && !hit; d += 5) { const p = a.getPointAtLength(d); if (b.isPointInFill(new DOMPoint(p.x, p.y))) hit = true; } if (hit) overlaps++; }
+      const titles = [...s.querySelectorAll('text[data-container-id][data-title-free]')].map(t => ({id: t.dataset.containerId, box: t.getBBox(), free: t.dataset.titleFree === 'true'}));
+      let titleHits = 0, titleOut = 0;
+      for (let i = 0; i < titles.length; i++) { const a = titles[i].box; const h = hulls.find(x => x.dataset.hullId === titles[i].id);
+        if (h && ![[a.x, a.y], [a.x + a.width, a.y], [a.x, a.y + a.height], [a.x + a.width, a.y + a.height]].every(([x, y]) => h.isPointInFill(new DOMPoint(x, y)))) titleOut++;
+        for (let j = i + 1; j < titles.length; j++) { const b = titles[j].box; if (a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height) titleHits++; } }
+      return {routes: s.querySelectorAll('polyline[data-route-id]').length, diagonal, hulls: hulls.length, missed, under: layer === first, frames, overlaps, topHulls: top.length, titles: titles.length, titleHits, titleOut, titlesFree: titles.filter(t => t.free).length,
+        outside: hulls.reduce((a, h) => a + Number(h.dataset.outside), 0), strays: hulls.reduce((a, h) => a + Number(h.dataset.strays), 0), summary: document.querySelector('#strategies .summary').textContent};
+    })())`).then(JSON.parse);
+    const layered = await drawn();
+    check(layered && layered.hulls === 0 && layered.frames >= 6 && layered.diagonal === 0, `strategies b0: layered keeps its frames and orthogonal routes (${layered?.frames} frames, ${layered?.diagonal} routes with a diagonal)`);
+    await goBeat('strategies', 1); await sleep(400);
+    const organic = await drawn();
+    check(organic.hulls >= 6 && organic.frames === 0 && organic.under, `strategies b1: ${organic.hulls} hulls replace the frames, under the edges and boxes (${organic.frames} frames drawn)`);
+    check(organic.missed.length === 0 && organic.outside === 0, `strategies b1: every member box lies inside its hull (${organic.missed.slice(0, 4).join(', ') || 'none missed'})`);
+    check(organic.strays <= 3, `strategies b1: boxes of other groups inside a hull are few (${organic.strays})`);
+    check(organic.diagonal >= organic.routes * 0.4, `strategies b1: the edges are curves (${organic.diagonal} of ${organic.routes} routes have a diagonal segment)`);
+    check(/soft hull/.test(organic.summary), 'strategies b1: the summary says what the hulls are');
+    check(organic.topHulls >= 4 && organic.overlaps === 0, `strategies b1: ${organic.overlaps} overlaps between the ${organic.topHulls} top-level hulls`);
+    check(organic.titles >= 8 && organic.titleHits === 0 && organic.titleOut === 0 && organic.titlesFree === organic.titles, `strategies b1: ${organic.titles} titles, ${organic.titleHits} intersecting pairs, ${organic.titleOut} not inside their hull, ${organic.titlesFree} in free space`);
+    check(!/hull/i.test(layered.summary), `strategies b0: the summary does not describe hulls ("${layered.summary.slice(0, 80)}")`);
+    await goBeat('strategies', 2); await sleep(400);
+    const octi = await drawn();
+    check(octi.hulls === 0 && octi.frames >= 6, `strategies b2: octilinear keeps its frames (${octi.frames})`);
+    check(!/hull/i.test(octi.summary) && /octilinear/i.test(octi.summary), `strategies b2: the summary matches the octilinear drawing, not the hulls ("${octi.summary.slice(0, 120)}")`);
+    await shot('strategies-octilinear');
+    await goBeat('strategies', 1); await sleep(400);
+    await shot('strategies-organic');
+  } catch (error) {
+    fail(`${label}, strategies hulls: ${error.message}`);
   }
 
   // --- The requests of each section, counted at the worker, on a fresh load of each.
