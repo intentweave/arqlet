@@ -36,11 +36,10 @@ export const metroSheet = () => {
   };
 };
 
-/** The metro preset for a drawing without buses (provisional): thick coloured lines by edge kind with arrowheads, the boxes with a heavier outline. */
+/** The metro preset for a drawing without buses (provisional): thick coloured lines by edge kind with arrowheads. */
 export const metroLinksSheet = () => {
   const base = metroSheet();
   const kinds = {data: 'var(--line-2)', call: 'var(--line-1)', event: 'var(--line-5)'};
   return {...base, rules: [...base.rules,
-    ...Object.entries(kinds).map(([kind, colour]) => ({selector: `edge[kind=${kind}]`, style: {stroke: colour, arrow: colour, width: 5, opacity: 1}})),
-    {selector: 'leaf', style: {strokeWidth: 3}}]};
+    ...Object.entries(kinds).map(([kind, colour]) => ({selector: `edge[kind=${kind}]`, style: {stroke: colour, arrow: colour, width: 5, opacity: 1}}))]};
 };

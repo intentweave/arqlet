@@ -265,9 +265,9 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
       const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
       const visible = () => evaluate(`JSON.stringify([...${stage(id)}.querySelectorAll('svg.drawing:not([hidden])')].map(s => [s.dataset.drawing, s.dataset.glide ?? '', s.querySelectorAll('g[data-node-id]').length, s.getAttribute('viewBox')]))`).then(JSON.parse);
-      const sent = await count(op);
+      const sent = await count(op); let during = sent;
       await at(0.8); await sleep(400);
-      let now = await visible();
+      let now = await visible(); during = await count(op);
       if (reduced) {
         check(now.length === 1 && now[0][0] !== 'transition', `${id}: reduced motion draws no intermediate scene between the beats (${now[0]?.[0]})`);
       } else {
@@ -288,12 +288,14 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);
         await at(0.8); await sleep(300);
         check((await visible())[0][1] === first[1], `${id}: the same position gives the same frame (scrolling back plays it in reverse)`);
+        // Counted before the scroll back toward the section above, which may start that section's own prefetch (swimlanes follows grouping).
+        during = await count(op);
         await shot(`transition-${id}`);
         await at(0.2); await sleep(400);
         const rest = await visible();
         check(rest.length === 1 && rest[0][0] !== 'transition', `${id}: at rest before the window the drawing is beat 0's (${rest[0]?.[0]})`);
       }
-      check((await count(op)) === sent, `${id}: no ${op} request during the transition (the answer of beat 1 was prefetched)`);
+      check(during === sent, `${id}: no ${op} request during the transition (the answer of beat 1 was prefetched; ${sent} before, ${during} after)`);
     } catch (error) {
       fail(`${label}, ${id} transition: ${error.message}`);
     }

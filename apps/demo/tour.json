@@ -271,7 +271,7 @@
           }
         },
         {
-          "caption": "The same octilinear drawing in the metro style (a provisional preset of the viewer): the links drawn as thick coloured lines, one colour for each kind of edge, the boxes with a heavier outline. Nothing is laid out again; only the look changes.",
+          "caption": "The same octilinear drawing in the metro style (a provisional preset of the viewer): the links drawn as thick coloured lines, one colour for each kind of edge. Nothing is laid out again; only the look changes.",
           "show": {
             "scene": 5,
             "style": "metro"
