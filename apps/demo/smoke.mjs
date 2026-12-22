@@ -144,6 +144,25 @@ for (const step of tour.steps) {
     const ctx = (i, extra = {}) => ({scene: first[i].scene, sheet: {}, dataset: graph, answers: first, ...extra});
     const callDecor = decorate('callGraph', ctx(1));
     assert.equal(callDecor.preset, 'callGraph'); assert.equal(callDecor.scene, callScene, 'the decoration does not touch the scene');
+    // The meta information of the functions: parameters with types, async flag, namespace and the calls received (the sum of the incoming counts, 1 for the entry) are in the data,
+    // the request's rows say them (the same labels as the page's callRows), the async functions have their own kind, and the scene holds every row of every box and a label per call.
+    const {callRows} = await import(pathToFileURL(join(dist, 'diagrams.js')));
+    const incoming = id => calls.edges.filter(e => e.target === id).reduce((sum, e) => sum + e.weight, 0) || 1;
+    const sent = step.requests[0].options.nodeRows, labelled = step.requests[0].options.edgeLabels;
+    for (const n of calls.nodes) {
+      assert.equal(n.calls, incoming(n.id), `${n.id}: the call count is the sum of its incoming calls`);
+      assert.ok(n.module && n.params.length > 0 && typeof n.async === 'boolean', `${n.id}: namespace, parameters and async flag`);
+      assert.ok(n.params.every(p => p.name && p.type), `${n.id}: every parameter has a type`);
+      assert.equal(n.kind, n.async ? 'asyncFunction' : 'function', `${n.id}: the kind says async`);
+      assert.deepEqual(sent[n.id].map(r => [r.id, r.label]), callRows(n).map(r => [r.id, r.label]), `${n.id}: the rows of the request are the data's`);
+      const box = callScene.nodes.find(b => b.id === n.id);
+      assert.deepEqual(box.rows.map(r => r.label), callRows(n).map(r => r.label), `${n.id}: the scene has every row of the box`);
+      for (const r of box.rows) assert.ok(r.bounds.x >= box.bounds.x && r.bounds.x + r.bounds.width <= box.bounds.x + box.bounds.width + 0.5 && r.bounds.y >= box.bounds.y && r.bounds.y + r.bounds.height <= box.bounds.y + box.bounds.height + 0.5, `${n.id}: row ${r.id} is inside its box`);
+    }
+    for (const e of calls.edges) assert.equal(labelled[e.id].text, String(e.weight), `${e.id}: the label is the count`);
+    assert.equal(callScene.labels.filter(l => l.kind !== 'node').length, calls.edges.length, 'every call has its label');
+    assert.equal(callScene.routes.filter(r => r.source === 'visit' && r.target === 'visit').length, 1, 'the self-call is routed once');
+    assert.ok(callDecor.text.some(t => t.includes('Function load: (path: str, strict: bool), ingest, async, called 1 time')), 'the text view lists the meta information');
     // 2. Rule graph: the findings the two queries give are what the graph says (computed here from its edges), and the overlay names elements that exist.
     const rules = parts.rules, writers = id => rules.edges.filter(e => e.kind === 'writes' && e.target === id);
     const conflictOracle = rules.nodes.filter(n => n.kind === 'field' && writers(n.id).length > 1).map(n => n.id).sort();

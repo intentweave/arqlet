@@ -322,6 +322,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     await until(async () => (await drawn())?.preset === 'callGraph', `${label}: callGraph is drawn`, 30000); await sleep(200);
     const calls = await drawn();
     check(calls.preset === 'callGraph' && calls.dashed >= 2 && calls.widths >= 3 && !calls.tableShown, `${id}, beat 0: the call graph's back calls are dashed (${calls.dashed} of ${calls.lines}) and its calls have ${calls.widths} widths, no table`);
+    // The meta information of the functions: every box has its three rows (name, parameters, namespace and async and calls), the async ones their blue border, each count is written once, and the drawing is inside the stage.
+    const meta = await evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#${id} svg.drawing:not([hidden])'), t = [...s.querySelectorAll('text')].map(x => x.textContent);
+      return {rows: t.filter(x => /^[a-z]+ · (sync|async) · \\d+ calls?$/.test(x)).length, params: t.filter(x => /^\\(.*: .*\\)$/.test(x)).length, asyncRows: t.filter(x => / · async · /.test(x)).length,
+        blue: [...s.querySelectorAll('rect')].filter(r => r.getAttribute('stroke') === '#7aa7d9').length, c240: t.filter(x => x === '240').length, c900: t.filter(x => x === '900').length}; })())`).then(JSON.parse);
+    check(meta.rows === 11 && meta.params === 11 && meta.asyncRows === 3 && meta.blue === 3 && meta.c240 === 1 && meta.c900 === 2, `${id}, beat 0: every function shows its parameters, namespace, sync or async and calls (${JSON.stringify(meta)}), the async ones with a blue border, each count once`);
+    check((await outside(id)).length === 0, `${id}, beat 0: the call graph is inside the stage`);
     await shot('diagram-types-calls');
     await goBeat(id, 1);
     await until(async () => (await drawn())?.preset === 'ruleDependencies', `${label}: ruleDependencies is drawn`, 30000); await sleep(200);

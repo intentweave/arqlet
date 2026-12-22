@@ -102,7 +102,7 @@
   },
   "graphs": {
     "calls": {
-      "defaultDirection": "lr",
+      "defaultDirection": "tb",
       "edges": [
         {
           "id": "c1",
@@ -208,67 +208,198 @@
           "id": "main",
           "kind": "function",
           "label": "main",
-          "parentId": null
+          "parentId": null,
+          "module": "app",
+          "params": [
+            {
+              "name": "argv",
+              "type": "str[]"
+            }
+          ],
+          "async": false,
+          "calls": 1
         },
         {
           "id": "load",
-          "kind": "function",
+          "kind": "asyncFunction",
           "label": "load",
-          "parentId": null
+          "parentId": null,
+          "module": "ingest",
+          "params": [
+            {
+              "name": "path",
+              "type": "str"
+            },
+            {
+              "name": "strict",
+              "type": "bool"
+            }
+          ],
+          "async": true,
+          "calls": 1
         },
         {
           "id": "read_rows",
-          "kind": "function",
+          "kind": "asyncFunction",
           "label": "read_rows",
-          "parentId": null
+          "parentId": null,
+          "module": "ingest",
+          "params": [
+            {
+              "name": "file",
+              "type": "File"
+            },
+            {
+              "name": "limit",
+              "type": "int"
+            }
+          ],
+          "async": true,
+          "calls": 3
         },
         {
           "id": "split",
           "kind": "function",
           "label": "split",
-          "parentId": null
+          "parentId": null,
+          "module": "util",
+          "params": [
+            {
+              "name": "line",
+              "type": "str"
+            },
+            {
+              "name": "sep",
+              "type": "char"
+            }
+          ],
+          "async": false,
+          "calls": 900
         },
         {
           "id": "validate",
           "kind": "function",
           "label": "validate",
-          "parentId": null
+          "parentId": null,
+          "module": "ingest",
+          "params": [
+            {
+              "name": "row",
+              "type": "Row"
+            }
+          ],
+          "async": false,
+          "calls": 900
         },
         {
           "id": "summarize",
           "kind": "function",
           "label": "summarize",
-          "parentId": null
+          "parentId": null,
+          "module": "analysis",
+          "params": [
+            {
+              "name": "rows",
+              "type": "Row[]"
+            }
+          ],
+          "async": false,
+          "calls": 1
         },
         {
           "id": "walk",
           "kind": "function",
           "label": "walk",
-          "parentId": null
+          "parentId": null,
+          "module": "analysis",
+          "params": [
+            {
+              "name": "node",
+              "type": "Node"
+            },
+            {
+              "name": "depth",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 221
         },
         {
           "id": "visit",
           "kind": "function",
           "label": "visit",
-          "parentId": null
+          "parentId": null,
+          "module": "analysis",
+          "params": [
+            {
+              "name": "node",
+              "type": "Node"
+            },
+            {
+              "name": "depth",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 275
         },
         {
           "id": "render",
-          "kind": "function",
+          "kind": "asyncFunction",
           "label": "render",
-          "parentId": null
+          "parentId": null,
+          "module": "app",
+          "params": [
+            {
+              "name": "report",
+              "type": "Report"
+            },
+            {
+              "name": "style",
+              "type": "Style"
+            }
+          ],
+          "async": true,
+          "calls": 1
         },
         {
           "id": "format",
           "kind": "function",
           "label": "format",
-          "parentId": null
+          "parentId": null,
+          "module": "util",
+          "params": [
+            {
+              "name": "value",
+              "type": "num"
+            },
+            {
+              "name": "width",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 100
         },
         {
           "id": "log",
           "kind": "function",
           "label": "log",
-          "parentId": null
+          "parentId": null,
+          "module": "util",
+          "params": [
+            {
+              "name": "msg",
+              "type": "str"
+            },
+            {
+              "name": "level",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 17
         }
       ]
     },

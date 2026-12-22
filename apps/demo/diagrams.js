@@ -8,13 +8,21 @@ import {constraintEdges, decisionTable} from './vendor/viewer/cause-effect.js';
 // The presets are drawn for a dark surface (dark fills); the sheet of a light section has dark text, so the nodes they fill keep a light text in both tones.
 const LIGHT_TEXT = '#f4f7fb';
 const TEXT_ON_FILL = {
-  callGraph: [],
+  // A function that is async has a heavier, blue border (its row also says "async"); the call counts are the engine's edge labels, so the viewer's own count text goes.
+  callGraph: [{selector: 'leaf[kind=asyncFunction]', style: {stroke: '#7aa7d9', strokeWidth: 3}}, {selector: 'leaf', style: {radius: 6}}, {selector: 'edge', style: {count: 'none'}}],
   ruleDependencies: [{selector: 'leaf[kind=rule]', style: {text: LIGHT_TEXT}}, {selector: 'leaf[kind=field]', style: {text: LIGHT_TEXT}}],
   causeEffect: [{selector: 'leaf[kind=cause]', style: {text: LIGHT_TEXT}}, {selector: 'leaf[kind=effect]', style: {text: LIGHT_TEXT}}],
 };
 const withPreset = (sheet, preset) => ({...sheet, rules: [...(sheet.rules ?? []), ...STYLE_PRESETS[preset].rules, ...TEXT_ON_FILL[preset]]});
 const label = (graph, id) => graph.nodes.find(n => n.id === id)?.label ?? id;
 const join = list => list.length < 3 ? list.join(' and ') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+
+/** The rows of a function of the call graph in its box (#1003): its name, its parameters with their types, and its namespace, sync or async, and the calls it receives. */
+export const callRows = node => [
+  {id: 'title', label: node.label},
+  {id: 'params', label: `(${node.params.map(p => `${p.name}: ${p.type}`).join(', ')})`},
+  {id: 'meta', label: `${node.module} · ${node.async ? 'async' : 'sync'} · ${node.calls} ${node.calls === 1 ? 'call' : 'calls'}`},
+];
 
 /** The findings of the rule graph from the answers of the two queries (rows of ids): conflicts (the attribute and the edges that write it) and rules that check nothing. */
 export function ruleFindings(graph, conflictRows, uncheckedRows) {
@@ -33,7 +41,7 @@ const DECOR = {
     const name = r => `${r.source} to ${r.target}`;
     return {scene, sheet: withPreset(sheet, 'callGraph'), nodeCount: graph.nodes.length, preset: 'callGraph',
       summary: `Preset callGraph: ${back.length} of ${scene.routes.length} calls run against the flow and are dashed (${back.map(name).join('; ')}); the width of a call follows its count (${Math.min(...graph.edges.map(e => e.weight))} to ${Math.max(...graph.edges.map(e => e.weight))} calls).`,
-      text: [`Calls with counts: ${scene.routes.map(r => `${name(r)} ${edges[r.id].weight}${r.back ? ' (back)' : ''}`).join('; ')}.`]};
+      text: [...graph.nodes.map(n => `Function ${n.label}: ${callRows(n)[1].label}, ${n.module}, ${n.async ? 'async' : 'sync'}, called ${n.calls} ${n.calls === 1 ? 'time' : 'times'}.`), `Calls with counts: ${scene.routes.map(r => `${name(r)} ${edges[r.id].weight}${r.back ? ' (back)' : ''}`).join('; ')}.`]};
   },
   // #1008: the findings of the host (here two Cypher queries on the snapshot) laid over the rule dependency graph.
   ruleDependencies({scene, sheet, graph, answers, show}) {

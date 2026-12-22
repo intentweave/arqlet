@@ -351,7 +351,7 @@ moves, and without the option the scene has no `back` field. The viewer preset `
 in the accent colour and every route as wide as its weight says (`widthBy: 'weight'`, a provisional edge property: 1.6 for one call,
 logarithmic, at most 9; the default width stops growing at a weight of 7). A static call graph is the graph with `kind: "calls"` edges
 (a count as the edge's `weight`), `defaultDirection: "lr"` or `"tb"`, `markBackEdges: true` and that preset. Lanes by a field, fork and
-join bars and a rank from a time field are not built (see the issue).
+join bars and a rank from a time field are not built (see the issue). A host that labels the calls itself with `edgeLabels` sets `count: 'none'` in the edge style (provisional), so the viewer does not write its own count beside them.
 
 ### One label per bundle, labels switched on in place
 
