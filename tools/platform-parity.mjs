@@ -2517,6 +2517,78 @@ const noEpoch = text => text.replace(/h1\.(\d+\.\d+\.\d+)\.\d+\.(\d+)/g, 'h1.$1.
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${compactCapDiffer ? 'DIFFERENT' : 'same     '} capped compact session (${script.length} requests, ${refused} refusals)${digest ? `  ${hash}` : ''}`);
 }
+// The path a request takes on a session (#1035, provisional): `reportPath: true` adds `pathTaken` (`byKey`, `plain` with its reason, or
+// `flat`). Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native
+// Node module, and each path and reason must be the expected one (a silent fallback to the plain path fails here as well).
+let compactPathDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const [first, second] = base.nodes;
+  const rp = request => ({...request, reportPath: true});
+  const open = form => rp({op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, graphForm: form});
+  // The request, and the path and the reason (a part of it) that it must report.
+  const steps = [
+    [open('compact'), null],
+    [rp({op: 'exportRows', limit: 5}), ['byKey', null]],
+    [rp({op: 'patch', layout: 'defer', patch: {nodes: [{id: 'path-new', kind: first.kind, label: 'n', parentId: null}], edges: [{id: 'path-e', kind: 'calls', source: 'path-new', target: second.id}]}, scene: false}), ['byKey', null]],
+    [rp({op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'renamed'}]}, scene: false}), ['byKey', null]],
+    [rp({op: 'diffRows', base: null, limit: 5}), ['byKey', null]],
+    [rp({op: 'patch', layout: 'now', patch: {changeNodes: [{id: second.id, label: 'again'}]}, scene: false}), ['plain', 'not deferred']],
+    [rp({op: 'patch', layout: 'defer', patch: {removeNodes: ['path-nobody']}, scene: false}), ['plain', 'removeNodes'], 'refused'],
+    [rp({op: 'exportRows', limit: 5, fields: ['label']}), ['plain', 'fields'], 'refused'],
+    [rp({op: 'export'}), ['plain', 'export']],
+  ];
+  const flatSteps = [
+    [open('flat'), null],
+    [rp({op: 'exportRows', limit: 5}), ['flat', null]],
+    [rp({op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'renamed'}]}, scene: false}), ['flat', null]],
+  ];
+  // An import reports no path (it is no write or read of rows); a refused request reports the path it took.
+  const all = [...steps, ...flatSteps];
+  const script = all.map(([request]) => request);
+  const sessions = [steps.length, flatSteps.length];
+  const run = async text => {
+    const answers = [];
+    let at = 0;
+    for (const n of sessions) { answers.push(...(await text(script.slice(at, at + n)))); at += n; }
+    return answers;
+  };
+  const viaWasm = await run(async requests => {
+    const handle = wasmText.open();
+    const out = requests.map(r => wasmText.session(handle, JSON.stringify(r)));
+    wasmText.close(handle);
+    return out;
+  });
+  const viaBinary = [];
+  for (const requests of [script.slice(0, steps.length), script.slice(steps.length)]) {
+    const lines = [{session: 'open'}, ...requests.map(request => ({session: 1, request}))];
+    viaBinary.push(...execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1));
+  }
+  const viaNode = [];
+  if (node) {
+    for (const requests of [script.slice(0, steps.length), script.slice(steps.length)]) {
+      const session = await node.openSession();
+      for (const request of requests) viaNode.push(await session.text(JSON.stringify(request)));
+      await session.close();
+    }
+  }
+  all.forEach(([request, expected, refused], i) => {
+    const answer = JSON.parse(viaWasm[i]);
+    if ((answer.ok === true) === (refused === 'refused')) { compactPathDiffer++; console.error(`compact paths: ${request.op} #${i}: ${refused ? 'not refused' : 'refused'}: ${viaWasm[i].slice(0, 200)}`); }
+    if (expected) {
+      const [path, why] = expected;
+      const taken = answer.pathTaken ?? {};
+      if (taken.path !== path || (why === null ? taken.why !== undefined : !(taken.why ?? '').includes(why))) {
+        compactPathDiffer++; console.error(`compact paths: ${request.op} #${i}: expected ${path} ${why}, took ${JSON.stringify(answer.pathTaken)}`);
+      }
+    }
+    if (noEpoch(viaBinary[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native command and WASM differ: ${request.op} #${i}\n  native ${viaBinary[i].slice(0, 300)}\n  wasm   ${viaWasm[i].slice(0, 300)}`); }
+    if (node && noEpoch(viaNode[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native Node module and WASM differ: ${request.op} #${i}\n  node ${viaNode[i].slice(0, 300)}\n  wasm ${viaWasm[i].slice(0, 300)}`); }
+  });
+  const hash = createHash('sha256').update(viaWasm.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${compactPathDiffer ? 'DIFFERENT' : 'same     '} compact paths (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // Export that leaves the layout pending (#827, provisional): `export` with `layout: "pending"` of a deferred import answers the source
 // graph and the state without a drawing, the session is still pending, a session that loads it lays out on first use, and its
 // scene, search and snapshot equal those of a session that laid out before the export. Every answer text must be the same bytes in
@@ -3956,4 +4028,4 @@ let checkpointDiffer = 0;
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} build checkpoint and resume (${batches.length} batches, split after ${split})${digest ? `  ${createHash('sha256').update(files[0]).digest('hex').slice(0, 16)}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || compactPathDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
