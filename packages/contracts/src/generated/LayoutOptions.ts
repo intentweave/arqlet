@@ -46,14 +46,14 @@ configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in st
  * is kept). The first of them (the leader of a merged route, else the earlier edge) gives text and size; the label's
  * `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
  */
-bundleLabels: boolean, 
+bundleLabels: boolean,
 /**
  * Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
  * before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
  * self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
  * reads the finished drawing: no box and no route moves. Off by default (omitted), so every drawing is unchanged.
  */
-markBackEdges: boolean, portLabels: { [key in string]: LabelSpec },
+markBackEdges?: boolean, portLabels: { [key in string]: LabelSpec },
 /**
  * Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
  */
