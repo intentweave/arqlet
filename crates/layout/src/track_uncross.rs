@@ -8,8 +8,28 @@
 //! the other routes.
 use arqlet_model::StableSort;
 use arqlet_model::{Point, Snapshot};
-use arqlet_scene::metrics::{route_conflicts, route_conflicts_of, DrawEdge, Drawing};
+use arqlet_scene::metrics::{route_conflicts, route_conflicts_replaced, DrawEdge, Drawing};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// A cheap hasher for the cache keys of `improve` (the cache is private, so the order of its entries never shows).
+#[derive(Default)]
+struct Mix(u64);
+impl Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+    }
+    fn write_u128(&mut self, v: u128) {
+        let x = (v as u64) ^ ((v >> 64) as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        self.0 = (x ^ (x >> 29)).wrapping_mul(0xbf58476d1ce4e5b9);
+        self.0 ^= self.0 >> 32;
+    }
+}
 
 const EPS: f64 = 1e-9;
 /// Pairs of segments exchanged at most in one candidate.
@@ -28,6 +48,23 @@ fn cross(a: &Point, b: &Point, c: &Point, d: &Point) -> bool {
     let (d1, d2, d3, d4) = (o(a, b, c), o(a, b, d), o(c, d, a), o(c, d, b));
     ((d1 > EPS && d2 < -EPS) || (d1 < -EPS && d2 > EPS))
         && ((d3 > EPS && d4 < -EPS) || (d3 < -EPS && d4 > EPS))
+}
+
+/// The crossings of two orthogonal routes (`op`, `oq` their orientations), counted up to `limit + 1`: parallel segments do not
+/// cross.
+fn crossings_ortho(p: &[Point], op: &[bool], q: &[Point], oq: &[bool], limit: usize) -> usize {
+    let mut n = 0;
+    for (a, &ha) in p.windows(2).zip(op) {
+        for (b, &hb) in q.windows(2).zip(oq) {
+            if ha != hb && cross(&a[0], &a[1], &b[0], &b[1]) {
+                n += 1;
+                if n > limit {
+                    return n;
+                }
+            }
+        }
+    }
+    n
 }
 
 pub(crate) fn crossings(p: &[Point], q: &[Point]) -> usize {
@@ -75,6 +112,16 @@ pub(crate) fn orientations(p: &[Point]) -> Option<Vec<bool>> {
             }
         })
         .collect()
+}
+
+/// `Some(true)` for a horizontal segment, `Some(false)` for a vertical one, `None` for any other.
+fn axis(w: &[Point]) -> Option<bool> {
+    let (dx, dy) = ((w[0].x - w[1].x).abs(), (w[0].y - w[1].y).abs());
+    match (dx < EPS, dy < EPS) {
+        (false, true) => Some(true),
+        (true, false) => Some(false),
+        _ => None,
+    }
 }
 
 /// The coordinate across segment `i` (the `y` of a horizontal one, the `x` of a vertical one).
@@ -148,9 +195,16 @@ pub(crate) fn conflicts(drawing: &Drawing, id: &str) -> Option<[usize; 6]> {
     ])
 }
 
-/// The conflicts of two routes in one validation, each as in [`conflicts`].
-fn conflicts_pair(drawing: &Drawing, ids: [&str; 2]) -> Option<[[usize; 6]; 2]> {
-    let list = route_conflicts_of(drawing, &ids).ok()?;
+/// The conflicts of the two routes against everything, in the order of the objectives (hits, shared lines, near-node
+/// segments, crossings, near-parallel runs, bends), before and after their points are replaced.
+type Conflicts = [[usize; 6]; 2];
+fn conflicts_replaced(
+    drawing: &Drawing,
+    ids: [&str; 2],
+    new: [&[Point]; 2],
+) -> Option<(Conflicts, Conflicts)> {
+    let (before, after) =
+        route_conflicts_replaced(drawing, &ids, &[(ids[0], new[0]), (ids[1], new[1])]).ok()?;
     let of = |c: &arqlet_scene::metrics::RouteConflicts| {
         [
             c.line_node_hits.len() + c.container_traversals.len(),
@@ -161,7 +215,10 @@ fn conflicts_pair(drawing: &Drawing, ids: [&str; 2]) -> Option<[[usize; 6]; 2]> 
             c.bends,
         ]
     };
-    Some([of(&list[0]), of(&list[1])])
+    Some((
+        [of(&before[0]), of(&before[1])],
+        [of(&after[0]), of(&after[1])],
+    ))
 }
 
 /// One accepted exchange: the edges and the points they had before.
@@ -307,38 +364,64 @@ fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Poi
         .collect();
     // The segments of those routes with their boxes; a segment of a candidate is counted against them once (the same segment
     // comes up in many candidates). A crossing needs overlapping boxes, so the count is the one of the routes' crossings.
-    let mut segments: Vec<([f64; 4], &Point, &Point)> = others
-        .iter()
-        .flat_map(|e| e.points.windows(2))
-        .map(|w| {
-            let b = bbox(w);
-            ([b.0, b.1, b.2, b.3], &w[0], &w[1])
-        })
-        .collect();
-    // Sorted by the left edge; `right[i]` is the largest right edge up to `i`, so the segments that can meet a box lie in a
-    // range found by two binary searches.
-    segments.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
-    let right: Vec<f64> = segments
+    // Horizontal segments of the routes (sorted by their `y`), vertical ones (sorted by their `x`) and the rest (sorted by the
+    // left edge, with the running maximum of the right edges). An axis-parallel segment meets the perpendicular ones in a range
+    // of the sorted order and the rest as before; two parallel ones do not cross.
+    type Seg<'a> = ([f64; 4], &'a Point, &'a Point);
+    let mut horizontal: Vec<Seg> = Vec::new();
+    let mut vertical: Vec<Seg> = Vec::new();
+    let mut rest: Vec<Seg> = Vec::new();
+    for w in others.iter().flat_map(|e| e.points.windows(2)) {
+        let b = bbox(w);
+        let seg = ([b.0, b.1, b.2, b.3], &w[0], &w[1]);
+        match axis(w) {
+            Some(true) => horizontal.push(seg),
+            Some(false) => vertical.push(seg),
+            None => rest.push(seg),
+        }
+    }
+    horizontal.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    vertical.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    rest.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    let right: Vec<f64> = rest
         .iter()
         .scan(f64::NEG_INFINITY, |m, s| {
             *m = m.max(s.0[2]);
             Some(*m)
         })
         .collect();
+    let meets = |b: &[f64; 4], r: &(f64, f64, f64, f64)| {
+        b[0] <= r.2 && b[2] >= r.0 && b[1] <= r.3 && b[3] >= r.1
+    };
     let count_others = |w: &[Point]| -> usize {
         let r = bbox(w);
         let lo = right.partition_point(|&m| m < r.0);
-        let hi = segments.partition_point(|s| s.0[0] <= r.2);
-        segments[lo..hi.max(lo)]
+        let hi = rest.partition_point(|s| s.0[0] <= r.2);
+        let mut n = rest[lo..hi.max(lo)]
             .iter()
-            .filter(|(b, c, d)| {
-                b[0] <= r.2
-                    && b[2] >= r.0
-                    && b[1] <= r.3
-                    && b[3] >= r.1
-                    && cross(&w[0], &w[1], c, d)
-            })
-            .count()
+            .filter(|(b, c, d)| meets(b, &r) && cross(&w[0], &w[1], c, d))
+            .count();
+        // The perpendicular segments: a vertical one lies within `EPS` of its left edge.
+        let (list, key, from, to): (&[Seg], usize, f64, f64) = match axis(w) {
+            Some(true) => (&vertical, 0, r.0, r.2),
+            Some(false) => (&horizontal, 1, r.1, r.3),
+            None => (&[], 0, 0., 0.),
+        };
+        if axis(w).is_none() {
+            n += horizontal
+                .iter()
+                .chain(&vertical)
+                .filter(|(b, c, d)| meets(b, &r) && cross(&w[0], &w[1], c, d))
+                .count();
+        } else {
+            let lo = list.partition_point(|s| s.0[key] < from - EPS);
+            let hi = list.partition_point(|s| s.0[key] <= to);
+            n += list[lo..hi.max(lo)]
+                .iter()
+                .filter(|(b, c, d)| meets(b, &r) && cross(&w[0], &w[1], c, d))
+                .count();
+        }
+        n
     };
     // The counts of the segments the routes have now; a candidate changes few of them.
     let counts = [&ea.points, &eb.points].map(|p| {
@@ -346,33 +429,36 @@ fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Poi
             .map(|w| count_others(w))
             .collect::<Vec<usize>>()
     });
-    let mut cache: HashMap<[u64; 4], usize> = HashMap::new();
-    let mut total = |p: &[Point], q: &[Point], own_now: usize| {
+    // A segment of a candidate is fixed by the exchanges at itself and at its two neighbours (the neighbours' ends move with
+    // it): the count is cached by the route, the segment and those three states (0 for none, else the partner's index + 1).
+    let mut cache: HashMap<u128, usize, BuildHasherDefault<Mix>> = HashMap::default();
+    let mut total = |p: &[Point], q: &[Point], states: [&[u32]; 2], own_now: usize, stop: usize| {
+        // Counts up to `stop` (more is not told apart: only totals below `base` are used).
         let mut n = own_now;
         for (r, route) in [p, q].into_iter().enumerate() {
-            let old = if r == 0 { &ea.points } else { &eb.points };
+            let st = states[r];
             for (k, w) in route.windows(2).enumerate() {
-                if k < counts[r].len()
-                    && route.len() == old.len()
-                    && w[0] == old[k]
-                    && w[1] == old[k + 1]
-                {
-                    n += counts[r][k];
-                    continue;
+                let at = |i: usize| st.get(i).copied().unwrap_or(0);
+                let s3 = [if k > 0 { at(k - 1) } else { 0 }, at(k), at(k + 1)];
+                n += if s3[0] | s3[1] | s3[2] == 0 {
+                    counts[r][k]
+                } else {
+                    let key = (u128::from(s3[0]) << 96)
+                        | (u128::from(s3[1]) << 64)
+                        | (u128::from(s3[2]) << 32)
+                        | ((k as u128) << 1)
+                        | r as u128;
+                    *cache.entry(key).or_insert_with(|| count_others(w))
+                };
+                if n >= stop {
+                    return n;
                 }
-                let key = [
-                    w[0].x.to_bits(),
-                    w[0].y.to_bits(),
-                    w[1].x.to_bits(),
-                    w[1].y.to_bits(),
-                ];
-                n += *cache.entry(key).or_insert_with(|| count_others(w));
             }
         }
         n
     };
     let own = crossings(&ea.points, &eb.points);
-    let base = total(&ea.points, &eb.points, own);
+    let base = total(&ea.points, &eb.points, [&[], &[]], own, usize::MAX);
     let mut found: Vec<(usize, Vec<Point>, Vec<Point>)> = Vec::new();
     // The sets of disjoint exchanges of one size, in a fixed order; `visit` says whether to go on.
     fn walk(
@@ -400,25 +486,32 @@ fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Poi
         true
     }
     let mut screened = 0usize;
+    let (mut pa, mut pb) = (Vec::new(), Vec::new());
+    let (mut sa, mut sb) = (vec![0u32; oa.len()], vec![0u32; ob.len()]);
     'sizes: for size in 1..=MAX_SWAPS {
         let mut chosen: Vec<(usize, usize)> = Vec::new();
         let more = walk(0, size, &pairs, &mut chosen, &mut |set| {
             screened += 1;
-            let (mut pa, mut pb) = (ea.points.clone(), eb.points.clone());
+            pa.clone_from(&ea.points);
+            pb.clone_from(&eb.points);
+            sa.iter_mut().for_each(|x| *x = 0);
+            sb.iter_mut().for_each(|x| *x = 0);
             for &(i, j) in set {
                 let h = oa[i];
                 let (va, vb) = (across(&ea.points, i, h), across(&eb.points, j, h));
                 set_across(&mut pa, i, h, vb);
                 set_across(&mut pb, j, h, va);
+                sa[i] = j as u32 + 1;
+                sb[j] = i as u32 + 1;
             }
             // The aim is the crossing of the pair itself; the others are counted for the candidates that remove some of it.
-            let now = crossings_upto(&pa, &pb, own);
+            let now = crossings_ortho(&pa, &oa, &pb, &ob, own);
             if now > own {
                 return screened < BUDGET;
             }
-            let count = total(&pa, &pb, now);
+            let count = total(&pa, &pb, [&sa, &sb], now, base);
             if count < base {
-                found.push((count, pa, pb));
+                found.push((count, pa.clone(), pb.clone()));
             }
             screened < BUDGET
         });
@@ -438,20 +531,6 @@ fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Poi
         }
         s
     };
-    // The segments' boxes of every route near the pair are looked at per candidate: a route is near when a segment of it
-    // lies within `REACH` of a segment of the old or the new routes.
-    let near = |old: &[&[Point]], other: &DrawEdge| -> bool {
-        let boxes: Vec<(f64, f64, f64, f64)> = old
-            .iter()
-            .flat_map(|p| p.windows(2).map(|w| bbox(w)))
-            .collect();
-        other.points.windows(2).any(|w| {
-            let o = bbox(w);
-            boxes.iter().any(|b| {
-                o.0 <= b.2 + REACH && o.2 >= b.0 - REACH && o.1 <= b.3 + REACH && o.3 >= b.1 - REACH
-            })
-        })
-    };
     for (_, pa, pb) in found.into_iter().take(CHECKED) {
         if !keeps_stubs(&ea.points, &pa) || !keeps_stubs(&eb.points, &pb) {
             continue;
@@ -459,15 +538,31 @@ fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Poi
         let (pa, pb) = (simplified(pa), simplified(pb));
         // Conflicts of the two routes depend on the nodes and on the routes near them only: a drawing of those.
         let reach: [&[Point]; 4] = [&ea.points, &eb.points, &pa, &pb];
-        let near_edges: Vec<&DrawEdge> =
-            others.iter().copied().filter(|e| near(&reach, e)).collect();
+        // The boxes of the segments of the old and the new routes; a route is near when a segment of it lies within `REACH`.
+        let boxes: Vec<(f64, f64, f64, f64)> =
+            reach.iter().flat_map(|p| p.windows(2).map(bbox)).collect();
+        let near_edges: Vec<&DrawEdge> = others
+            .iter()
+            .copied()
+            .filter(|e| {
+                e.points.windows(2).any(|w| {
+                    let o = bbox(w);
+                    boxes.iter().any(|b| {
+                        o.0 <= b.2 + REACH
+                            && o.2 >= b.0 - REACH
+                            && o.1 <= b.3 + REACH
+                            && o.3 >= b.1 - REACH
+                    })
+                })
+            })
+            .collect();
         let ends: BTreeSet<&str> = [ea, eb]
             .into_iter()
             .chain(near_edges.iter().copied())
             .flat_map(|e| [e.source.as_str(), e.target.as_str()])
             .collect();
         let reach_boxes: Vec<(f64, f64, f64, f64)> = reach.iter().map(|p| bbox(p)).collect();
-        let mut sub = Drawing {
+        let sub = Drawing {
             // Every container (a parent must be there), the ends of the routes and the leaves they can reach.
             nodes: drawing
                 .nodes
@@ -492,15 +587,11 @@ fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Poi
             track_spacing: drawing.track_spacing,
             buses: drawing.buses.clone(),
         };
-        let Some([ba, bb]) = conflicts_pair(&sub, [&ea.id, &eb.id]) else {
+        let Some(([ba, bb], [na, nb])) = conflicts_replaced(&sub, [&ea.id, &eb.id], [&pa, &pb])
+        else {
             continue;
         };
         let was = sum(&ba, &bb);
-        sub.edges[0].points = pa.clone();
-        sub.edges[1].points = pb.clone();
-        let Some([na, nb]) = conflicts_pair(&sub, [&ea.id, &eb.id]) else {
-            continue;
-        };
         let now = sum(&na, &nb);
         // Crossings strictly fewer, every other conflict not more.
         if now[3] < was[3] && (0..6).all(|k| k == 3 || now[k] <= was[k]) {
