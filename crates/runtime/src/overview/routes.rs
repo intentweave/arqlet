@@ -15,10 +15,6 @@
 //! It starts with the obstacles the straight line meets and adds the ones a detour runs into, a few rounds at most. Crossings
 //! between routes are not minimised here; they are measured (`benchmarks/results/overview-routes-*.md`).
 //!
-//! The obstacles a route can meet are found through a uniform grid over the discs, built once per answer (`Grid`): a route tests the
-//! shapes whose cells its segments pass, not every child of the containers it lies in. The candidates come back in the order of
-//! the full scan (parent's place among the holders, then index), so the search and its tie-breaks are the same as without the grid.
-//!
 //! A self-loop is a small loop inside its own shape. Edges between the same two nodes (either direction) share one route, reversed
 //! for the opposite direction. Pure, sequential and in the order of the edges, so the answer is the same for any `threads`.
 
@@ -56,90 +52,8 @@ type Point = [f64; 2];
 
 struct Shapes<'a> {
     o: &'a Overview,
-    grid: Grid,
-}
-
-/// Most cells per side of the grid, and most cells a shape is listed in (a bigger one is kept in `big` and tested by every query).
-const GRID_SIDE: usize = 512;
-const BIG_CELLS: usize = 64;
-/// The grown box of a shape, so that nothing within `MARGIN` of its disc is missed (rounding of the cell numbers).
-const GRID_PAD: f64 = MARGIN + 1e-6;
-
-/// Uniform grid over the boxes of the discs, grown by `GRID_PAD`. A query gives a superset of the shapes whose disc comes within
-/// `MARGIN` of a segment; the caller applies the exact test.
-struct Grid {
-    min: Point,
-    cell: f64,
-    side: [usize; 2],
-    cells: Vec<Vec<u32>>,
-    big: Vec<u32>,
-}
-
-impl Grid {
-    /// A grid over the discs `(id, x, y, r)`; a disc with a negative radius (a shape cut from the answer) is left out.
-    fn new(discs: &[(u32, f64, f64, f64)]) -> Grid {
-        let n = discs.len();
-        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for &(_, x, y, r) in discs.iter().filter(|d| d.3 >= 0.) {
-            let r = r + GRID_PAD;
-            lo = [lo[0].min(x - r), lo[1].min(y - r)];
-            hi = [hi[0].max(x + r), hi[1].max(y + r)];
-        }
-        if !lo.iter().chain(&hi).all(|v| v.is_finite()) {
-            return Grid {
-                min: [0.; 2],
-                cell: 1.,
-                side: [1, 1],
-                cells: vec![Vec::new()],
-                big: discs.iter().filter(|d| d.3 >= 0.).map(|d| d.0).collect(),
-            };
-        }
-        let per_side = ((n as f64).sqrt().ceil() as usize).clamp(1, GRID_SIDE);
-        let cell = ((hi[0] - lo[0]).max(hi[1] - lo[1]) / per_side as f64).max(1e-9);
-        let side = [0, 1].map(|d| (((hi[d] - lo[d]) / cell) as usize + 1).min(GRID_SIDE + 1));
-        let mut grid = Grid {
-            min: lo,
-            cell,
-            side,
-            cells: vec![Vec::new(); side[0] * side[1]],
-            big: Vec::new(),
-        };
-        for &(id, x, y, r) in discs.iter().filter(|d| d.3 >= 0.) {
-            let r = r + GRID_PAD;
-            let (x0, x1) = grid.range(0, x - r, x + r);
-            let (y0, y1) = grid.range(1, y - r, y + r);
-            if (x1 - x0 + 1) * (y1 - y0 + 1) > BIG_CELLS {
-                grid.big.push(id);
-                continue;
-            }
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    grid.cells[y * side[0] + x].push(id);
-                }
-            }
-        }
-        grid
-    }
-
-    /// The cells (first, last) along axis `d` that the interval touches.
-    fn range(&self, d: usize, a: f64, b: f64) -> (usize, usize) {
-        let at = |v: f64| {
-            (((v - self.min[d]) / self.cell).floor().max(0.) as usize).min(self.side[d] - 1)
-        };
-        (at(a), at(b))
-    }
-
-    /// Pushes the shapes that may come within `MARGIN` of the segment `u`-`v` onto `out` (with repeats, unsorted).
-    fn near(&self, u: Point, v: Point, out: &mut Vec<u32>) {
-        out.extend_from_slice(&self.big);
-        let (x0, x1) = self.range(0, u[0].min(v[0]), u[0].max(v[0]));
-        let (y0, y1) = self.range(1, u[1].min(v[1]), u[1].max(v[1]));
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                out.extend_from_slice(&self.cells[y * self.side[0] + x]);
-            }
-        }
-    }
+    /// The children of each node, and (last) of the top level.
+    children: Vec<Vec<usize>>,
 }
 
 impl Shapes<'_> {
@@ -166,10 +80,11 @@ impl Shapes<'_> {
 /// The routes of the edges and references of `o`.
 pub(super) fn attach(o: &Overview) -> OverviewRoutes {
     let n = o.ids.len();
-    let discs: Vec<(u32, f64, f64, f64)> =
-        (0..n).map(|i| (i as u32, o.x[i], o.y[i], o.r[i])).collect();
-    let grid = Grid::new(&discs);
-    let shapes = Shapes { o, grid };
+    let mut children = vec![Vec::new(); n + 1];
+    for i in 0..n {
+        children[usize::try_from(o.parent[i]).unwrap_or(n)].push(i);
+    }
+    let shapes = Shapes { o, children };
     let mut cache: HashMap<(usize, usize), (Vec<Point>, bool)> = HashMap::new();
     let mut blocked = 0u32;
     let mut route_of = |a: usize, b: usize| -> Vec<Point> {
@@ -241,42 +156,30 @@ fn route(s: &Shapes, a: usize, b: usize) -> (Vec<Point>, bool) {
     let mut holders: Vec<usize> = above_a.iter().chain(&above_b).copied().collect();
     holders.sort_unstable();
     holders.dedup();
-    // The candidates are the children of the holders and of the top level, but a, b and the holders; `rank` is the place of
-    // their parent in that list, the order of the full scan (rank, then index).
-    let rank = |k: usize| -> Option<usize> {
-        if k == a || k == b || holders.binary_search(&k).is_ok() {
-            return None;
-        }
-        match s.parent(k) {
-            None => Some(holders.len()),
-            Some(p) => holders.binary_search(&p).ok(),
-        }
-    };
-    // The candidates whose disc may come within MARGIN of a segment of `points`, in that order, each once.
-    let near = |points: &[Point]| -> Vec<usize> {
-        let mut raw: Vec<u32> = Vec::new();
-        for w in points.windows(2) {
-            s.grid.near(w[0], w[1], &mut raw);
-        }
-        let mut keyed: Vec<(usize, usize)> = raw
-            .into_iter()
-            .filter_map(|k| rank(k as usize).map(|r| (r, k as usize)))
-            .collect();
-        keyed.sort_unstable();
-        keyed.dedup();
-        keyed.into_iter().map(|(_, k)| k).collect()
-    };
+    let top = s.children.len() - 1;
+    let mut candidates: Vec<usize> = Vec::new();
+    for &c in holders.iter().chain(std::iter::once(&top)) {
+        candidates.extend(
+            s.children[c]
+                .iter()
+                .copied()
+                .filter(|&k| k != a && k != b && holders.binary_search(&k).is_err()),
+        );
+    }
     // What covers an end cannot be avoided; it is not searched, only counted.
-    let avoidable = |k: usize| {
-        let c = s.centre(k);
-        let reach = s.o.r[k] + MARGIN;
-        dist(c, p) >= reach && dist(c, q) >= reach
-    };
-    let mut in_search: Vec<usize> = near(&[p, q])
-        .into_iter()
+    let avoidable: Vec<usize> = candidates
+        .iter()
+        .copied()
         .filter(|&k| {
-            avoidable(k) && segment_distance(s.centre(k), p, q) < s.o.r[k] + MARGIN - SLACK
+            let c = s.centre(k);
+            let reach = s.o.r[k] + MARGIN;
+            dist(c, p) >= reach && dist(c, q) >= reach
         })
+        .collect();
+    let mut in_search: Vec<usize> = avoidable
+        .iter()
+        .copied()
+        .filter(|&k| segment_distance(s.centre(k), p, q) < s.o.r[k] + MARGIN - SLACK)
         .collect();
     let mut path = vec![p, q];
     for _ in 0..ROUNDS {
@@ -287,9 +190,9 @@ fn route(s: &Shapes, a: usize, b: usize) -> (Vec<Point>, bool) {
             break;
         };
         path = found;
-        let run_into: Vec<usize> = near(&path)
-            .into_iter()
-            .filter(|&k| avoidable(k))
+        let run_into: Vec<usize> = avoidable
+            .iter()
+            .copied()
             .filter(|k| !in_search.contains(k))
             .filter(|&k| touches(s, &path, k, MARGIN))
             .collect();
@@ -298,7 +201,7 @@ fn route(s: &Shapes, a: usize, b: usize) -> (Vec<Point>, bool) {
         }
         in_search.extend(run_into);
     }
-    let is_blocked = near(&path).into_iter().any(|k| touches(s, &path, k, 0.));
+    let is_blocked = candidates.iter().any(|&k| touches(s, &path, k, 0.));
     (path, is_blocked)
 }
 
@@ -411,65 +314,4 @@ fn segment_distance(c: Point, u: Point, v: Point) -> f64 {
         0.
     };
     dist(c, [u[0] + t * dx, u[1] + t * dy])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lcg(seed: &mut u64) -> u64 {
-        *seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        *seed >> 33
-    }
-
-    /// The grid never skips a disc that the full scan would find within `MARGIN` of a segment, also when the segment runs along
-    /// a cell border, touches a disc's inflated edge exactly, or ends exactly on a border.
-    #[test]
-    fn the_grid_misses_no_disc_within_the_margin() {
-        let mut seed = 7u64;
-        for (count, extent) in [(1usize, 10u64), (5, 20), (300, 100), (1000, 400)] {
-            let discs: Vec<(u32, f64, f64, f64)> = (0..count)
-                .map(|i| {
-                    let (x, y) = (lcg(&mut seed) % extent, lcg(&mut seed) % extent);
-                    let r = (lcg(&mut seed) % 8) as f64 * 0.5;
-                    (i as u32, x as f64, y as f64, r)
-                })
-                .collect();
-            let grid = Grid::new(&discs);
-            let mut segments: Vec<(Point, Point)> = Vec::new();
-            for _ in 0..400 {
-                let pick = |s: &mut u64| (lcg(s) % extent) as f64;
-                segments.push((
-                    [pick(&mut seed), pick(&mut seed)],
-                    [pick(&mut seed), pick(&mut seed)],
-                ));
-            }
-            // Along and across the cell borders, and exactly at the inflated edge of a disc (distance r + MARGIN).
-            for k in 0..=grid.side[0] {
-                let b = grid.min[0] + k as f64 * grid.cell;
-                segments.push(([b, grid.min[1]], [b, grid.min[1] + extent as f64]));
-                segments.push(([b - 3., b], [b + 3., b]));
-            }
-            for &(_, x, y, r) in &discs {
-                let d = r + MARGIN;
-                segments.push(([x - 5., y + d], [x + 5., y + d]));
-                segments.push(([x + d, y - 5.], [x + d, y + 5.]));
-                segments.push(([x - d, y], [x - d, y]));
-            }
-            for (u, v) in segments {
-                let mut found = Vec::new();
-                grid.near(u, v, &mut found);
-                for &(id, x, y, r) in &discs {
-                    if segment_distance([x, y], u, v) <= r + MARGIN {
-                        assert!(
-                            found.contains(&id),
-                            "disc {id} at ({x}, {y}) r {r} is within the margin of {u:?}-{v:?} but not found ({count} discs)"
-                        );
-                    }
-                }
-            }
-        }
-    }
 }
