@@ -1,6 +1,7 @@
 //! #249: the in-place path against the other one, on random streams of writes, and the undo log.
 use super::fast::{detachable, Detached, Done, TAKEN};
 use super::incremental::tests::{assert_node_lookups, assert_structure_is_whole};
+use super::incremental::DERIVED;
 use super::project_delta::{MADE, SHARED};
 use super::{patch_snapshot_in_place, patch_snapshot_whole};
 use crate::{import_graph_with, structured};
@@ -843,6 +844,27 @@ fn a_changed_configuration_between_in_place_writes_gives_the_old_answer() {
     );
 }
 
+/// #580: the degrees a copy patch keeps with its structure are the edges at each source node by weight, as one pass over every
+/// edge counts them (a self-loop once).
+fn assert_derived_degrees(s: &Snapshot, step: usize) {
+    let source = s.source_graph.as_ref().unwrap();
+    let kept = s.structure.as_ref().expect("a structure");
+    // The whole path (a patch the incremental one declines) keeps none.
+    let Some(cache) = kept.cache.as_ref().filter(|c| !c.degree.is_empty()) else {
+        return;
+    };
+    let mut degree = vec![0u64; source.nodes.len()];
+    for (e, &(a, b)) in kept.index.ends.iter().enumerate() {
+        let (Some(a), Some(b)) = (a, b) else { continue };
+        let w = source.edges[e].count() as u64;
+        degree[a] += w;
+        if b != a {
+            degree[b] += w;
+        }
+    }
+    assert_eq!(cache.degree, degree, "step {step}: the degrees");
+}
+
 /// #580: consecutive patches beside the published revision (the `copy` path) derive each projection from the one the last
 /// kept, and answer as the whole-graph path does, for any kind of write (removals, moves and refusals fall back).
 fn copy_stream(communities: usize, seed: u64, steps: usize) {
@@ -858,6 +880,7 @@ fn copy_stream(communities: usize, seed: u64, steps: usize) {
         .collect();
     let mut rng = Rng(seed);
     let made = MADE.with(|m| m.get());
+    let derived = DERIVED.with(|d| d.get());
     for step in 0..steps {
         let patch = patch_of(write(&mut rng, &mut ids, step));
         let (r, l) = (cur.revision, cur.layout_version);
@@ -871,12 +894,21 @@ fn copy_stream(communities: usize, seed: u64, steps: usize) {
                     serde_json::to_string(&b).unwrap(),
                     "step {step}: the answers differ"
                 );
+                if communities > 0 {
+                    assert_derived_degrees(&a, step);
+                }
                 cur = a;
                 reference = b;
             }
             (Err(a), Err(b)) => assert_eq!(a, b, "step {step}"),
             (a, b) => panic!("step {step}: one path refuses, the other does not: {a:?} {b:?}"),
         }
+    }
+    if communities > 0 {
+        assert!(
+            DERIVED.with(|d| d.get()) > derived + 5,
+            "copy patches derived the degrees from the base's"
+        );
     }
     // With communities the view is rebuilt (not the plain case): equal answers are all that is checked.
     if communities == 0 {

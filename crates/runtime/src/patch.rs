@@ -1317,11 +1317,19 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         p.ids_at = result.collapsed_ids.as_ptr() as usize;
         p.ids_len = result.collapsed_ids.len();
         if let Some(s) = result.structure.as_mut().and_then(Arc::get_mut) {
-            if s.cache.is_none() {
-                s.cache = Some(Arc::new(arqlet_model::PatchCache {
-                    projection: Some(p),
-                    ..Default::default()
-                }));
+            match s.cache.as_mut() {
+                // The degrees the incremental path derived (#580) stay beside the projection.
+                Some(cache) => {
+                    if let Some(cache) = Arc::get_mut(cache) {
+                        cache.projection = Some(p);
+                    }
+                }
+                None => {
+                    s.cache = Some(Arc::new(arqlet_model::PatchCache {
+                        projection: Some(p),
+                        ..Default::default()
+                    }));
+                }
             }
         }
     }

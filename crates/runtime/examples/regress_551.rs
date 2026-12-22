@@ -5,6 +5,30 @@
 //!
 //! One JSON line per operation: p50 and min wall time, instructions retired per call in millions (macOS), the 1-minute load.
 use arqlet_runtime::shared_sessions::SharedSessionStore;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// Allocator bytes and calls (#580): they do not depend on the load; `allocBytes` and `allocCalls` of `measure` are their p50 per call.
+static BYTES: AtomicU64 = AtomicU64::new(0);
+static CALLS: AtomicU64 = AtomicU64::new(0);
+struct Counting;
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        BYTES.fetch_add(layout.size() as u64, Relaxed);
+        CALLS.fetch_add(1, Relaxed);
+        System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        System.dealloc(p, layout);
+    }
+    unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        BYTES.fetch_add(size as u64, Relaxed);
+        CALLS.fetch_add(1, Relaxed);
+        System.realloc(p, layout, size)
+    }
+}
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 /// A session of the shared store (what `createSession` on the native engine runs on, `crates/node`), or with `DIRECT=1` an
 /// `EngineSession` run directly (the store weighs a session after each request, which passes over the whole graph while a layout
@@ -204,11 +228,15 @@ fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
     let mut times = Vec::new();
     let mut ins = Vec::new();
     let mut cpu = Vec::new();
+    let (mut bytes, mut calls) = (Vec::new(), Vec::new());
     for r in 0..reps {
         let a = instructions();
         let c = thread_cpu_ms();
+        let (b0, c0) = (BYTES.load(Relaxed), CALLS.load(Relaxed));
         let t = Instant::now();
         f(r);
+        bytes.push(BYTES.load(Relaxed) - b0);
+        calls.push(CALLS.load(Relaxed) - c0);
         times.push(t.elapsed().as_secs_f64() * 1e3);
         if let (Some(c), Some(d)) = (c, thread_cpu_ms()) {
             cpu.push(d - c);
@@ -239,9 +267,11 @@ fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
     sorted.sort_by(|x, y| x.partial_cmp(y).unwrap());
     ins.sort();
     cpu.sort_by(|x, y| x.partial_cmp(y).unwrap());
+    bytes.sort();
+    calls.sort();
     println!(
         "{}",
-        json!({"op": name, "reps": reps, "p50Ms": (sorted[sorted.len() / 2] * 10.).round() / 10., "minMs": (sorted[0] * 10.).round() / 10.,
+        json!({"op": name, "reps": reps, "allocBytes": bytes[bytes.len() / 2], "allocCalls": calls[calls.len() / 2], "p50Ms": (sorted[sorted.len() / 2] * 10.).round() / 10., "minMs": (sorted[0] * 10.).round() / 10.,
             "p50MInstr": ins.get(ins.len() / 2), "p50ThreadCpuMs": cpu.get(cpu.len() / 2).map(|c| (c * 10.).round() / 10.), "load": load()})
     );
 }

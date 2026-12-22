@@ -1086,16 +1086,54 @@ fn restructure(
             .collect()
     };
     // The degrees and the labels belong to the communities: a view without any has neither (`plain` has none).
+    let mut kept_degree: Option<Vec<u64>> = None;
     if !cluster_nodes.is_empty() {
-        let mut degree = vec![0usize; real_new];
-        for (k, &(a, b)) in ends.iter().enumerate() {
-            let (a, b) = (place(a), place(b));
-            let w = source.edges[k].count();
-            degree[a] = degree[a].saturating_add(w);
-            if b != a {
-                degree[b] = degree[b].saturating_add(w);
+        // Provisional (#580): the degrees of the base's source, which its structure kept, updated by what the patch took away,
+        // changed and added; else one pass over every edge. Either way the result keeps them for the next patch.
+        let derived = base
+            .cache
+            .as_ref()
+            .filter(|c| c.degree.len() == real_old)
+            .and_then(|c| {
+                derive_degrees(
+                    &c.degree,
+                    DegreeEdit {
+                        total,
+                        real_new,
+                        place: &place,
+                        old_ends: &idx.ends,
+                        old_edges: &s.edges,
+                        dropped,
+                        changed: changes
+                            .links
+                            .iter()
+                            .copied()
+                            .chain(end_override.keys().copied())
+                            .collect(),
+                        kept_edge: &kept_edge,
+                        ends: &ends,
+                        edges: &source.edges,
+                    },
+                )
+            });
+        #[cfg(test)]
+        DERIVED.with(|d| d.set(d.get() + usize::from(derived.is_some())));
+        let degree64 = derived.unwrap_or_else(|| {
+            let mut degree = vec![0u64; real_new];
+            for (k, &(a, b)) in ends.iter().enumerate() {
+                let (a, b) = (place(a), place(b));
+                let w = source.edges[k].count() as u64;
+                degree[a] = degree[a].saturating_add(w);
+                if b != a {
+                    degree[b] = degree[b].saturating_add(w);
+                }
             }
-        }
+            degree
+        });
+        let degree: Vec<usize> = degree64
+            .iter()
+            .map(|&d| usize::try_from(d).unwrap_or(usize::MAX))
+            .collect();
         let cluster_ids: Vec<&str> = cluster_nodes.iter().map(|n| n.id.as_str()).collect();
         let labels = community_cluster_labels(real_new, &parent, &degree, &cluster_ids, &|b| {
             let node = &source.nodes[b];
@@ -1108,6 +1146,7 @@ fn restructure(
         for (node, label) in cluster_nodes.iter_mut().zip(labels) {
             node.label = label;
         }
+        kept_degree = Some(degree64);
     }
 
     phases::lap("r.degree_labels");
@@ -1147,12 +1186,97 @@ fn restructure(
         index: Arc::new(index),
         partial: BTreeMap::new(),
         base: None,
-        cache: None,
+        // The degrees only (`counts_made` is false): a patch in place makes the rest first.
+        cache: kept_degree.map(|degree| {
+            Arc::new(arqlet_model::PatchCache {
+                degree,
+                ..Default::default()
+            })
+        }),
     })))
+}
+
+/// What a patch did to the edges, by the numbers `restructure` uses.
+struct DegreeEdit<'a> {
+    /// Nodes of the unified numbering (old, then the patch's) and of the new source.
+    total: usize,
+    real_new: usize,
+    place: &'a dyn Fn(usize) -> usize,
+    old_ends: &'a [(Option<usize>, Option<usize>)],
+    old_edges: &'a [Edge],
+    dropped: &'a [bool],
+    /// Old edges whose ends or weight changed.
+    changed: Vec<usize>,
+    /// The old index of each edge that stays, in the new order (the patch's edges follow), and the ends and edges of the new source.
+    kept_edge: &'a [usize],
+    ends: &'a [(usize, usize)],
+    edges: &'a [Edge],
+}
+
+/// Provisional (#580): the edges at each node by weight of the new source from the old one's: what dropped, changed and new edges
+/// take away or add (O(what the patch touched) besides the copy of the list and the renumbering of the nodes), the same numbers as
+/// one pass over every edge. `None` when an edge is not where it should be (the pass over every edge is made instead).
+fn derive_degrees(old: &[u64], edit: DegreeEdit) -> Option<Vec<u64>> {
+    let mut degree: Vec<u64> = Vec::with_capacity(edit.total);
+    degree.extend_from_slice(old);
+    degree.resize(edit.total, 0);
+    let apply = |degree: &mut Vec<u64>, a: usize, b: usize, w: u64, add: bool| {
+        let step = |d: &mut u64| {
+            *d = if add {
+                d.saturating_add(w)
+            } else {
+                d.saturating_sub(w)
+            }
+        };
+        step(&mut degree[a]);
+        if b != a {
+            step(&mut degree[b]);
+        }
+    };
+    for (e, &dropped) in edit.dropped.iter().enumerate() {
+        if dropped {
+            if let (Some(a), Some(b)) = edit.old_ends[e] {
+                apply(&mut degree, a, b, edit.old_edges[e].count() as u64, false);
+            }
+        }
+    }
+    let mut changed = edit.changed;
+    changed.sort_unstable();
+    changed.dedup();
+    for e in changed {
+        if edit.dropped.get(e).copied().unwrap_or(false) {
+            continue;
+        }
+        let (Some(a), Some(b)) = edit.old_ends[e] else {
+            return None;
+        };
+        let k = edit.kept_edge.binary_search(&e).ok()?;
+        apply(&mut degree, a, b, edit.old_edges[e].count() as u64, false);
+        let (a, b) = edit.ends[k];
+        apply(&mut degree, a, b, edit.edges[k].count() as u64, true);
+    }
+    for k in edit.kept_edge.len()..edit.ends.len() {
+        let (a, b) = edit.ends[k];
+        apply(&mut degree, a, b, edit.edges[k].count() as u64, true);
+    }
+    // The nodes that stay, at their new places (the nodes that went had their edges dropped with them).
+    if edit.real_new == edit.total {
+        return Some(degree); // no node went: the numbers are the new places
+    }
+    let mut placed = vec![0u64; edit.real_new];
+    for (u, &d) in degree.iter().enumerate() {
+        let at = (edit.place)(u);
+        if at < edit.real_new {
+            placed[at] = d;
+        }
+    }
+    Some(placed)
 }
 
 #[cfg(test)]
 thread_local! {
+    /// How many patches of this thread derived their degrees from the base's (tests check that they did).
+    pub(crate) static DERIVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many patches of this thread took the incremental path (tests check that they did).
     pub(crate) static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
