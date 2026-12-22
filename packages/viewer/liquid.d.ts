@@ -38,11 +38,10 @@ export interface LiquidEntry {
   forward: boolean;
   /** An edge goes from `b` to `a`. */
   backward: boolean;
-  /** Full width of a band or line. */
-  width: number;
-  kind: 'bridge' | 'band' | 'line';
+  /** `bridge`: near and not blocked, drawn as a bridge. `faint`: every other connected pair, drawn as a thin faint line (no thick bands). */
+  kind: 'bridge' | 'faint';
   bridge?: Bridge;
-  /** For `band`: the engine's route as flat x y pairs, from `a` to `b`. */
+  /** For `faint`: the engine's route as flat x y pairs, from `a` to `b`; without it the line is straight. */
   route?: number[];
 }
 

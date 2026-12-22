@@ -97,11 +97,11 @@ export function bridgeBlocked(shape, a, b, others, margin = 0) {
 
 /**
  * The drawing plan of an overview answer, one entry per connected pair of discs, in the order the pairs first appear:
- * `{a, b, count, forward, backward, kind, width, bridge?, route?}`. `count` sums the pair's edges by weight (`edgeWeight`, else 1; edges
+ * `{a, b, count, forward, backward, kind, bridge?, route?}`. `count` sums the pair's edges by weight (`edgeWeight`, else 1; edges
  * of a disc to itself are left out); `forward` is whether an edge goes from `a` to `b`, `backward` from `b` to `a` (a < b by index);
- * `kind` is `bridge` (a free bridge, with its `bridge` shape), `band` (a thick band along the engine's route, `route` the flat points)
- * or `line` (a straight line: far apart or blocked, and the answer has no route for it); `width` is the full width of a band or line.
- * `options.margin` keeps a bridge that far from a third disc.
+ * `kind` is `bridge` (the discs are near each other and nothing is in the way: the entry has its `bridge` shape) or `faint` (every other
+ * connected pair: the page draws a thin, faint line, along `route`, the engine's flat points from `a` to `b`, when the answer has one,
+ * else straight). There are no thick bands. `options.margin` keeps a bridge that far from a third disc.
  */
 export function liquidPlan(overview, {margin = 0} = {}) {
   const {x, y, r, edges, edgeWeight} = overview;
@@ -120,17 +120,14 @@ export function liquidPlan(overview, {margin = 0} = {}) {
   }
   const plan = [];
   for (const {a, b, count, forward, backward, routes} of byPair.values()) {
-    const rMin = Math.min(discs[a].r, discs[b].r);
-    const width = 2 * Math.max(neckHalfWidth(count, rMin), 0.04 * rMin);
     const shape = bridge(discs[a], discs[b], count);
-    const entry = {a, b, count, forward, backward, width};
-    if (shape && !bridgeBlocked(shape, discs[a], discs[b], discs, margin)) plan.push({...entry, kind: 'bridge', bridge: shape});
-    else if (routes.length) {
-      const route = routes[0];
-      let points = route.points;
-      if (route.reverse) { const flipped = []; for (let i = points.length - 2; i >= 0; i -= 2) flipped.push(points[i], points[i + 1]); points = flipped; }
-      plan.push({...entry, kind: 'band', route: points});
-    } else plan.push({...entry, kind: 'line'});
+    const entry = {a, b, count, forward, backward};
+    if (shape && !bridgeBlocked(shape, discs[a], discs[b], discs, margin)) { plan.push({...entry, kind: 'bridge', bridge: shape}); continue; }
+    const route = routes[0];
+    if (!route) { plan.push({...entry, kind: 'faint'}); continue; }
+    let points = route.points;
+    if (route.reverse) { const flipped = []; for (let i = points.length - 2; i >= 0; i -= 2) flipped.push(points[i], points[i + 1]); points = flipped; }
+    plan.push({...entry, kind: 'faint', route: points});
   }
   return plan;
 }

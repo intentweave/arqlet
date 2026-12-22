@@ -111,7 +111,7 @@ test('a third disc in the way blocks a bridge; one off to the side, or around bo
   assert.ok(!bridgeBlocked(s, A, B, [{x: 15, y: 0, r: 60}, {x: 1, y: 1, r: 3}]));
 });
 
-test('the plan: a bridge per connected pair, counted by edge weight, direction kept, blocked pairs fall back to the route', () => {
+test('the plan: a bridge per connected pair, counted by edge weight, direction kept, every other pair is faint (along the route if there is one)', () => {
   const overview = {
     x: [0, 30, 15, 70], y: [0, 0, 0, 0], r: [10, 10, 2, 10],
     edges: [0, 1, 1, 0, 0, 1, 0, 3, 2, 2], edgeWeight: [1, 1, 2, 1, 1],
@@ -121,10 +121,12 @@ test('the plan: a bridge per connected pair, counted by edge weight, direction k
   assert.equal(plan.length, 2);
   const [p01, p03] = plan;
   assert.deepEqual([p01.a, p01.b, p01.count, p01.forward, p01.backward], [0, 1, 4, true, true]);
-  assert.equal(p01.kind, 'band', 'the small disc between them blocks the bridge');
+  assert.equal(p01.kind, 'faint', 'the small disc between them blocks the bridge');
+  assert.deepEqual(p01.route, [0, 0, 30, 0], 'the engine route is kept for the faint line');
   assert.deepEqual([p03.a, p03.b, p03.count, p03.forward, p03.backward], [0, 3, 1, true, false]);
-  assert.equal(p03.kind, 'line', 'too far apart and no route of the engine');
-  assert.ok(p03.width > 0 && p01.width > p03.width);
+  assert.equal(p03.kind, 'faint', 'too far apart');
+  assert.equal(p03.route, undefined, 'and no route of the engine: a straight line');
+  assert.ok(plan.every(e => e.kind === 'bridge' || e.kind === 'faint') && plan.every(e => !('width' in e)), 'no thick bands');
   const free = liquidPlan({x: [0, 30], y: [0, 0], r: [10, 10], edges: [1, 0, 0, 1]});
   assert.equal(free[0].kind, 'bridge');
   assert.deepEqual([free[0].a, free[0].b, free[0].forward, free[0].backward], [0, 1, true, true]);
