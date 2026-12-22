@@ -94,14 +94,17 @@ try {
       await send('Page.navigate', {url: `http://127.0.0.1:${server.port}/`});
       await until(async () => evaluate(`document.readyState === 'complete' && document.documentElement.dataset.ready === 'true' && document.querySelectorAll('#x-views button').length > 0`), `${label}: the page loads`);
       // The intro and the hero image: present, drawn by the engine, with alt text; the theme follows the setting.
-      const intro = await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, hero: document.querySelectorAll('#hero svg.hero-svg path, #hero svg.hero-svg line, #hero svg.hero-svg polyline').length,
+      const intro = await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, hero: [...document.querySelectorAll('#hero svg.hero-svg')].filter(v => v.getClientRects().length).map(v => ({sheet: v.dataset.sheet, drawn: v.querySelectorAll('polyline').length, nodes: v.querySelectorAll('g[data-node-id]').length})),
         title: document.querySelector('#hero svg title')?.textContent ?? '', caption: document.querySelector('#top figcaption')?.textContent.length ?? 0, items: document.querySelectorAll('#capabilities li').length,
         links: [...document.querySelectorAll('#capabilities a')].length})`);
       const info = JSON.parse(intro);
       if (info.theme !== theme) fail(`${label}: the page shows the ${info.theme} theme, the system asks for ${theme}`);
-      if (info.hero < 5) fail(`${label}: the hero image has ${info.hero} lines`); else if (!info.title || !info.caption) fail(`${label}: the hero image has no alt text or caption`);
+      const [hero, ...extra] = info.hero;
+      if (!hero || extra.length) fail(`${label}: ${info.hero.length} hero drawings are visible, one expected`);
+      else if (hero.sheet !== (theme === 'dark' ? 'volt' : 'signal')) fail(`${label}: the hero shows the sheet ${hero.sheet}`);
+      else if (hero.drawn < 74 || hero.nodes < 40) fail(`${label}: the hero image has ${hero.drawn} routes and ${hero.nodes} boxes`); else if (!info.title || !info.caption) fail(`${label}: the hero image has no alt text or caption`);
       else if (info.items < 6 || info.links < 6) fail(`${label}: the intro lists ${info.items} capabilities with ${info.links} links`);
-      else pass(`${label}: hero image (${info.hero} lines, alt text, caption) and intro (${info.items} capabilities)`);
+      else pass(`${label}: hero image (${hero.sheet} sheet, ${hero.drawn} routes, ${hero.nodes} boxes, alt text, caption) and intro (${info.items} capabilities)`);
       await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-top`);
       await needContrast(label, 'body', 'color', 'body', 4.5);
       await needContrast(label, '#about .note', 'color', 'body', 4.5);
