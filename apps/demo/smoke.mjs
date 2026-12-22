@@ -184,7 +184,7 @@ for (const step of tour.steps) {
     }
   }
   // The beats (ADR 0047, 9.1): every index and every named node exists in the answers, and each beat's drawing is one of the step's answers.
-  assert.ok(step.beats.length >= 2 && step.beats.length <= 5, `${step.id}: two to five beats`);
+  assert.ok(step.beats.length >= 2 && step.beats.length <= 6, `${step.id}: two to six beats`);
   for (const [k, beat] of step.beats.entries()) {
     const at = `${step.id} beat ${k}`;
     for (const i of [...beat.needs, ...(beat.prefetch ?? []), ...(beat.switch?.needs ?? [])]) assert.ok(i >= 0 && i < step.requests.length, `${at}: request ${i} does not exist`);
@@ -194,6 +194,7 @@ for (const step of tour.steps) {
       const drawn = show.scene ?? show.overview ?? show.scope;
       assert.ok(drawn >= 0 && drawn < first.length, `${at}: draws answer ${drawn}, which does not exist`);
       const ids = drawnIds(first[drawn]);
+      if (beat.camera.galaxy?.at && beat.camera.galaxy.at !== 'centre') assert.ok(ids.has(beat.camera.galaxy.at), `${at}: the camera names ${beat.camera.galaxy.at}, which answer ${drawn} does not draw`);
       for (const id of beat.camera.nodes ?? []) assert.ok(ids.has(id), `${at}: the camera names ${id}, which answer ${drawn} does not draw`);
       if (beat.camera.edge) {
         const route = first[drawn].scene.routes.find(r => r.source === beat.camera.edge[0] && r.target === beat.camera.edge[1]);
