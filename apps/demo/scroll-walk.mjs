@@ -246,7 +246,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   // --- The organic beat of `strategies` (#1107, #1110): the groups are soft hulls under the edges and boxes, every member lies inside its hull (the corners of its box,
   // by the browser's own hit test), no frame is drawn there, and the edges are curves (the sampled curve has diagonal segments, the orthogonal routes of the other beats have none).
   try {
-    await load('strategies'); await until(async () => (await beatOf('strategies')) === '0' && !(await busy('strategies')), `${label}: strategies b0`, 90000);
+    await load('strategies'); await until(async () => (await beatOf('strategies')) === '0' && !(await busy('strategies')) && (await cameraOf('strategies')).length > 0, `${label}: strategies b0`, 90000);
     const drawn = () => evaluate(`JSON.stringify((() => {
       const s = document.querySelector('#strategies svg.drawing:not([hidden])'); if (!s) return null;
       const diagonal = [...s.querySelectorAll('polyline[data-route-id]')].filter(l => l.getAttribute('points').trim().split(/\\s+/).map(p => p.split(',').map(Number)).some((p, i, all) => i && Math.abs(p[0] - all[i - 1][0]) > 0.5 && Math.abs(p[1] - all[i - 1][1]) > 0.5)).length;
