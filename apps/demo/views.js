@@ -105,7 +105,9 @@ export function drawScene(canvas, scene, {title, nodeCount, before, refused, que
   canvas.setAttribute('aria-label', `${title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
   const hullInfo = hulls ? drawHulls(canvas, scene) : null;
   for (const id of hits) canvas.querySelector(`g[data-node-id="${CSS.escape(id)}"]`)?.classList.add('hit');
-  const parts = [`Showing ${scene.nodes.length} of ${nodeCount} nodes in the bounded view.`];
+  // Lanes (`swimlanes`) are stripes in the view, not boxes: the source graph's lane containers are not among the scene's nodes.
+  const stripes = new Set((scene.membershipLanes ?? []).filter(l => l.area).map(l => l.group)).size;
+  const parts = [`Showing ${scene.nodes.length} of ${nodeCount - stripes} nodes in the bounded view${stripes ? `, and ${stripes} lanes as stripes` : ''}.`];
   const text = [];
   // A view with groups (the option groups or communities): the boxes that hold others, by kind, and the routes that stand for several edges.
   const holders = scene.nodes.filter(n => scene.nodes.some(m => m.parentId === n.id));

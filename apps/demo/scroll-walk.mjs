@@ -259,7 +259,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
   // with reduced motion it is never one, only the two scenes of the beats.
   // The request that the first transition of each section needs, and how many of it the page has sent when beat 1 is prefetched.
-  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
+  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], swimlanes: ['import', 2], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
   for (const id of Object.keys(ahead)) {
     try {
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
@@ -269,9 +269,9 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
       const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
       const visible = () => evaluate(`JSON.stringify([...${stage(id)}.querySelectorAll('svg.drawing:not([hidden])')].map(s => [s.dataset.drawing, s.dataset.glide ?? '', s.querySelectorAll('g[data-node-id]').length, s.getAttribute('viewBox')]))`).then(JSON.parse);
-      const sent = await count(op);
+      const sent = await count(op); let during = sent;
       await at(0.8); await sleep(400);
-      let now = await visible();
+      let now = await visible(); during = await count(op);
       if (reduced) {
         check(now.length === 1 && now[0][0] !== 'transition', `${id}: reduced motion draws no intermediate scene between the beats (${now[0]?.[0]})`);
       } else {
@@ -292,12 +292,14 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);
         await at(0.8); await sleep(300);
         check((await visible())[0][1] === first[1], `${id}: the same position gives the same frame (scrolling back plays it in reverse)`);
+        // Counted before the scroll back toward the section above, which may start that section's own prefetch (swimlanes follows grouping).
+        during = await count(op);
         await shot(`transition-${id}`);
         await at(0.2); await sleep(400);
         const rest = await visible();
         check(rest.length === 1 && rest[0][0] !== 'transition', `${id}: at rest before the window the drawing is beat 0's (${rest[0]?.[0]})`);
       }
-      check((await count(op)) === sent, `${id}: no ${op} request during the transition (the answer of beat 1 was prefetched)`);
+      check(during === sent, `${id}: no ${op} request during the transition (the answer of beat 1 was prefetched; ${sent} before, ${during} after)`);
     } catch (error) {
       fail(`${label}, ${id} transition: ${error.message}`);
     }
@@ -346,6 +348,17 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check(octi.hulls === 0 && octi.frames >= 6, `strategies b2: octilinear keeps its frames (${octi.frames})`);
     check(!/hull/i.test(octi.summary) && /octilinear/i.test(octi.summary), `strategies b2: the summary matches the octilinear drawing, not the hulls ("${octi.summary.slice(0, 120)}")`);
     await shot('strategies-octilinear');
+    // The metro beat (same scene, the viewer's metro preset): thicker lines than the octilinear beat, the same routes and boxes, no new request, the colours from the theme's variables.
+    const lines = () => evaluate(`JSON.stringify((() => { const s = document.querySelector('#strategies svg.drawing:not([hidden])'); const r = [...s.querySelectorAll('polyline[data-route-id]')];
+      return {routes: r.length, nodes: s.querySelectorAll('g[data-node-id]').length, width: Math.min(...r.map(l => parseFloat(getComputedStyle(l).strokeWidth) || 0)), strokes: [...new Set(r.map(l => getComputedStyle(l).stroke))].length}; })())`).then(JSON.parse);
+    const flat = await lines(); const sentBefore = (await stats()).requests.length;
+    await goBeat('strategies', 3); await sleep(400);
+    const metro = await lines();
+    check(metro.routes === flat.routes && metro.nodes === flat.nodes, `strategies b3: the metro beat draws the octilinear scene (${metro.routes} routes and ${metro.nodes} boxes against ${flat.routes} and ${flat.nodes})`);
+    check(metro.width >= 4 && metro.width > flat.width, `strategies b3: the metro lines are thicker (${metro.width} against ${flat.width})`);
+    check(metro.strokes >= 2, `strategies b3: the metro lines have a colour for each kind of edge (${metro.strokes})`);
+    check((await stats()).requests.length === sentBefore, 'strategies b3: the metro style sends no request');
+    await shot('strategies-metro');
     await goBeat('strategies', 1); await sleep(400);
     await shot('strategies-organic');
   } catch (error) {

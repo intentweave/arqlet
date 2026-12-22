@@ -105,8 +105,20 @@ for (const step of tour.steps) {
     assert.ok(communities.scene.routes.some(r => r.weight > 1), 'the communities view lifts the edges between communities into weighted routes');
     assert.ok(Object.keys(step.requests[2].options.groups).length === graph.nodes.length, 'every node has a path in the groups option');
   }
-  // The section's drawings of the layered views (ports, side nodes, groups): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
-  if (['import', 'edit', 'query', 'drill-down', 'grouping'].includes(step.id)) {
+  if (step.id === 'swimlanes') {
+    // Plain: pools and lanes are containers. With the option: the lanes of the shop are stripes (membershipLanes with the pool as area), no lane box is in the view,
+    // the stripes have one extent along the flow and do not overlap, and every edge is routed from its source to its target in both drawings.
+    const [, plain, , lanes] = first;
+    for (const id of ['pool:customer', 'pool:shop', 'pool:logistics']) assert.ok(plain.scene.nodes.some(n => n.id === id && !n.parentId), `${id} is a pool`);
+    for (const id of ['lane:sales', 'lane:fulfilment']) assert.equal(plain.scene.nodes.find(n => n.id === id)?.parentId, 'pool:shop', `${id} is a lane box of the shop in the plain drawing`);
+    const stripes = lanes.scene.membershipLanes ?? [];
+    assert.equal(stripes.length, 2, 'two stripes');
+    assert.ok(stripes.every(l => l.area === 'pool:shop'), 'the pool is the area of both stripes');
+    assert.ok(!lanes.scene.nodes.some(n => n.id.startsWith('lane:')), 'no lane is a box in the view');
+    for (const scene of [plain.scene, lanes.scene]) for (const e of graph.edges) assert.ok(scene.routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
+  }
+  // The section's drawings of the layered views (ports, side nodes, groups, lanes): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
+  if (['import', 'edit', 'query', 'drill-down', 'grouping', 'swimlanes'].includes(step.id)) {
     for (const [k, a] of first.entries()) {
       if (!a.scene || step.requests[k].op !== 'scene') continue;
       const drawing = {nodes: a.scene.nodes.map(n => ({id: n.id, parentId: n.parentId ?? null, container: n.container, ...n.bounds})),
