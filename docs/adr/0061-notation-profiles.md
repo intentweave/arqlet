@@ -1,0 +1,139 @@
+# ADR 0061: Notation profiles: data that shipped with Arqlet, over generic building blocks
+
+Date: 2026-12-22.
+Status: proposed (owner decisions of 2026-12-22 are the base; every name and field is a sketch, provisional). Nothing is built.
+Issues: [#1150](https://github.com/intentweave/arqlet/issues/1150) (collapsible compartments), [#1151](https://github.com/intentweave/arqlet/issues/1151) (labels at edge ends), [#1152](https://github.com/intentweave/arqlet/issues/1152) (arrowheads and line styles), [#1153](https://github.com/intentweave/arqlet/issues/1153) (member as association), [#1154](https://github.com/intentweave/arqlet/issues/1154) (the profile format); all milestone 0.22.
+Relates to: [ADR 0011](0011-diagram-notations-are-adapters.md) (notations are adapters, rows, ports, labels), the style sheets of `packages/viewer/style.js` (`STYLE_PRESETS`: `callGraph`, `ruleDependencies`, `causeEffect`; #1003, #1006, #1008), [ADR 0055](0055-lens-with-chosen-rendering.md) (lenses), block diagrams (#769, #1136 to #1143), statecharts (#1007), swimlanes (#1115).
+
+## 1. Context
+
+Hosts ask for diagrams of a known kind: a type diagram from code, a block diagram of a vehicle's software, a state machine, an activity. ADR 0011 settled that the engine does not switch on a notation's name. What is missing is a place for what a notation needs and the engine must not know: which shape a node kind has, which rows it shows, how an edge kind ends, which options give a good picture. Today a host collects this in code (the three viewer presets cover the style only). Every host would redo it.
+
+Not wanted: a UML mode, an AUTOSAR mode, a full modelling tool. The type diagrams meant here are language-near: they show what the code says (member compartments that fold, the base type and interfaces compact at the head, interfaces as lollipops, a member shown as an association or a collection association from its row), always derived from code, not edited as a model.
+
+## 2. Decision: three layers
+
+1. **The engine** knows generic building blocks only: nodes, rows (and compartments of rows), ports with side and order, containers, nets, edge kinds, directions, lenses, drill-down, labels. It never switches behaviour on a notation's name (ADR 0011). A feature that a profile needs is a generic feature with its own acceptance criteria, not a mode.
+2. **Notation profiles** are data, shipped by Arqlet (package of the viewer side), like `STYLE_PRESETS` but wider (section 4). A host applies a profile and may override any part of it.
+3. **Extractors** per source (code, models) stay with the host, or are optional separate tools like `tools/intentweave-export`. They produce the graph (node kinds, edge kinds, rows) the profile talks about. They are never in the engine and never in a core crate.
+
+A profile names kinds that an extractor writes. It does not read sources. The contract between layers 2 and 3 is the kind vocabulary of the profile (section 6 lists it per profile).
+
+## 3. What exists and what is missing (checked in the repository, 2026-12-22)
+
+| Need | State |
+| --- | --- |
+| Rows in a box, sized by the box, rectangle per row | Exists (`nodeRows`, ADR 0011 decision 5; rows of hidden nodes #926/#927). |
+| Fold a compartment of rows | Missing. `toggle` folds containers; rows are not collapsible. #1150. |
+| Ports with side, order, fixed ports, forwarded ports, nets | Exists or planned: block diagrams #769, #1136 to #1143. |
+| One label per edge, placed off nodes | Exists (`edgeLabels`, `LabelSpec`, anchor #772). |
+| Labels at the two ends of an edge (role, multiplicity) | Missing. #1151. |
+| Arrowhead and line style | One filled triangle, a colour, `dash`, `flow` (#1108). Hollow triangle, diamond, lollipop missing. #1152. |
+| A row becomes an edge and back | Missing. #1153. |
+| Style rules by kind (`[kind=..]`, `auto`) | Exists (`createStyle`). |
+| Profile format, validation, types | Missing. #1154. |
+| Swimlanes, statecharts | #1115, #1007. |
+
+## 4. The profile format (sketch)
+
+JSON, versioned, validated, with a hand-written `.d.ts`. Parts, all optional except `profile` and `name`:
+
+```json
+{
+  "profile": 1,
+  "name": "type-diagram",
+  "nodeKinds": {
+    "class":     {"shape": "box", "compartments": [{"id": "fields", "title": "Fields", "folded": false}, {"id": "methods", "title": "Methods", "folded": true}],
+                  "head": ["baseType", "interfaces"], "icon": "class"},
+    "interface": {"shape": "box", "lollipop": true, "compartments": [{"id": "methods"}]}
+  },
+  "edgeKinds": {
+    "inherits":   {"head": "triangle-hollow", "line": "solid", "setsDirection": true},
+    "implements": {"head": "triangle-hollow", "line": "dashed", "setsDirection": true},
+    "uses":       {"head": "open", "line": "dashed", "setsDirection": false},
+    "has":        {"tail": "diamond", "head": "open", "endLabels": true}
+  },
+  "layout": {"direction": "down", "options": {"nodeRows": true}},
+  "lenses": [{"id": "member-as-association", "op": "liftRow"}],
+  "drillDown": ["namespace", "type", "members"]
+}
+```
+
+Rules:
+
+- **Per node kind:** shape, compartments (rows in groups, with a start fold state), icons, what is compact at the head.
+- **Per edge kind:** head and tail shape, line style, end labels, and whether the kind sets the main direction (the flow of the layered layout follows kinds with `setsDirection`; the others are drawn across it).
+- **Layout:** the options the profile expects (direction, spacing, bundling, which features such as `separateContainers`). The engine receives plain options; it never sees the profile.
+- **Lenses and drill-down:** lens operations the host offers with this profile and the levels of the abstraction (ADR 0055; wiring-harness style: rows and ports hidden first).
+- **Applying:** `applyProfile(profile, overrides)` returns a style sheet (existing `createStyle` input), node and edge presentation, and the engine options. The host's overrides win, per key, deeply. Unknown keys are refused by the validator with the path.
+- **Compatibility:** `profile` is an integer version; a reader refuses a higher one. The three viewer presets are re-expressed as profiles with the same output (acceptance of #1154).
+
+## 5. Examples: source, constructs, mapping
+
+| Source | Constructs | Mapping (engine building blocks) |
+| --- | --- | --- |
+| C#, Java, TypeScript types | class, struct, record, interface, enum; fields, properties, methods; base type, interfaces, generics; member types, collections | Node kind per type kind; rows in compartments (fields, properties, methods) that fold; base type and interfaces as head rows or as `inherits`/`implements` edges; interface as lollipop; member whose type is in the view: a row, or an edge by `liftRow` (a collection: end label for multiplicity); namespaces as containers. |
+| A dependency-injection framework such as Spring | beans, injection points (constructor, field), contexts, aspects | Beans as nodes; context as container; injection as `injects` edge from the injection point's row (row port) to the bean; aspects as a node kind with `advises` edges (dashed); a lens per context; drill-down context, bean, injection points. |
+| Classic AUTOSAR | software components (SWCs), sender-receiver and client-server ports, runnables, compositions, delegation connectors | Block diagram (#769, #1136 to #1143): SWC as box, composition as container; ports fixed on the sides with fixed order (#1136), provided and required distinguished by the port's side and glyph; assembly connector as net or edge; delegation connector as a forwarded port through the container border (#1139); runnables as rows. |
+| Adaptive AUTOSAR | services, service interfaces, executables, machines, deployment | Service graph: executables as nodes, service interfaces as ports or nodes, `provides`/`requires` edges; a deployment lens that groups executables by machine (container per machine, by a lens grouping, #753). |
+| State machines | states, transitions | Section 5.1. |
+| Activities | actions, flows | Section 5.1. |
+
+### 5.1 State machines and activities: SysML v2 as the reference
+
+Reference for concepts and names is SysML v2 (the newer OMG standard), whose semantic core is KerML. KerML is semantics, not notation: the profile maps SysML v2 concepts onto the engine's building blocks and does not model KerML.
+
+| SysML v2 concept | Building block |
+| --- | --- |
+| definition (`state def`, `action def`) and usage (`state`, `action`) | Node kind `...Def` and `...Usage`; usage typed by a definition: an edge `typedBy` or a row; shown with a different outline. |
+| state with `entry`, `do`, `exit` | Node with three compartments (rows), foldable. |
+| nested and parallel states | Containers; parallel regions as lanes or sibling containers (#1007, #1115). |
+| transition with trigger, guard, effect | Edge; a label `trigger [guard] / effect` (middle label). |
+| initial, final, choice, fork, join, decision, merge | Small node kinds with shape (disc, bar, diamond); fork and join as bars with ports. |
+| action succession | Edge kind `succession`, sets the main direction. |
+| item flow | Edge kind `flow`, label with the item type, different line. |
+| parts, ports, interfaces | Nodes, ports, `connects` edges or nets (as the block diagram profile). |
+
+Graphically the SysML v2 state and action notation stays close to UML (rounded states, pseudostates, fork bars), so one state profile and one activity profile serve both, with a UML naming variant where the names differ (for example the keyword of a node kind, `region` against `parallel state`, `object flow` against `item flow`; the variant is a table of display names in the profile).
+
+Possible extractor sources, on the host side: the SysML v2 textual notation and the Systems Modeling API.
+
+**Verification status.** Public OMG pages could not be reached for this draft (the specification site refused the request); a web search found vendor documentation and OMG issue entries only. What those secondary sources support: a state has entry, do and exit behaviour; a transition has a trigger (an accept), a guard (a Boolean expression) and an effect; on a transition the source's exit runs first, then the effect, then the target's entry; behaviour keywords specialise KerML `Behavior`. **To be checked against the OMG specifications (SysML v2 and KerML, and the Systems Modeling API and Services):** the exact names of the concepts above (definition and usage, succession, item flow), that fork, join, decision and merge are the control nodes of actions, that the graphical notation keeps the UML shapes, that KerML is the semantic foundation, the existence and scope of the textual notation and of the API, and the UML name variants. Statecharts: #1007.
+
+## 6. The first profiles Arqlet ships
+
+Proposal, in this order of need:
+
+1. **type diagram** (section 5, first two rows). Needs #1150 to #1153.
+2. **block diagram** (classic AUTOSAR fits; also hardware and electrical blocks). Needs #769, #1136 to #1143.
+3. **state machine** (SysML v2 and UML names). Needs #1150, #1007.
+4. **activity** (SysML v2 actions, UML names). Needs swimlanes #1115 for partitions.
+5. **call graph**, 6. **rule dependencies**, 7. **cause-effect**: exist as presets; re-expressed as profiles without changing their output (#1154).
+
+Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in its documentation; that list is the contract with extractors.
+
+## 7. What stays with the host
+
+- Extractors: parsing code or models, naming ids, writing kinds and rows.
+- The choice and the overrides of a profile, and the user interface for folding, lifting and drill-down.
+- Fonts and measuring of text (the viewer reports sizes, ADR 0011 decision 4).
+- Anything that evaluates (gate logic of cause-effect, execution of a state machine): outside the engine.
+
+## 8. Consequences
+
+- A host gets a diagram of a known kind with one call and a few overrides; the engine's tests keep checking generic behaviour, never a notation.
+- The five generic features are useful without profiles (folding rows, end labels, arrowheads).
+- A profile is data: a wrong profile gives a wrong picture, never a wrong layout; the validator and golden pictures per profile are the guard.
+- Cost: a format to keep stable; the version field and the refusal of unknown keys are the means.
+- Packaging: profiles must not enlarge hosts that do not use them (the bundle issue #1131 applies).
+- No performance claim is made; nothing here is measured.
+
+## 9. Open questions
+
+1. Where do profiles live: in `packages/viewer` beside the style modules, or in their own package? (Sketch: own module in the viewer package, tree-shaken, #1131.)
+2. Is `lollipop` a shape of the node (the interface is drawn as a small disc on a stem) or of the edge end (`implements` ends in a disc)? Proposal: the edge end (#1152), with a node kind that shrinks to a disc when all its members are folded.
+3. Does the profile carry the extractor's kind vocabulary as a schema the validator can check a graph against? Proposal: later, optional.
+4. Fold state: per profile default only, or also remembered in the session across lens changes?
+5. UML naming variant: one profile with a display-name table, or two profiles that share a base? Proposal: the table.
+6. Which of the SysML v2 and UML names are stable enough to ship (section 5.1 verification)?
+7. Order: type diagram first (largest demand) or block diagram (its building blocks exist already)?
