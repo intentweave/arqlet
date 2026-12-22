@@ -122,7 +122,7 @@ export function createStory({step, record, graph, engine, reduced, built}) {
     }
     svg.classList.add('drawing');
     svg.dataset.drawing = key;
-    svg.hidden = true;
+    svg.setAttribute('hidden', '');
     const entry = {svg, ...result};
     drawings.set(key, entry);
     if (svg.parentNode !== view) view.append(svg);
@@ -131,7 +131,8 @@ export function createStory({step, record, graph, engine, reduced, built}) {
   function swapTo(show) {
     const next = drawing(show);
     const was = shown;
-    for (const d of drawings.values()) d.svg.hidden = d !== next;
+    // An SVG element has no `hidden` property: the attribute is set, and demo.css hides it.
+    for (const d of drawings.values()) d.svg.toggleAttribute('hidden', d !== next);
     if (was && was !== next && !reduced()) { next.svg.classList.remove('swap'); void next.svg.getBoundingClientRect(); next.svg.classList.add('swap'); }
     shown = next;
     summary.textContent = next.summary;
@@ -201,6 +202,8 @@ export function createStory({step, record, graph, engine, reduced, built}) {
       stage.setAttribute('aria-busy', 'false');
       applyCamera(Math.floor(lastPosition) === b ? lastPosition : b);
       afterShown(spec, mine);
+      // The position may already be past a switch of this beat (a drill-down at its middle): look again now that the beat is on screen.
+      if (spec.switch) onPosition(lastPosition);
     } catch (error) {
       if (mine === token) { failed = true; summary.textContent = `This section failed: ${error?.message ?? error}`; stage.setAttribute('aria-busy', 'false'); }
     }
@@ -208,7 +211,12 @@ export function createStory({step, record, graph, engine, reduced, built}) {
   // After a beat is on screen: what it prefetches, when the engine is idle.
   function afterShown(spec, mine) {
     if (!spec.prefetch) return;
-    need(spec.prefetch, mine).then(ok => { if (ok && mine === token) for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k); }).catch(() => {});
+    need(spec.prefetch, mine).then(ok => {
+      if (!ok || mine !== token) return;
+      for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k);
+      // The answer a drill-down was waiting for may be the one just fetched.
+      if (spec.switch) onPosition(lastPosition);
+    }).catch(() => {});
   }
   let lastPosition = 0;
   async function onPosition(position) {

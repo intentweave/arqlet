@@ -157,13 +157,10 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 .drawing .overview-edges { stroke: var(--edge-soft); }
 .drawing .overview-label { fill: var(--text); paint-order: stroke; stroke: var(--canvas); stroke-width: 2px; stroke-linejoin: round; }
 .drawing.swap { animation: swap-in .35s ease-out; }
+svg.drawing[hidden] { display: none; }
 @keyframes swap-in { from { opacity: 0; } to { opacity: 1; } }
 #hero figcaption, figcaption { max-width: 100ch; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-/* With reduced motion the stage is not pinned: the graphic of a beat and its caption stand side by side, and nothing moves. */
-@media (prefers-reduced-motion: reduce) {
-  .stage { position: static; height: 70vh; }
-  .beat { min-height: 0; padding-top: 24px; }
-}
+/* With reduced motion the stage stays pinned and the camera jumps from one keyframe to the next (scroll.js); nothing is interpolated. */
 @media (max-width: 1000px) {
   .story-grid { display: block; }
   .stage { position: static; height: 60vh; }

@@ -450,6 +450,11 @@ Built in the order of decision 5: the explorer, then the scroll controller, then
   session), and the engine's scene with open ends is used in section 7 (the ring drawing is gone). After `expandScope` the engine lays the scope out again:
   the earlier members stay in the scope but do not keep their positions (0 of 5 in the build run), so the beat says so with a count instead of promising it.
   Overview edges are straight lines (hook for #1042 in `views.js`); the explorer's labels hook for #1040 is in `explorer.js`. No simulation code (#888).
+- **Found on the way.** An `svg` element has no `hidden` property: the page sets the attribute and `demo.css` hides it (`svg.drawing[hidden]`). The hero
+  picture's 200 stations are no tab stops (they stood before the first beat button). With `prefers-reduced-motion` the stage stays pinned and the camera
+  jumps; an unpinned layout made the position meaningless (all beats at once under the middle line). `python3 -m http.server` resets connections when the
+  page asks for its twenty modules at once (listen backlog 5), so the walk starts it with a backlog of 128. A filter continued from a filtered snapshot left
+  route ends 3 units off their boxes with the free direction, so the explorer filters from the import every time.
 - **Checks:** `smoke.mjs` (each beat's indices and named nodes, the scope's stubs and members), `scroll-walk.mjs` and `explorer-walk.mjs` in the browser walk,
   a normal pass in both themes and a pass with `prefers-reduced-motion` emulated.
 

@@ -36,7 +36,11 @@ const pass = message => console.log(`PASS ${message}`);
 const tour = JSON.parse(await (await import('node:fs/promises')).readFile(join(here, 'tour.json'), 'utf8'));
 const servers = [
   {name: 'serve.mjs', port: 8771, command: ['node', [join(here, 'serve.mjs'), '8771']]},
-  {name: 'python http.server', port: 8772, command: ['python3', ['-m', 'http.server', '8772', '--bind', '127.0.0.1', '--directory', dist]]},
+  // The standard library's static server, with a listen backlog of 128: its default of 5 resets connections when the page asks for its twenty
+  // modules at once (found in #1058 on a loaded machine; a host with a real web server has no such limit).
+  {name: 'python http.server', port: 8772, command: ['python3', ['-c', `import functools, http.server, sys
+class S(http.server.ThreadingHTTPServer): request_queue_size = 128
+S(('127.0.0.1', 8772), functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])).serve_forever()`, dist]]},
 ].slice(0, process.env.WALK_FAST ? 1 : 2); // WALK_FAST=1: one server, light theme, while developing
 const debugPort = 9391;
 const chrome = spawn(chromePath, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'demo-walk-'))}`,

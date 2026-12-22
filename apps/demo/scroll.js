@@ -138,8 +138,7 @@ export function createScrollController({sections, window: win = globalThis.windo
       else if (far && s.near) { s.near = false; s.far = true; onNear?.(s.id, false); }
       if (!visible) continue;
       const reduced = reducedMotion();
-      let position = positionOf(rectsOf(s), height * line);
-      if (reduced) position = Math.floor(position);
+      const position = positionOf(rectsOf(s), height * line);
       s.tracker.update(position, now, reduced ? 0 : DWELL_MS);
       // A beat that has not held for the dwell yet needs another look when no scroll event comes.
       if (s.tracker.beat !== s.tracker.settled) pending = true;

@@ -57,7 +57,8 @@ export async function heroSvg({root, graphFile, run, label}) {
   title.textContent = label;
   svg.children.unshift(title);
   delete svg.attrs.width; delete svg.attrs.height;
-  return {markup: markup(svg).replace(/lw-arrow-\d+/g, 'lw-arrow'), nodes: scene.nodes.length, routes: scene.routes.length};
+  // The picture is a figure with a text alternative, not a control: its 200 stations are no tab stops (the beat buttons and the sections come next).
+  return {markup: markup(svg).replace(/lw-arrow-\d+/g, 'lw-arrow').replace(/ tabindex="0"/g, '').replace(/ role="button"/g, ''), nodes: scene.nodes.length, routes: scene.routes.length};
 }
 
 if (process.argv[1] === import.meta.filename) {
