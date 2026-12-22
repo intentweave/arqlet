@@ -155,7 +155,8 @@ borderOrderByPeers?: boolean,
  * Provisional (#1022): after the routes of single pass are built, two routes that share an end node and cross are tried
  * with the track coordinates of up to three pairs of their parallel segments exchanged; the exchange is kept when the
  * pair's routes and their partners have fewer crossings and no more line-node hits, shared lines, near-node segments,
- * near-parallel runs or bends. Omitted when off, so the default output does not change.
+ * near-parallel runs or bends. On by default since 0.21 (a snapshot without the field means on); written as `false`
+ * when turned off.
  */
 uncrossTracks?: boolean,
 /**
