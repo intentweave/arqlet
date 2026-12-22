@@ -64,8 +64,8 @@ export function createStyle(sheet?: StyleSheet | ResolvedStyle | null): Resolved
 export function themeFromCss(element: Element, view?: Window): Partial<StyleTheme>;
 /** Built-in sheets: `default`, `byKind` (routes and leaf outlines by kind), `metro` (buses as metro lines, stations,
  * interchanges; light), `light` (needs a light background), `sketch` (provisional, #1000: hand-drawn strokes, deterministic per
- * element; light), `ruleDependencies` (provisional, #1008: rules, business objects with fields, `reads` and `writes` edges; see `findingsOverlay`). */
-export const STYLE_PRESETS: Readonly<Record<'default' | 'byKind' | 'metro' | 'light' | 'sketch' | 'ruleDependencies', StyleSheet>>;
+ * element; light), `ruleDependencies` (provisional, #1008: rules, business objects with fields, `reads` and `writes` edges; see `findingsOverlay`), `causeEffect` (provisional, #1006: causes, gates, effects, `flow`, `negated` and `constraint` edges; see cause-effect.js). */
+export const STYLE_PRESETS: Readonly<Record<'default' | 'byKind' | 'metro' | 'light' | 'sketch' | 'ruleDependencies' | 'causeEffect', StyleSheet>>;
 
 /** Provisional (#771): the outline of a `triangle` (by `apex`, default `right`) or `polygon` node (`points` in unit space over the
  * box) as absolute points; `null` for any other node. */
