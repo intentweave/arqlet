@@ -81,6 +81,26 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const kids = [...g.children], strokes = new Set(kids.map(k => k.getAttribute('stroke')));
         return {routes: kids.length, curved: kids.filter(k => /Q/.test(k.getAttribute('d') ?? '')).length, colours: strokes.size, width: Number(g.getAttribute('stroke-width')), discsAfter: [...s.children].indexOf(s.querySelector('circle.disc')) > [...s.children].indexOf(g), thin: Number(s.querySelector('circle.disc')?.getAttribute('stroke-width')) }; })())`).then(JSON.parse);
       if (ov) check(ov.discsAfter && ov.width > ov.thin && (ov.routes === 0 || ov.colours >= 2), `${id}: overview routes under the discs, coloured per source (${ov.colours} colours), thicker than the disc outline (${ov.width} > ${ov.thin}), ${ov.curved} of ${ov.routes} rounded`);
+      // The liquid style (#1097): a bridge for connected pairs, drawn under the discs, with a direction arrow for each; no bridge's outline enters a disc that is not one of
+      // its two ends, holds one of them or lies inside one of them.
+      const lq = await evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); if (!g) return null;
+        const discs = new Map([...s.querySelectorAll('circle.disc')].map(c => [c.dataset.nodeId, {x: +c.getAttribute('cx'), y: +c.getAttribute('cy'), r: +c.getAttribute('r')}]));
+        const holds = (o, i) => Math.hypot(o.x - i.x, o.y - i.y) + i.r <= o.r + 1e-6;
+        let kinds = {bridge: 0, band: 0, line: 0}, crossing = 0, missing = 0, thick = [];
+        for (const p of g.children) {
+          kinds[p.dataset.kind]++;
+          const a = discs.get(p.dataset.a), b = discs.get(p.dataset.b);
+          if (!a || !b) { missing++; continue; }
+          if (p.dataset.kind !== 'bridge') continue;
+          thick.push([Number(p.dataset.count), p.getBBox().width * p.getBBox().height]);
+          const total = p.getTotalLength();
+          for (let i = 0; i <= 120; i++) {
+            const q = p.getPointAtLength(total * i / 120);
+            for (const [id, o] of discs) if (o !== a && o !== b && !holds(o, a) && !holds(o, b) && !holds(a, o) && !holds(b, o) && Math.hypot(q.x - o.x, q.y - o.y) < o.r - 1e-6) crossing++;
+          }
+        }
+        return {pairs: g.children.length, kinds, crossing, missing, arrows: s.querySelectorAll('g.overview-arrows path').length, discsAfter: [...s.children].indexOf(s.querySelector('circle.disc')) > [...s.children].indexOf(g)}; })())`).then(JSON.parse);
+      if (lq) check(lq.discsAfter && lq.crossing === 0 && lq.missing === 0 && lq.kinds.bridge >= 1 && lq.arrows >= lq.pairs, `${id}: liquid style: ${JSON.stringify(lq.kinds)}, ${lq.crossing} bridge points inside a third disc, ${lq.arrows} arrows for ${lq.pairs} pairs, under the discs`);
       // The first beat as the caption's middle shows it: the camera is a function of the position, so the same position gives the same camera.
       await goBeat(id, 0);
       await sleep(200);

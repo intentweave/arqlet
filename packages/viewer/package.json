@@ -55,6 +55,10 @@
       "types": "./routes.d.ts",
       "default": "./routes.js"
     },
+    "./liquid.js": {
+      "types": "./liquid.d.ts",
+      "default": "./liquid.js"
+    },
     "./hover-path.js": {
       "types": "./hover-path.d.ts",
       "default": "./hover-path.js"
@@ -129,6 +133,8 @@
     "routes.d.ts",
     "hover-path.js",
     "hover-path.d.ts",
+    "liquid.js",
+    "liquid.d.ts",
     "overview.js",
     "overview.d.ts",
     "overview-gl.js",

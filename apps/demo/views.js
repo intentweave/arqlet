@@ -7,6 +7,7 @@ import {hoverPath, markHoverPath} from './vendor/viewer/hover-path.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
 import {scopeModel} from './tour.js';
 import {roundedPath} from './round.js';
+import {liquidPlan} from './vendor/viewer/liquid.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 export const el = (tag, props = {}, ...children) => {
@@ -78,7 +79,66 @@ export function drawScene(canvas, scene, {title, nodeCount, before, refused, que
  * `starts` and `points`, x y pairs) around the discs in the way, and the edge is drawn along it; an edge without a route is a straight line
  * between its two discs.
  */
-export function drawOverview(canvas, overview, {title, record, subgraph, step, request}) {
+let gradients = 0;
+// The arrow of a direction at (x, y): a small triangle pointing along (dx, dy).
+const arrowPath = (x, y, dx, dy, size) => {
+  const l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l, f = v => Math.round(v * 1000) / 1000;
+  return `M ${f(x + ux * size)} ${f(y + uy * size)} L ${f(x - ux * size * 0.7 - uy * size * 0.8)} ${f(y - uy * size * 0.7 + ux * size * 0.8)} L ${f(x - ux * size * 0.7 + uy * size * 0.8)} ${f(y - uy * size * 0.7 - ux * size * 0.8)} Z`;
+};
+// The point at half the length of a flat route, and the direction of the segment there.
+function routeMiddle(points) {
+  let total = 0;
+  for (let i = 2; i < points.length; i += 2) total += Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1]);
+  let at = total / 2;
+  for (let i = 2; i < points.length; i += 2) {
+    const l = Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1]);
+    if (at <= l || i + 2 >= points.length) { const t = l ? Math.min(1, at / l) : 0; return {x: points[i - 2] + t * (points[i] - points[i - 2]), y: points[i - 1] + t * (points[i + 1] - points[i - 1]), dx: points[i] - points[i - 2], dy: points[i + 1] - points[i - 1]}; }
+    at -= l;
+  }
+  return {x: points[0], y: points[1], dx: 1, dy: 0};
+}
+
+/**
+ * The liquid style (#1097, provisional): per connected pair of discs one bridge (viewer `liquid.js`, tangent to both discs, thicker with the number of
+ * edges), or where the bridge would be far or a third disc is in the way the engine's route as a thick rounded band, or a thin line without a route.
+ * Fill: a gradient from the colour of the source disc to that of the target. Direction: a small arrow at the middle of the bridge (two, one each way, for a
+ * pair with edges in both directions) in the ink of the section, and the connection list of the text view. Returns the pairs for the text.
+ */
+function liquidEdges(canvas, overview, model, colour, R) {
+  const plan = liquidPlan(overview, {margin: R / 800});
+  const group = svgEl('g', {class: 'overview-liquid'});
+  const defs = svgEl('defs');
+  const ink = isDark(canvas) ? 'rgba(255,255,255,0.92)' : 'rgba(17,17,17,0.92)';
+  const arrows = svgEl('g', {class: 'overview-arrows', fill: ink, stroke: 'none', 'pointer-events': 'none'});
+  for (const e of plan) {
+    const from = e.forward || !e.backward ? e.a : e.b, to = from === e.a ? e.b : e.a;
+    const id = `liquid-${++gradients}`;
+    const gradient = svgEl('linearGradient', {id, gradientUnits: 'userSpaceOnUse', x1: overview.x[from], y1: overview.y[from], x2: overview.x[to], y2: overview.y[to]});
+    gradient.append(svgEl('stop', {offset: 0, 'stop-color': colour(from, 0.85)}), svgEl('stop', {offset: 1, 'stop-color': colour(to, 0.85)}));
+    defs.append(gradient);
+    const common = {'data-a': overview.ids[e.a], 'data-b': overview.ids[e.b], 'data-count': e.count, 'data-kind': e.kind, class: `liquid ${e.kind}`};
+    let mid;
+    if (e.kind === 'bridge') {
+      group.append(svgEl('path', {...common, d: e.bridge.path, fill: `url(#${id})`, stroke: 'none'}));
+      const [u, d] = e.bridge.curves, m = c => ({x: (c[0].x + 3 * c[1].x + 3 * c[2].x + c[3].x) / 8, y: (c[0].y + 3 * c[1].y + 3 * c[2].y + c[3].y) / 8});
+      const mu = m(u), md = m(d);
+      mid = {x: (mu.x + md.x) / 2, y: (mu.y + md.y) / 2, dx: overview.x[e.b] - overview.x[e.a], dy: overview.y[e.b] - overview.y[e.a]};
+    } else if (e.kind === 'band') {
+      group.append(svgEl('path', {...common, d: roundedPath(e.route, R / 25), fill: 'none', stroke: `url(#${id})`, 'stroke-width': e.width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
+      mid = routeMiddle(e.route);
+    } else {
+      group.append(svgEl('line', {...common, x1: overview.x[e.a], y1: overview.y[e.a], x2: overview.x[e.b], y2: overview.y[e.b], stroke: `url(#${id})`, 'stroke-width': e.width, 'stroke-linecap': 'round'}));
+      mid = {x: (overview.x[e.a] + overview.x[e.b]) / 2, y: (overview.y[e.a] + overview.y[e.b]) / 2, dx: overview.x[e.b] - overview.x[e.a], dy: overview.y[e.b] - overview.y[e.a]};
+    }
+    const size = Math.max(R / 260, e.width * 0.45), l = Math.hypot(mid.dx, mid.dy) || 1, off = e.forward && e.backward ? size * 0.9 : 0;
+    if (e.forward) arrows.append(svgEl('path', {d: arrowPath(mid.x + mid.dx / l * off, mid.y + mid.dy / l * off, mid.dx, mid.dy, size), 'data-direction': 'forward'}));
+    if (e.backward) arrows.append(svgEl('path', {d: arrowPath(mid.x - mid.dx / l * off, mid.y - mid.dy / l * off, -mid.dx, -mid.dy, size), 'data-direction': 'backward'}));
+  }
+  canvas.append(defs, group, arrows);
+  return plan;
+}
+
+export function drawOverview(canvas, overview, {title, record, subgraph, step, request, liquid}) {
   const model = overviewModel(overview);
   const R = overview.rootRadius * 1.04;
   canvas.replaceChildren();
@@ -89,8 +149,9 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
   const order = [...overview.ids.keys()].sort((a, b) => model.depth[a] - model.depth[b]);
   // The routes go first, so the discs are drawn over them (#1089): rounded at the corners, in the colour of the disc they start at, and thicker than a hairline.
   let routed = 0;
+  const plan = liquid ? liquidEdges(canvas, overview, model, colour, R) : null;
   const edges = svgEl('g', {class: 'overview-edges', 'stroke-width': R / 380, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'});
-  for (let k = 0; k + 1 < overview.edges.length; k += 2) {
+  for (let k = 0; !plan && k + 1 < overview.edges.length; k += 2) {
     const a = overview.edges[k], b = overview.edges[k + 1];
     if (a === b) continue;
     const set = overview.routes?.edges, pair = k / 2;
@@ -101,7 +162,7 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
       edges.append(svgEl('path', {d: roundedPath(points, R / 25), stroke}));
     } else edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b], stroke}));
   }
-  canvas.append(edges);
+  if (!plan) canvas.append(edges);
   for (const i of order) {
     const leaf = model.children[i].length === 0;
     const disc = svgEl('circle', {cx: overview.x[i], cy: overview.y[i], r: overview.r[i], fill: colour(i, leaf ? 0.8 : 0.16),
@@ -112,13 +173,20 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
   const labelled = order.filter(i => model.depth[i] === 0 || collapsed.has(i)).slice(0, 40);
   for (const i of labelled) canvas.append(svgEl('text', {x: overview.x[i], y: overview.y[i], 'text-anchor': 'middle', 'font-size': R / 40, class: 'overview-label', 'pointer-events': 'none'},
     nameOf(model, i) + (collapsed.has(i) ? ` +${collapsed.get(i)}` : '')));
+  const kinds = plan ? {bridge: 0, band: 0, line: 0} : null;
+  for (const e of plan ?? []) kinds[e.kind]++;
   const stats = overview.stats, sub = subgraph ? overview.subgraph : null;
   const summary = sub
     ? `The lens expression selected ${sub.members} of ${record.nodes.toLocaleString('en')} nodes and the ${sub.edges} edges among them${sub.bound?.reached ? `; the expansion stopped at its limit of ${sub.bound.limit} added nodes (${sub.bound.left} candidates were left out)` : ''}. The graph stayed in the engine session between the two requests.`
+    : plan ? `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn as liquid bridges (provisional): ${plan.length} connected pairs, ${kinds.bridge} joined by a bridge that is thicker the more edges the pair has, ${kinds.band} by a band around the discs in the way and ${kinds.line} by a line; the arrow on each shows the direction of the edges.`
     : `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, ${routed ? `${routed} of them drawn around the discs in their way (the engine's routes, provisional) and the rest as straight lines` : 'drawn as straight lines'}.`;
   const text = [];
   if (sub) text.push(el('p', {text: `Seed query: ${request.lenses[request.lens].subgraph.seeds.query}`}), el('p', {text: `Expansion: ${JSON.stringify(request.lenses[request.lens].subgraph.expand)}`}));
   if (collapsed.size) text.push(el('p', {text: `Containers that are shut (the count inside): ${[...collapsed].map(([i, hidden]) => `${nameOf(model, i)} (${hidden})`).join(', ')}.`}));
+  if (plan) text.push(el('p', {text: `Connections (${plan.length} pairs, direction as in the data, the count of edges in brackets): ${plan.slice(0, 60).map(e => {
+    const x = nameOf(model, e.a), y = nameOf(model, e.b);
+    return `${e.forward ? `${x} to ${y}` : ''}${e.forward && e.backward ? ' and ' : ''}${e.backward ? `${y} to ${x}` : ''} (${e.count})`;
+  }).join('; ')}${plan.length > 60 ? '; ...' : ''}.`}));
   text.push(el('p', {text: `Discs (${overview.ids.length}): ${overview.ids.slice(0, 60).join(', ')}${overview.ids.length > 60 ? ', ...' : ''}.`}));
   const box = i => ({x: overview.x[i] - overview.r[i], y: overview.y[i] - overview.r[i], width: 2 * overview.r[i], height: 2 * overview.r[i]});
   return {geometry: {all: {x: -R, y: -R, width: 2 * R, height: 2 * R}, node: id => { const i = overview.ids.indexOf(id); return i < 0 ? null : box(i); }, edge: () => null, ids: [...overview.ids]}, summary, text};

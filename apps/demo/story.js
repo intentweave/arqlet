@@ -118,7 +118,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : [],
         query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
     } else if (show.overview !== undefined) {
-      result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, request: step.requests[show.overview]});
+      result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, liquid: step.view.style === 'liquid', request: step.requests[show.overview]});
     } else {
       const open = show.scope;
       result = drawScope(svg, sceneOf(open), answers[open], {title, anchor: step.requests[0].scope.anchors[0], before: open > 0 ? sceneOf(open - 1) : undefined, sheet: look.sheetOf(step.id)});

@@ -698,6 +698,8 @@ What 9.8 asked and what the page does now; the differences are deliberate and ar
   where both routes have as many points are options. (2) The tone assignment (header and top light, then alternating) and the sheet per section.
   (3) Whether the big type should carry the gradient itself (the rule under it does now). (4) The object section: built (#1089).
 
+- **Liquid bridges in `lenses` (#1097, provisional).** The overview of `lenses` is drawn in the liquid style of `packages/viewer/liquid.js` (set by `view.style: "liquid"` in `tour.json`): per connected pair one closed bridge, two arcs and two cubic curves tangent to both circles, whose neck grows with the square root of the pair's edge count, capped; it is made only for discs within 1.5 times the smaller radius of each other, and a pair with a third disc in the way, or farther apart, keeps the engine's detour route as a thick rounded band. The fill is a gradient from the source colour to the target colour, and a small arrow at the middle shows the direction (the connection list of the text view says it in words). The walk checks that no bridge outline enters a third disc. The module is in the viewer because it is pure geometry on the overview answer; the other sections keep the rounded routes of `round.js`. Open: a toggle between the two styles.
+
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources
