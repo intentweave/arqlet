@@ -225,6 +225,222 @@ pub(crate) fn compute(
     }
 }
 
+/// Provisional (#1136, `orderByFixedPorts`): the declared offsets of the ports at the ends of a link, `(upper end, lower end)`,
+/// for the links whose edges are bound to a port that is fixed (a side and an offset) on the side the link leaves or enters by.
+pub(crate) type FixedEnds = BTreeMap<(Id, Id), (Option<f64>, Option<f64>)>;
+
+/// The fixed ends of the links of an area (`order_links`, upper before lower) whose flow is `flow`: the ports of the graph
+/// that sit on the trailing side of the upper node or the leading side of the lower one, at an offset (not on a row, not on a
+/// node that is turned). Only forward flows (left to right, top to bottom) are read; the others give none.
+pub(crate) fn fixed_ends(
+    graph: &arqlet_model::Graph,
+    options: &arqlet_model::LayoutOptions,
+    flow: arqlet_model::Orientation,
+    links: &Links,
+    link_edges: &BTreeMap<(Id, Id), Vec<Id>>,
+) -> FixedEnds {
+    use arqlet_model::{Orientation, PortSide};
+    let (leading, trailing) = match flow {
+        Orientation::Lr => (PortSide::Left, PortSide::Right),
+        Orientation::Tb => (PortSide::Top, PortSide::Bottom),
+        _ => return FixedEnds::new(),
+    };
+    let ports: BTreeMap<&str, &arqlet_model::Port> =
+        graph.ports.iter().map(|p| (p.id.as_str(), p)).collect();
+    let bound: BTreeMap<&str, &arqlet_model::EdgePorts> = graph
+        .edge_ports
+        .iter()
+        .map(|p| (p.edge_id.as_str(), p))
+        .collect();
+    let mut out = FixedEnds::new();
+    for ((a, b), edges) in link_edges {
+        // The upper end first: a link the cycle break reversed is stored the other way round.
+        let (upper, lower) = if links.contains(&(a.clone(), b.clone())) {
+            (a, b)
+        } else if links.contains(&(b.clone(), a.clone())) {
+            (b, a)
+        } else {
+            continue;
+        };
+        let (mut up, mut low) = (Vec::new(), Vec::new());
+        for e in edges {
+            let Some(ep) = bound.get(e.as_str()) else {
+                continue;
+            };
+            for port in [&ep.source_port, &ep.target_port].into_iter().flatten() {
+                let Some(p) = ports.get(port.as_str()) else {
+                    continue;
+                };
+                if p.row.is_some() || options.node_orientation.contains_key(&p.node_id) {
+                    continue;
+                }
+                if p.node_id == upper.as_str() && p.side == trailing {
+                    up.push(p.offset);
+                } else if p.node_id == lower.as_str() && p.side == leading {
+                    low.push(p.offset);
+                }
+            }
+        }
+        let mean = |v: &[f64]| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+        if !up.is_empty() || !low.is_empty() {
+            out.insert((upper.clone(), lower.clone()), (mean(&up), mean(&low)));
+        }
+    }
+    out
+}
+
+/// Provisional (#1136): the nodes of a rank that are linked to a fixed port of a neighbouring rank take, among the places
+/// they occupy (within their group), the order of the positions of those ports, so the column follows the ports and the lines
+/// run straight. A change is kept only when the crossings of the two rank pairs it touches, counted at the ports' places
+/// (not at the nodes'), are fewer. Ranks are visited in order, a few rounds; deterministic.
+pub(crate) fn order_by_fixed_ports(
+    levels: &mut Levels,
+    links: &Links,
+    components: &BTreeMap<String, usize>,
+    fixed: &FixedEnds,
+) {
+    if fixed.is_empty() {
+        return;
+    }
+    const SCALE: u64 = 4096;
+    type Section = (Id, Id, Option<f64>, Option<f64>);
+    let rank_of: BTreeMap<Id, usize> = levels
+        .iter()
+        .flat_map(|(&r, ids)| ids.iter().map(move |id| (id.clone(), r)))
+        .collect();
+    // The sections by upper rank, with the offsets of their ends where fixed.
+    let mut sections: BTreeMap<usize, Vec<Section>> = BTreeMap::new();
+    for (a, b) in links {
+        let (Some(&ra), Some(&rb)) = (rank_of.get(a), rank_of.get(b)) else {
+            continue;
+        };
+        if rb == ra + 1 {
+            let (oa, ob) = fixed
+                .get(&(a.clone(), b.clone()))
+                .copied()
+                .unwrap_or_default();
+            sections
+                .entry(ra)
+                .or_default()
+                .push((a.clone(), b.clone(), oa, ob));
+        }
+    }
+    let crossings = |levels: &Levels, upper: usize| -> usize {
+        let Some(list) = sections.get(&upper) else {
+            return 0;
+        };
+        let at = |r: usize| -> BTreeMap<&Id, usize> {
+            levels
+                .get(&r)
+                .map(|ids| ids.iter().enumerate().map(|(i, id)| (id, i)).collect())
+                .unwrap_or_default()
+        };
+        let (above, below) = (at(upper), at(upper + 1));
+        let scaled = |pos: usize, offset: Option<f64>| -> u64 {
+            pos as u64 * SCALE
+                + offset.map_or(SCALE / 2, |o| {
+                    (o.clamp(0., 1.) * (SCALE - 1) as f64).round() as u64
+                })
+        };
+        let mut pairs: Vec<(u64, u64)> = list
+            .iter()
+            .filter_map(|(a, b, oa, ob)| {
+                Some((scaled(*above.get(a)?, *oa), scaled(*below.get(b)?, *ob)))
+            })
+            .collect();
+        // The lower values by their rank among the distinct ones, for the counting tree.
+        let mut distinct: Vec<u64> = pairs.iter().map(|p| p.1).collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let mut small: Vec<(usize, usize)> = pairs
+            .drain(..)
+            .map(|(x, y)| (x as usize, distinct.binary_search(&y).unwrap_or(0)))
+            .collect();
+        layered_plan::inversions(&mut small)
+    };
+    let keys: Vec<usize> = levels.keys().copied().collect();
+    for _ in 0..4 {
+        let mut changed = false;
+        for &r in &keys {
+            for from_above in [true, false] {
+                let Some(upper) = (if from_above {
+                    r.checked_sub(1)
+                } else {
+                    Some(r)
+                }) else {
+                    continue;
+                };
+                let Some(list) = sections.get(&upper) else {
+                    continue;
+                };
+                let Some(neighbours) = levels.get(&if from_above { upper } else { upper + 1 })
+                else {
+                    continue;
+                };
+                let near: BTreeMap<&Id, usize> = neighbours
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| (id, i))
+                    .collect();
+                // The places this rank's nodes want: the mean of their neighbours' ports (a port at its offset within the
+                // neighbour's cell; a link without a fixed end at the neighbour's centre).
+                let mut wanted: BTreeMap<&Id, (f64, usize, bool)> = BTreeMap::new();
+                for (a, b, oa, ob) in list {
+                    let (x, y, offset) = if from_above { (b, a, oa) } else { (a, b, ob) };
+                    let Some(&place) = near.get(y) else {
+                        continue;
+                    };
+                    let entry = wanted.entry(x).or_insert((0., 0, false));
+                    entry.0 += place as f64 + offset.map_or(0., |o| (o - 0.5) * 0.9);
+                    entry.1 += 1;
+                    entry.2 |= offset.is_some();
+                }
+                wanted.retain(|_, w| w.2);
+                if wanted.len() < 2 {
+                    continue;
+                }
+                let current = levels[&r].clone();
+                let group = |id: &Id| components.get(id.as_str()).copied().unwrap_or(0);
+                let mut by_group: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for (i, id) in current.iter().enumerate() {
+                    if wanted.contains_key(id) {
+                        by_group.entry(group(id)).or_default().push(i);
+                    }
+                }
+                let mut next = current.clone();
+                for slots in by_group.values() {
+                    let mut ids: Vec<&Id> = slots.iter().map(|&i| &current[i]).collect();
+                    ids.stable_sort_by(|a, b| {
+                        let (ka, kb) = (
+                            wanted[*a].0 / wanted[*a].1 as f64,
+                            wanted[*b].0 / wanted[*b].1 as f64,
+                        );
+                        ka.total_cmp(&kb)
+                    });
+                    for (&slot, id) in slots.iter().zip(ids) {
+                        next[slot] = id.clone();
+                    }
+                }
+                if next == current {
+                    continue;
+                }
+                let touched =
+                    |levels: &Levels| crossings(levels, r.wrapping_sub(1)) + crossings(levels, r);
+                let before = touched(levels);
+                levels.insert(r, next);
+                if touched(levels) < before {
+                    changed = true;
+                } else {
+                    levels.insert(r, current);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// Puts the nodes of every group in the order of the group, in the places of the rank they already occupy: the other nodes of
 /// the rank (dummies of long edges) stay where they are. A group's node that is in another rank than the group's first
 /// present one is left alone.

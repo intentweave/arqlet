@@ -272,7 +272,7 @@ pub fn order_crossings<S: OrderId>(ranks: &[Vec<S>], links: &[(S, S)]) -> usize 
 
 /// The pairs `(upper, lower)` of places that cross (strictly opposite orders on the two ranks), in O(n log n) with a
 /// Fenwick tree over the lower places.
-fn inversions(pairs: &mut [(usize, usize)]) -> usize {
+pub(crate) fn inversions(pairs: &mut [(usize, usize)]) -> usize {
     if pairs.len() < 2 {
         return 0;
     }
