@@ -112,10 +112,10 @@ Possible extractor sources, on the host side: the SysML v2 textual notation and 
 
 Proposal, in this order of need:
 
-Order decided by the owner (2026-12-22): a state machine and a call graph first.
+Order decided by the owner (2026-12-22): a state machine and a dependency or call graph first.
 
 1. **state machine** (SysML v2 names; the State Transition View). Needs #1007, #1150 (entry, do, exit as foldable compartments).
-2. **call graph**: exists as the `callGraph` preset (#1003); re-expressed as a profile with the same output (#1154), then lanes for threads.
+2. **dependency graph and call graph**: one family on the same building blocks. A dependency graph shows modules, packages or crates and their imports (containers for the package hierarchy, cycles as marked back edges, the import count as weight, a lens per layer of the architecture); a call graph shows functions and calls. The call graph exists as the `callGraph` preset (#1003, `markBackEdges`, weight as stroke width) and is re-expressed as a profile with the same output (#1154); the dependency graph reuses it with other kinds, then lanes for threads.
 3. **rule dependencies**, 4. **cause-effect**: exist as presets; re-expressed as profiles without changing their output.
 5. **type diagram** (TypeScript, Rust, Python). Needs #1150 to #1153.
 6. **block diagram** (the interconnection view; classic AUTOSAR fits). Needs #1136 to #1143.
@@ -150,4 +150,4 @@ Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in it
 6. Which of the SysML v2 names are stable enough to ship (section 5.1 verification)?
 8. Scheduler diagram: a time series needs a building block the engine lacks, placement along one axis by a host-given coordinate (time) with lanes on the other; data communication between calls then is edges between those placed nodes, as messages between lifelines in the SysML v2 sequence view. First version with lanes in call order, the time axis when a host needs it?
 9. Is the profile format enough for a host's own diagram types without engine changes? To be shown by one profile written outside Arqlet's packages (a test or an example).
-7. Decided (2026-12-22): state machine and call graph first (section 6).
+7. Decided (2026-12-22): state machine and dependency or call graph first (section 6).
