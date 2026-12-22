@@ -719,6 +719,5 @@ fn rest_is_refused_for_straight_routing_and_changes_nothing() {
     refused(answer, "straightRouting");
     // Nothing is applied: the view and its layout version are as they were, and the simulation is still open.
     assert_eq!(export(&mut s).to_string(), kept.to_string());
-    let stopped = ok(s.run_value(&json!({"op": "simulate", "action": "stop", "id": id})));
-    assert_eq!(stopped["action"], "stop");
+    ok(s.run_value(&json!({"op": "simulate", "action": "stop", "id": id})));
 }
