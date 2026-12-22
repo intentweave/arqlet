@@ -194,7 +194,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   function transitionOf(from) {
     if (!transitions.has(from)) {
       // No alignment: the two answers are drawn in their own coordinates, as the camera's keyframes are (a layout moves its boxes, not its origin).
-      transitions.set(from, sceneTransition(sceneOfShow(showOf(from)), sceneOfShow(showOf(from + 1)), {align: 'none', routes: 'straight'}));
+      transitions.set(from, sceneTransition(sceneOfShow(showOf(from)), sceneOfShow(showOf(from + 1)), {align: 'none', routes: 'orthogonal'}));
     }
     return transitions.get(from);
   }
