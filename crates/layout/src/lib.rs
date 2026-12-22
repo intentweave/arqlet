@@ -10940,6 +10940,10 @@ fn place_after(
                 options
                     .layout_work_budget
                     .map(|b| b.saturating_sub(counters.refine_units)),
+                options.octilinear_compact
+                    && children
+                        .iter()
+                        .any(|c| !index.children_of(Some(&c.id)).is_empty()),
             );
             counters.refine_units = counters.refine_units.saturating_add(work);
             counters.refine_capped |= capped;
