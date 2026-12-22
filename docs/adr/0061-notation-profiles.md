@@ -71,6 +71,10 @@ Rules:
 - **Applying:** `applyProfile(profile, overrides)` returns a style sheet (existing `createStyle` input), node and edge presentation, and the engine options. The host's overrides win, per key, deeply. Unknown keys are refused by the validator with the path.
 - **Compatibility:** `profile` is an integer version; a reader refuses a higher one. The three viewer presets are re-expressed as profiles with the same output (acceptance of #1154).
 
+### 4.1 Where a profile lives: data and a JavaScript package, no crate
+
+A profile is JSON with two halves. The **engine half** (layout options, lens operations, drill-down levels, which rows are folded) is nothing but the options and requests every host already sends through `dispatch`; it runs unchanged in all three deployment modes, and the engine never sees the word "profile". The **drawing half** (shapes, arrowheads, line styles, icons, compartment titles) is the viewer's style sheet. So a profile needs no crate: the first packages are the JSON files with a JSON schema and a small JavaScript package (`applyProfile`, the validator, hand-written `.d.ts`) beside the viewer. A crate (`arqlet-profiles`) follows only when a host without JavaScript (a native Rust or backend-only host that renders itself) needs to apply or validate profiles; it would read the same JSON and give the same engine half. What a profile needs from the engine (folding compartments, end labels, a time axis) is a generic building block with its own options, never profile code in a core crate.
+
 ## 5. Examples: source, constructs, mapping
 
 | Source | Constructs | Mapping (engine building blocks) |
@@ -108,12 +112,15 @@ Possible extractor sources, on the host side: the SysML v2 textual notation and 
 
 Proposal, in this order of need:
 
-1. **type diagram** (section 5, first two rows). Needs #1150 to #1153.
-2. **block diagram** (classic AUTOSAR fits; also hardware and electrical blocks; the SysML v2 interconnection view). Not a diagram type of its own: layered placement, declared ports, containers and nets. Needs #1136 to #1143.
-3. **scheduler diagram** (C and embedded C++ with a time-sliced scheduler). Needs swimlanes #1115 and the findings overlay #1008; the extractor (scheduler tables, call order, reads and writes of shared variables) stays with the host.
-4. **state machine** (SysML v2 names). Needs #1150, #1007.
-5. **activity** (SysML v2 actions). Needs swimlanes #1115 for partitions.
-6. **call graph**, 7. **rule dependencies**, 8. **cause-effect**: exist as presets; re-expressed as profiles without changing their output (#1154).
+Order decided by the owner (2026-12-22): a state machine and a call graph first.
+
+1. **state machine** (SysML v2 names; the State Transition View). Needs #1007, #1150 (entry, do, exit as foldable compartments).
+2. **call graph**: exists as the `callGraph` preset (#1003); re-expressed as a profile with the same output (#1154), then lanes for threads.
+3. **rule dependencies**, 4. **cause-effect**: exist as presets; re-expressed as profiles without changing their output.
+5. **type diagram** (TypeScript, Rust, Python). Needs #1150 to #1153.
+6. **block diagram** (the interconnection view; classic AUTOSAR fits). Needs #1136 to #1143.
+7. **scheduler diagram** (a time series of calls, then the data communication). Needs swimlanes #1115, the findings overlay #1008 and later the time axis (question 8).
+8. **activity** (SysML v2 actions, swimlanes #1115 for partitions).
 
 Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in its documentation; that list is the contract with extractors.
 
@@ -143,4 +150,4 @@ Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in it
 6. Which of the SysML v2 names are stable enough to ship (section 5.1 verification)?
 8. Scheduler diagram: a time series needs a building block the engine lacks, placement along one axis by a host-given coordinate (time) with lanes on the other; data communication between calls then is edges between those placed nodes, as messages between lifelines in the SysML v2 sequence view. First version with lanes in call order, the time axis when a host needs it?
 9. Is the profile format enough for a host's own diagram types without engine changes? To be shown by one profile written outside Arqlet's packages (a test or an example).
-7. Order: type diagram first (largest demand) or block diagram (its building blocks exist already)?
+7. Decided (2026-12-22): state machine and call graph first (section 6).
