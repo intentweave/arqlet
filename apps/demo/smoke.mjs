@@ -80,6 +80,36 @@ for (const step of tour.steps) {
     // The requests differ only in the strategy: the graph of the second is the dataset with a free direction and the strategy set.
     assert.equal(step.requests[2].graph.with.defaultStrategy, 'organic'); assert.equal(step.requests[4].graph.with.defaultStrategy, 'octilinear');
   }
+  if (step.id === 'grouping') {
+    // One graph, three views: the same 40 nodes and the same edge ids in each; the groups option gives nine group boxes named by the domain, the communities
+    // are found by the engine (kind community) and carry weighted routes between them; the nodes are the same, the boxes are not.
+    const [, flat, , , groupedBy, , , communities] = first;
+    const leafIds = a => a.scene.nodes.filter(n => !a.scene.nodes.some(m => m.parentId === n.id) && !n.collapsed).map(n => n.id).sort().join();
+    assert.equal(leafIds(groupedBy), leafIds(flat), 'the groups view draws the nodes of the flat view'); assert.equal(leafIds(communities), leafIds(flat), 'the communities view draws the nodes of the flat view');
+    const kinds = a => [...new Set(a.scene.nodes.filter(n => a.scene.nodes.some(m => m.parentId === n.id)).map(n => n.kind))];
+    assert.deepEqual(kinds(groupedBy), ['group']); assert.deepEqual(kinds(communities), ['community']);
+    assert.equal(groupedBy.scene.nodes.filter(n => n.kind === 'group').length, 9, 'nine groups');
+    assert.ok(communities.scene.routes.some(r => r.weight > 1), 'the communities view lifts the edges between communities into weighted routes');
+    assert.ok(Object.keys(step.requests[2].options.groups).length === graph.nodes.length, 'every node has a path in the groups option');
+  }
+  if (step.id === 'swimlanes') {
+    // Pools and lanes are the containers of the data; the lanes of the shop stand inside the pool, and every edge is routed from its source to its target.
+    const scene = first[1].scene;
+    for (const id of ['pool:customer', 'pool:shop', 'pool:logistics']) assert.ok(scene.nodes.some(n => n.id === id && !n.parentId), `${id} is a pool`);
+    for (const id of ['lane:sales', 'lane:fulfilment']) assert.equal(scene.nodes.find(n => n.id === id)?.parentId, 'pool:shop', `${id} is a lane of the shop`);
+    for (const e of graph.edges) assert.ok(scene.routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
+  }
+  // The section's drawings of the layered views (ports, side nodes, groups, lanes): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
+  if (['import', 'edit', 'query', 'drill-down', 'grouping', 'swimlanes'].includes(step.id)) {
+    for (const [k, a] of first.entries()) {
+      if (!a.scene || step.requests[k].op !== 'scene') continue;
+      const drawing = {nodes: a.scene.nodes.map(n => ({id: n.id, parentId: n.parentId ?? null, container: n.container, ...n.bounds})),
+        edges: a.scene.routes.map(r => ({id: r.id, source: r.source, target: r.target, points: r.points}))};
+      const m = await run({op: 'metrics', drawing});
+      assert.equal(m.ok, true, `${step.id} answer ${k}: metrics: ${m.error}`);
+      assert.equal(m.metrics.lineNodeHits, 0, `${step.id} answer ${k}: ${m.metrics.lineNodeHits} line-node hits`);
+    }
+  }
   if (step.id === 'drill-down') {
     // Folded, every group is one box (six); opened, Orders shows its own children and the others stay folded; nothing is lost on the way.
     const [, whole, , folded, , opened] = first;

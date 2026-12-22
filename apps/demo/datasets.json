@@ -62,7 +62,7 @@
     "id": "arqlet-object",
     "title": "A small software system (the shared object)",
     "origin": "hand-authored",
-    "use": "the hero image at the top and the sections import, strategies, edit, query and drill-down, one graph that changes through them",
+    "use": "the hero image at the top and the sections import, strategies, edit, query and drill-down, one graph that changes through them (with the groups of the object as containers); the section grouping uses a flat variant (arqlet-object-flat)",
     "source": "hand-authored (apps/demo/data/arqlet-object.json)",
     "licence": "MIT OR Apache-2.0 (this repository)",
     "committed": "apps/demo/data/arqlet-object.json",
@@ -83,6 +83,45 @@
       "data": 17,
       "event": 7
     }
+  },
+  {
+    "id": "arqlet-object-flat",
+    "title": "The shared object without its groups",
+    "origin": "hand-authored",
+    "use": "the section grouping: the graph with no containers, grouped in the view by the option groups and by communities",
+    "source": "apps/demo/data/arqlet-object.json: the nine group nodes and every parentId dropped, the 40 other nodes and all 74 edges kept as they are; the group names are the option groups of the section (tour.json)",
+    "licence": "MIT OR Apache-2.0 (this repository)",
+    "committed": "apps/demo/data/arqlet-object-flat.json",
+    "file": "arqlet-object-flat.json",
+    "sha256": "92b69107dc8d937068553e4675f21cfffbec441109a84a8e4e3734447302f29c",
+    "nodes": 40,
+    "edges": 74,
+    "note": "Invented and generic, as the object it comes from. No container: the view's groups come from the option groups (the domain's names) or from communities (found by the engine).",
+    "nodeKinds": {
+      "module": 17,
+      "queue": 2,
+      "service": 10,
+      "store": 11
+    },
+    "edgeKinds": {
+      "call": 50,
+      "data": 17,
+      "event": 7
+    }
+  },
+  {
+    "id": "order-process",
+    "title": "An order process in pools and lanes",
+    "origin": "hand-authored",
+    "use": "the section swimlanes",
+    "source": "hand-authored (benchmarks/inputs/bpmn-pools.json, copied as apps/demo/data/order-process.json)",
+    "licence": "MIT OR Apache-2.0 (this repository)",
+    "committed": "apps/demo/data/order-process.json",
+    "file": "order-process.json",
+    "sha256": "61cc7d3faa7846e3d4a8c3eda442202d7d079cc6b95f9e34c59bed357a17e396",
+    "nodes": 26,
+    "edges": 24,
+    "note": "Invented and generic, not a real process: three pools (Customer, Online shop with the lanes Sales and Fulfilment, Logistics provider), events, tasks and gateways, message flows between the pools, a boundary timer and a retry loop."
   },
   {
     "id": "wikidata-physicists",

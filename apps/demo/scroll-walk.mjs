@@ -205,7 +205,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
   // with reduced motion it is never one, only the two scenes of the beats.
   // The request that the first transition of each section needs, and how many of it the page has sent when beat 1 is prefetched.
-  const ahead = {strategies: ['import', 2], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
+  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
   for (const id of Object.keys(ahead)) {
     try {
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
