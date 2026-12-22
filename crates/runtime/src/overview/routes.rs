@@ -236,14 +236,27 @@ fn shortest(s: &Shapes, search: &[usize], p: Point, q: Point) -> Option<Vec<Poin
         .iter()
         .map(|&k| (s.centre(k), s.o.r[k] + MARGIN - SLACK))
         .collect();
+    // The disc that blocked the last segment is tested first: neighbouring segments are mostly blocked by the same one (the test
+    // is all-or-nothing, so the order of the discs does not change the answer).
+    let last = std::cell::Cell::new(0usize);
+    let blocks = |&(c, reach): &(Point, f64), u: Point, v: Point| {
+        !((c[0] + reach <= u[0].min(v[0])
+            || c[0] - reach >= u[0].max(v[0])
+            || c[1] + reach <= u[1].min(v[1])
+            || c[1] - reach >= u[1].max(v[1]))
+            || segment_distance(c, u, v) >= reach)
+    };
     let clear = |u: Point, v: Point| {
-        discs.iter().all(|&(c, reach)| {
-            (c[0] + reach <= u[0].min(v[0])
-                || c[0] - reach >= u[0].max(v[0])
-                || c[1] + reach <= u[1].min(v[1])
-                || c[1] - reach >= u[1].max(v[1]))
-                || segment_distance(c, u, v) >= reach
-        })
+        if discs.get(last.get()).is_some_and(|d| blocks(d, u, v)) {
+            return false;
+        }
+        match discs.iter().position(|d| blocks(d, u, v)) {
+            Some(j) => {
+                last.set(j);
+                false
+            }
+            None => true,
+        }
     };
     // A*: the straight distance to `q` never overestimates, so the first time `q` is taken its path is the shortest.
     let m = nodes.len();
