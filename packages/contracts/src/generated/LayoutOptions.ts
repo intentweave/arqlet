@@ -190,6 +190,16 @@ spreadPorts?: boolean,
  */
 separateTracks?: boolean,
 /**
+ * Provisional (#1099): in single pass, the side nodes of a container of another axis than its parent (every group of a
+ * horizontal drawing that runs vertical inside) take the first rank of the container, the last one for leaving edges, as
+ * border nodes do with `sharedBorderRanks`, instead of the rank of their leaf, and are not moved beside their leaf; the
+ * ports along the frame stand together there, in the order of the inner legs and, among equal legs, of the peers outside
+ * (`borderOrderByPeers`). The inner leg of an edge becomes a long edge, which costs bends. The layout is made with and
+ * without the option and the one with the better published key is kept, the plain one when the first rank has more
+ * crossings. Omitted when off, so the default output does not change.
+ */
+sideNodesByPeers?: boolean,
+/**
  * Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
  * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
  * side that has room for all its ports away from the corners; each with the first segment of its route (a straight route

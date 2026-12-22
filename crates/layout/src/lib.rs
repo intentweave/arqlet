@@ -1075,7 +1075,48 @@ fn compute_counted_forced(
     Ok((snapshot, counters))
 }
 
+/// Provisional (`sideNodesByPeers`, #1099): the layout with the side nodes in the first and last rank of their container is
+/// made next to the layout without, and the one with the better published key is kept (crossings before bends, as for every
+/// choice between drawings), the plain one on a tie or when the first rank has more crossings (shared-endpoint ones included)
+/// than the plain layout. A view where the first rank costs crossings keeps its drawing; where it
+/// saves crossings it can cost bends (every inner leg beyond the first rank is a long edge). The option stays in the
+/// snapshot, so a later layout goes on as configured. Twice the cost of one layout, only with the option.
 fn compute_counted_forced_fallback(
+    graph: &Graph,
+    previous: Option<&Snapshot>,
+    dirty: &BTreeSet<String>,
+    options: &LayoutOptions,
+    lines_only: bool,
+) -> Result<(Snapshot, SearchCounters), String> {
+    if !options.side_nodes_by_peers {
+        return compute_counted_fallback_one(graph, previous, dirty, options, lines_only);
+    }
+    let started = stage_timer_start();
+    let (mut with, with_stages) =
+        compute_counted_fallback_one(graph, previous, dirty, options, lines_only)?;
+    let with_nanos = elapsed_nanos(started);
+    let plain_options = LayoutOptions {
+        side_nodes_by_peers: false,
+        ..options.clone()
+    };
+    let plain_started = stage_timer_start();
+    let (mut plain, plain_stages) =
+        compute_counted_fallback_one(graph, previous, dirty, &plain_options, lines_only)?;
+    let plain_nanos = elapsed_nanos(plain_started);
+    let ((with_key, with_metrics), (plain_key, plain_metrics)) =
+        (published_evaluation(&with)?, published_evaluation(&plain)?);
+    let crossings = |m: &arqlet_scene::metrics::Metrics| m.crossings + m.shared_endpoint_crossings;
+    if with_key < plain_key && crossings(&with_metrics) <= crossings(&plain_metrics) {
+        count_abandoned(plain_nanos);
+        with.options.side_nodes_by_peers = true;
+        return Ok((with, with_stages));
+    }
+    count_abandoned(with_nanos);
+    plain.options.side_nodes_by_peers = true;
+    Ok((plain, plain_stages))
+}
+
+fn compute_counted_fallback_one(
     graph: &Graph,
     previous: Option<&Snapshot>,
     dirty: &BTreeSet<String>,
@@ -9180,15 +9221,22 @@ fn place_after(
                         .iter()
                         .filter_map(|(e, c)| Some((e, c.as_ref()?)))
                         .collect();
-                    if entering.iter().any(|(_, child)| ranks[*child] == 0) {
+                    // Provisional (`sideNodesByPeers`, #1099): the side nodes stand in the first rank of the area (the last one
+                    // for leaving edges), not in the rank of their leaf; the inner leg becomes a long edge.
+                    let by_peers = options.side_nodes_by_peers;
+                    let first_rank = |ranks: &BTreeMap<_, usize>| ranks.values().any(|r| *r == 0);
+                    if entering.iter().any(|(_, child)| ranks[*child] == 0)
+                        || (by_peers && !entering.is_empty() && first_rank(&ranks))
+                    {
                         for r in ranks.values_mut() {
                             *r += 1;
                         }
                         levels = levels.into_iter().map(|(r, ids)| (r + 1, ids)).collect();
                     }
+                    let last_rank = ranks.values().copied().max().unwrap_or(0);
                     for (edge, child) in entering {
                         let node = format!("{SIDE_IN_PREFIX}{edge}");
-                        let rank = ranks[child] - 1;
+                        let rank = if by_peers { 0 } else { ranks[child] - 1 };
                         levels.entry(rank).or_default().insert(0, node.clone());
                         ranks.insert(node.clone(), rank);
                         virtual_sizes.insert(node.clone(), (side, side));
@@ -9199,7 +9247,11 @@ fn place_after(
                     }
                     for (edge, child) in leaving {
                         let node = format!("{SIDE_OUT_PREFIX}{edge}");
-                        let rank = ranks[child] + 1;
+                        let rank = if by_peers {
+                            last_rank + 1
+                        } else {
+                            ranks[child] + 1
+                        };
                         levels.entry(rank).or_default().push(node.clone());
                         ranks.insert(node.clone(), rank);
                         virtual_sizes.insert(node.clone(), (side, side));
@@ -9607,7 +9659,7 @@ fn place_after(
             // leaves, and keeps its places; moving them before it reordered the ranks against the drawing.
             let along_y =
                 matches!(direction_for(graph, parent), Mode::Orientation(o) if o.vertical());
-            if !ordering.order_only {
+            if !ordering.order_only && !options.side_nodes_by_peers {
                 lateral_sides(
                     &mut levels,
                     (&mut order_links, &mut chains, &mut link_edges),
