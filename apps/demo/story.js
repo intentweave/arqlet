@@ -4,7 +4,7 @@
 import {runOne, closure, checkStep} from './tour.js';
 import {cameraAt, cameraMoved, boundsOf, fitAspect, viewBoxOf} from './scroll.js';
 import {drawScene, drawOverview, drawScope, el} from './views.js';
-import {glideAt, glidePairs} from './glide.js';
+import {glideAt, glidePairs, HOLD} from './glide.js';
 import {renderSvg} from './vendor/viewer/svg.js';
 import {sceneTransition} from './vendor/viewer/scene-transition.js';
 
@@ -119,7 +119,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     if (show.scene !== undefined && step.view.type === 'scene') {
       const hitsAnswer = show.highlight === undefined ? null : answers[show.highlight];
       result = drawScene(svg, sceneOf(show.scene), {title, nodeCount: record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
-        hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: look.sheetOf(step.id),
+        hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: look.sheetOf(step.id), grouped: step.view.grouped,
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : [],
         query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
     } else if (show.overview !== undefined) {
@@ -180,7 +180,9 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     if (beat < 0 || manual) return;
     const frames = step.beats.map((_, b) => keyframes[b] ?? keyframes[b - 1] ?? keyframes[beat]);
     if (!frames[beat]) return;
-    const box = cameraAt(frames.map(f => f ?? frames[beat]), position, {reduced: reduced()});
+    // The camera stays on the beat's box for the first HOLD of the beat, as the drawing at rest does (glide.js): the caption is read at the middle of its
+    // beat (0.5), and a camera that already moves toward the next beat's box would crop a drawing that `camera.all` should show whole.
+    const box = cameraAt(frames.map(f => f ?? frames[beat]), position, {reduced: reduced(), hold: HOLD});
     const visible = glide(position);
     if (cameraMoved(applied, box)) {
       applied = box;
@@ -228,6 +230,8 @@ export function createStory({step, record, graph, engine, reduced, built, look})
       // `keyed`: only the elements whose markup changed are replaced.
       renderSvg(frameSvg, transitionOf(g.from).at(g.t), {document, style: look.sheetOf(step.id), keyed: true});
       frameSvg.removeAttribute('width'); frameSvg.removeAttribute('height');
+      // renderSvg sets the frame's own bounds as the viewBox: keep the camera's, or a camera that holds still would show the whole drawing for a moment.
+      if (applied) frameSvg.setAttribute('viewBox', viewBoxOf(applied));
     }
     return frameSvg;
   }

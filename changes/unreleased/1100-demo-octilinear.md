@@ -1,0 +1,1 @@
+- Demo: the octilinear beat of `strategies` uses `octilinearCompact` and `octilinearLinks` (#1100): the groups sit on a compact lattice and the links run at 45 degrees; the caption says so.

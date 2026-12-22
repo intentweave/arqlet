@@ -29,6 +29,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   };
   const inView = selector => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()`);
   const keyframes = {};
+  // Every box drawn lies inside the visible stage (the svg's own rectangle, which the viewBox fills at its aspect ratio): the camera of a beat with `camera.all`
+  // shows its whole drawing. Tolerance of 2 px for stroke widths and rounding.
+  const outside = id => evaluate(`JSON.stringify((() => { const s = document.querySelector('.stage[data-section=${JSON.stringify(id)}] svg.drawing:not([hidden])'); if (!s) return ['no drawing'];
+    const v = s.getBoundingClientRect(), tol = 2, out = [];
+    for (const g of s.querySelectorAll('g[data-node-id]')) { const r = g.getBoundingClientRect(); if (r.width === 0 && r.height === 0) continue;
+      if (r.left < v.left - tol || r.top < v.top - tol || r.right > v.right + tol || r.bottom > v.bottom + tol) out.push(g.dataset.nodeId + ' ' + [r.left - v.left, r.top - v.top, v.right - r.right, v.bottom - r.bottom].map(Math.round).join('/')); }
+    return out; })())`).then(JSON.parse);
 
   // --- Burst of scroll events: nothing fires an edit, a query or an expansion while the page passes over the sections.
   await send('Page.navigate', {url: `${base}/?burst=${Date.now()}`});
@@ -169,6 +176,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       await sleep(200);
       const first = {camera: await cameraOf(id), drawing: await drawingOf(id)};
       keyframes[id] = [first.camera];
+      if (step.beats[0].camera?.all) { const o = await outside(id); check(o.length === 0, `${id}, beat 0: the whole drawing is inside the stage${o.length ? ` (${o.length} boxes outside: ${o.slice(0, 4).join(', ')})` : ''}`); }
       await shot(`section-${id}-b0`);
       // The beats in order, then back to the first: the same camera and the same drawing as the first visit.
       const afterBeat = [];
@@ -177,6 +185,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         await sleep(200);
         afterBeat.push({camera: await cameraOf(id), drawing: await drawingOf(id)});
         keyframes[id].push(afterBeat.at(-1).camera);
+        if (step.beats[k].camera?.all) { const o = await outside(id); check(o.length === 0, `${id}, beat ${k}: the whole drawing is inside the stage${o.length ? ` (${o.length} boxes outside: ${o.slice(0, 4).join(', ')})` : ''}`); }
         await shot(`section-${id}-b${k}`);
       }
       const camerasDiffer = afterBeat.some(a => a.camera !== first.camera);
@@ -246,7 +255,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
   // with reduced motion it is never one, only the two scenes of the beats.
   // The request that the first transition of each section needs, and how many of it the page has sent when beat 1 is prefetched.
-  const ahead = {strategies: ['import', 2], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
+  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
   for (const id of Object.keys(ahead)) {
     try {
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
@@ -268,6 +277,12 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const diagonals = await evaluate(`[...${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]')].filter(l => l.getAttribute('points').trim().split(/\\s+/).map(p => p.split(',').map(Number)).some((p, i, all) => i && Math.abs(p[0] - all[i - 1][0]) > 0.01 && Math.abs(p[1] - all[i - 1][1]) > 0.01)).length`);
         const routesIn = await evaluate(`${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]').length`);
         check(routesIn > 0 && diagonals === 0, `${id}: no route is a diagonal while it moves (${diagonals} of ${routesIn})`);
+        // The frame keeps the camera's viewBox: a new intermediate scene never shows the whole drawing for a moment.
+        for (const p of [0.82, 0.85]) {
+          await at(p); await sleep(250);
+          const [box, cam] = await evaluate(`JSON.stringify([${stage(id)}.querySelector('svg.drawing.transition:not([hidden])')?.getAttribute('viewBox'), ${stage(id)}.dataset.camera])`).then(JSON.parse);
+          check(box && box === cam, `${id}: at ${p} the frame shows the camera's box (${box} against ${cam})`);
+        }
         await at(0.9); await sleep(300);
         const later = (await visible())[0];
         check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);

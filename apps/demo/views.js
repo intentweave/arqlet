@@ -91,7 +91,7 @@ let clearHover = null;
  * A scene. `view` = {before (an earlier scene, to count the boxes that kept their place), refused (the refusal's answer), hits (node ids)}.
  * Returns `{geometry, summary, text}`.
  */
-export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet, hulls = false, note}) {
+export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet, grouped, hulls = false, note}) {
   // Hover path (#984, stage 1): what comes before and after the box or line under the pointer, from this scene alone.
   clearHover?.(); clearHover = null; canvas.classList.remove('lw-hp-on');
   const onHover = target => {
@@ -107,6 +107,16 @@ export function drawScene(canvas, scene, {title, nodeCount, before, refused, que
   for (const id of hits) canvas.querySelector(`g[data-node-id="${CSS.escape(id)}"]`)?.classList.add('hit');
   const parts = [`Showing ${scene.nodes.length} of ${nodeCount} nodes in the bounded view.`];
   const text = [];
+  // A view with groups (the option groups or communities): the boxes that hold others, by kind, and the routes that stand for several edges.
+  const holders = scene.nodes.filter(n => scene.nodes.some(m => m.parentId === n.id));
+  if (grouped) {
+    const kinds = [...new Set(holders.map(n => n.kind))];
+    const leaves = scene.nodes.length - holders.length, weighted = scene.routes.filter(r => r.weight > 1).length;
+    parts.length = 0;
+    parts.push(holders.length === 0 ? `Showing ${leaves} nodes and ${scene.routes.length} edges, with no groups.`
+      : `Showing ${leaves} nodes in ${holders.length} boxes of kind ${kinds.join(' and ')} (groups that exist in this view only; the data has none), and ${scene.routes.length} edge routes${weighted ? `, ${weighted} of them one route for several edges between two communities` : ''}.`);
+    for (const h of holders) text.push(el('p', {text: `${h.kind === 'community' ? 'Community' : 'Group'} ${h.label ?? h.id}: ${scene.nodes.filter(m => m.parentId === h.id).map(m => m.label ?? m.id).join(', ')}.`}));
+  }
   if (hullInfo) parts.push(`Each group is a soft hull around its members, joined by narrow necks along the edges between them; ${hullInfo.inside} of ${hullInfo.members} members lie inside their hull and ${hullInfo.strays} boxes of other groups lie inside a hull. ${hullInfo.overlaps} pairs of hulls of different groups overlap; a nested group keeps its own lighter hull inside the outer one, with its title at the top.`);
   if (note && !hullInfo) parts.push(note);
   if (before) {
