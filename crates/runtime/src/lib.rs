@@ -242,7 +242,11 @@ pub fn structured<'a>(
         .as_ref()
         .filter(|_| options.swimlanes_on())
     {
-        Some(lanes) => Cow::Owned(arqlet_layout::communities::with_swimlanes(source, lanes)?),
+        Some(lanes) => Cow::Owned(arqlet_layout::communities::with_swimlanes(
+            source,
+            lanes,
+            &options.collapsed_lanes,
+        )?),
         None => Cow::Borrowed(source),
     };
     let source: Cow<'a, Graph> = if prioritized {
@@ -254,7 +258,7 @@ pub fn structured<'a>(
         source
     };
     // Provisional (#727): the collapsed lanes of the first criterion are containers the projection collapses.
-    let source: Cow<'a, Graph> = if options.collapsed_lanes.is_empty() {
+    let source: Cow<'a, Graph> = if options.collapsed_lanes.is_empty() || options.swimlanes_on() {
         source
     } else {
         Cow::Owned(arqlet_layout::communities::with_collapsed_lanes(
@@ -3088,7 +3092,7 @@ fn view_options(
     let mut options = options.clone();
     // Provisional (#727): a collapsed lane the view does not have as a box (no such lane any more) is no state.
     if !options.collapsed_lanes.is_empty() {
-        let by = options.grouping_priority.first().map(|c| c.by.clone());
+        let by = lane_dimension(&options);
         options.collapsed_lanes.retain(|l| {
             by.as_ref()
                 .is_some_and(|by| collapsed.contains(&arqlet_model::grouping::container_id(by, l)))
@@ -3174,6 +3178,16 @@ pub(crate) fn lane_refusal(source: &Graph, options: &LayoutOptions, id: &str) ->
                 d.id
             )
         })
+}
+
+/// Provisional (#727, #1115): the dimension whose groups `options.collapsed_lanes` names: the first criterion drawn as lanes, or
+/// under `swimlanes` the dimension of the view's lanes.
+fn lane_dimension(options: &LayoutOptions) -> Option<String> {
+    if options.swimlanes_on() {
+        Some(arqlet_model::grouping::SWIM_DIMENSION.to_string())
+    } else {
+        options.grouping_priority.first().map(|c| c.by.clone())
+    }
 }
 
 /// Provisional (#727): the ids of the real nodes of `source` (no lane box), when `options` draws lanes: a node with the id of a
@@ -3332,9 +3346,9 @@ fn with_lane_boxes(
         .map(|n| (n.id.as_str(), n.kind.as_str()))
         .collect();
     collapsed.retain(|id| !id.starts_with(prefix) || present.contains_key(id.as_str()));
-    if let Some(first) = options.grouping_priority.first() {
+    if let Some(by) = lane_dimension(options) {
         for lane in &options.collapsed_lanes {
-            let boxed = arqlet_model::grouping::container_id(&first.by, lane);
+            let boxed = arqlet_model::grouping::container_id(&by, lane);
             if present.get(boxed.as_str()) == Some(&arqlet_layout::communities::LANE_KIND) {
                 collapsed.insert(boxed);
             }
@@ -3353,6 +3367,25 @@ pub fn toggle_container(
     let (source, snapshot) = toggle_base(snapshot, expected, layout)?;
     let snapshot: &Snapshot = &snapshot;
     let source = source.as_ref();
+    // Provisional (#1115): a lane of `swimlanes` (its id, or the id of its box) collapses into one aggregated box of its
+    // stripe, and expands again. The lanes are containers of the snapshot's source graph only.
+    if let Some(lanes) = snapshot
+        .options
+        .swimlanes
+        .as_ref()
+        .filter(|_| snapshot.options.swimlanes_on())
+    {
+        let raw = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+        let by = arqlet_model::grouping::SWIM_DIMENSION;
+        let lane = arqlet_layout::communities::swimlane_ids(raw, lanes)
+            .into_iter()
+            .find(|l| l == id || arqlet_model::grouping::container_id(by, l) == id);
+        if let Some(lane) = lane {
+            let mut options = snapshot.options.clone();
+            set_lane(&mut options, &lane, None);
+            return relayout_collapsed(snapshot, &options, snapshot.collapsed_ids.clone(), &[]);
+        }
+    }
     // Provisional (#727): a lane collapses into one aggregated box of its band, and expands again.
     let real = real_ids(source, &snapshot.options);
     if let Some(lane) = lane_target(source, &snapshot.options, &real, id) {
@@ -3508,8 +3541,8 @@ pub(crate) fn toggle_containers(
             .collapsed_lanes
             .iter()
             .filter_map(|l| {
-                let first = snapshot.options.grouping_priority.first()?;
-                Some(arqlet_model::grouping::container_id(&first.by, l))
+                let by = lane_dimension(&snapshot.options)?;
+                Some(arqlet_model::grouping::container_id(&by, l))
             })
             .collect();
         opened = collapsed

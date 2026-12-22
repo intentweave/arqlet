@@ -728,7 +728,7 @@ partial?: { [key in string]: Array<string> },
 /**
  * Provisional (view state, set by `toggle` of a lane, #727): the groups of the first criterion drawn as lanes
  * (`groupingPriority` `as: lanes`) that are collapsed, sorted. A collapsed lane is one aggregated box of the view in its
- * band. Omitted when empty.
+ * band. Under `swimlanes` (#1115) the ids of the lane containers that are collapsed. Omitted when empty.
  */
 collapsedLanes?: Array<string>,
 /**
