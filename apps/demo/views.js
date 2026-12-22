@@ -128,6 +128,7 @@ function liquidEdges(canvas, overview, model, colour, R, reduced) {
       // The line is drawn from the source to the target of the pair's one direction, so the dashes move that way.
       let points = e.route ?? [overview.x[e.a], overview.y[e.a], overview.x[e.b], overview.y[e.b]];
       if (reverse) { const flipped = []; for (let i = points.length - 2; i >= 0; i -= 2) flipped.push(points[i], points[i + 1]); points = flipped; }
+      faint.class = `${common.class}${faint.class ? ` ${faint.class}` : ''}`; faint['data-way'] = oneWay ? 'one' : 'both';
       group.append(svgEl('path', {...faint, d: e.route ? roundedPath(points, R / 25) : `M ${points[0]} ${points[1]} L ${points[2]} ${points[3]}`}));
     }
   }

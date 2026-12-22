@@ -88,14 +88,14 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const state = () => evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); const bs = [...document.querySelectorAll('#${id} .style-toggle button')];
           return {routes: !!s?.querySelector('g.overview-edges'), liquid: !!g, pressed: bs.map(b => b.getAttribute('aria-pressed')), active: document.activeElement?.dataset?.style ?? null, swap: !!s?.classList.contains('swap')}; })())`).then(JSON.parse);
         const off = await state();
-        check(off.routes && !off.liquid && off.pressed.join() === 'true,false', `${id}: the toggle is off by default and the rounded routes are drawn (${JSON.stringify(off)})`);
+        check(off.routes && !off.liquid && off.pressed.join() === 'true,false,false', `${id}: the toggle is off by default and the rounded routes are drawn (${JSON.stringify(off)})`);
         // By keyboard: focus the second button and press Enter.
         await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').focus()`);
         await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
         await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
         await sleep(reduced ? 100 : 300);
         const on = await state();
-        check(on.liquid && !on.routes && on.pressed.join() === 'false,true' && on.active === 'liquid', `${id}: Enter on the focused toggle switches to the liquid style (${JSON.stringify(on)})`);
+        check(on.liquid && !on.routes && on.pressed.join() === 'false,true,false' && on.active === 'liquid', `${id}: Enter on the focused toggle switches to the liquid style (${JSON.stringify(on)})`);
         if (reduced) check(!on.swap, `${id}: reduced motion: the switch is instant (no fade class)`);
       }
       const lq = await evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); if (!g) return null;
@@ -125,11 +125,11 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         // Flowing edges (#1108): the faint lines of the liquid style flow from the source to the target (the dashes move, a CSS animation), or with reduced motion stand
         // still (no animation, static dashes, a small arrowhead for the direction). Only the pairs with one direction flow.
         const fl = await evaluate(`(async () => JSON.stringify(await (async () => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'); const ps = [...s.querySelectorAll('g.overview-liquid path.faint, g.overview-liquid line.faint')];
-          const flowing = ps.filter(p => p.classList.contains('lw-flow')), dashed = ps.filter(p => p.getAttribute('stroke-dasharray')), arrows = ps.filter(p => p.getAttribute('marker-end'));
+          const flowing = ps.filter(p => p.classList.contains('lw-flow')), dashed = ps.filter(p => p.getAttribute('stroke-dasharray')), arrows = ps.filter(p => p.getAttribute('marker-end')), oneWay = ps.filter(p => p.dataset.way === 'one').length;
           const a = flowing[0]; const off = () => a ? getComputedStyle(a).strokeDashoffset : null; const o1 = off(); await new Promise(r => setTimeout(r, 250)); const o2 = off();
-          return {total: ps.length, flowing: flowing.length, dashed: dashed.length, arrows: arrows.length, animated: flowing.filter(p => getComputedStyle(p).animationName === 'lw-flow' && p.getAnimations().length > 0).length, moved: o1 !== o2, anyAnimation: ps.filter(p => p.getAnimations().length > 0).length}; })()))()`).then(JSON.parse);
-        if (reduced) check(fl.total > 0 && fl.flowing === 0 && fl.anyAnimation === 0 && fl.dashed > 0 && fl.dashed === fl.arrows && !fl.moved, `${id}: reduced motion: the faint lines stand still (no animation), ${fl.dashed} static dashed lines with an arrowhead (${JSON.stringify(fl)})`);
-        else check(fl.flowing > 0 && fl.animated === fl.flowing && fl.moved && fl.arrows === 0, `${id}: the faint lines flow: ${fl.flowing} of ${fl.total} animated, the dash offset moves (${JSON.stringify(fl)})`);
+          return {oneWay, total: ps.length, flowing: flowing.length, dashed: dashed.length, arrows: arrows.length, animated: flowing.filter(p => getComputedStyle(p).animationName === 'lw-flow' && p.getAnimations().length > 0).length, moved: o1 !== o2, anyAnimation: ps.filter(p => p.getAnimations().length > 0).length}; })()))()`).then(JSON.parse);
+        if (reduced) check(fl.total > 0 && fl.flowing === 0 && fl.anyAnimation === 0 && fl.dashed === fl.oneWay && fl.dashed === fl.arrows && !fl.moved, `${id}: reduced motion: the faint lines stand still (no animation), ${fl.dashed} static dashed lines with an arrowhead (${JSON.stringify(fl)})`);
+        else check(fl.flowing === fl.oneWay && fl.animated === fl.flowing && (fl.flowing === 0 || fl.moved) && fl.arrows === 0, `${id}: the faint lines flow: ${fl.flowing} of ${fl.total} animated, the dash offset moves (${JSON.stringify(fl)})`);
         // Hierarchical bundling (#1109): the third choice, by keyboard (focus, Enter), one strand per edge from its source disc to its target disc, in the colour of the
         // source, 1.5 px, under the discs, flowing like the faint lines (or still with an arrowhead), and Space on the first button goes back to the rounded routes.
         await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=bundled]').focus()`);
