@@ -1556,10 +1556,9 @@ let simulateDiffer = 0;
   const script = [
     {op: 'import', graph: {nodes, edges, defaultStrategy: 'organic'}, limit: 100, scene: false},
     {op: 'simulate', action: 'start'},
-    step(1), step(9), step(40),
+    step(1), step(9), step(10), step(10), step(10), step(10),
     step(10, [{atStep: 60, pin: {node: 'n05', x: 400, y: -120}}, {atStep: 60, reheat: 0.5}]),
-    step(30, [{atStep: 80, release: 'n05'}]),
-    step(10),
+    step(10), step(10, [{atStep: 80, release: 'n05'}]), step(10), step(10),
     ...Array.from({length: 16}, () => step(10)),
     {op: 'simulate', action: 'step', id: 1, steps: 1000},
     {op: 'simulate', action: 'step', id: 9, steps: 1},
@@ -1581,9 +1580,9 @@ let simulateDiffer = 0;
   }
   const parsed = wasmAnswers.map(a => JSON.parse(a));
   const errors = parsed.map(a => (a.ok ? null : a.error));
-  const expected = [...Array(24).fill(null), 'tooManySteps', 'unknownSimulation', null, 'unknownSimulation', 'unknownSimulation'];
+  const expected = [...Array(29).fill(null), 'tooManySteps', 'unknownSimulation', null, 'unknownSimulation', 'unknownSimulation'];
   if (JSON.stringify(errors) !== JSON.stringify(expected)) { simulateDiffer++; console.error(`simulate session: the answers are not the expected ones: ${JSON.stringify(errors)}`); }
-  if (parsed[2].step !== 1 || parsed[4].step !== 50 || parsed[23].step !== 260 || !parsed[26].rest || parsed[26].action !== 'rest') { simulateDiffer++; console.error('simulate session: the frames are at other steps than expected'); }
+  if (parsed[2].step !== 1 || parsed[7].step !== 50 || parsed[28].step !== 260 || !parsed[31].rest || parsed[31].action !== 'rest') { simulateDiffer++; console.error('simulate session: the frames are at other steps than expected'); }
   script.forEach((request, i) => {
     const tag = `${request.op} ${request.action || ''} #${i}`;
     if (binary[i] !== wasmAnswers[i]) { simulateDiffer++; console.error(`simulate session: native command and WASM differ: ${tag}`); }
