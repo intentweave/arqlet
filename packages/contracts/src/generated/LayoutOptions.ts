@@ -200,6 +200,14 @@ separateTracks?: boolean,
  */
 sideNodesByPeers?: boolean,
 /**
+ * Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
+ * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
+ * side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
+ * between two such ports moves with both ends and stays straight), when that adds no crossing point, line-node hit, shared
+ * line, near-node segment, near-parallel run or bend. Omitted when off, so the default output does not change.
+ */
+keepPortsOffCorners?: boolean,
+/**
  * Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
  * arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
  * largest first, instead of all sharing the ranks of one long drawing. Orders the components in blocks as

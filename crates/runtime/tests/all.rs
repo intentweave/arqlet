@@ -267,6 +267,8 @@ mod node_shapes;
 mod now_path;
 #[path = "objectives.rs"]
 mod objectives;
+#[path = "octilinear_slant.rs"]
+mod octilinear_slant;
 #[path = "open_end_levels.rs"]
 mod open_end_levels;
 #[path = "open_ends.rs"]
@@ -377,6 +379,8 @@ mod pin_search;
 mod pinned_overlap;
 #[path = "pins.rs"]
 mod pins;
+#[path = "port_corners.rs"]
+mod port_corners;
 #[path = "port_tracks.rs"]
 mod port_tracks;
 #[path = "query.rs"]

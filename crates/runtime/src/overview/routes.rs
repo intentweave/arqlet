@@ -182,11 +182,15 @@ fn route(s: &Shapes, a: usize, b: usize) -> (Vec<Point>, bool) {
         .filter(|&k| segment_distance(s.centre(k), p, q) < s.o.r[k] + MARGIN - SLACK)
         .collect();
     let mut path = vec![p, q];
+    let mut search = Search::new(p, q);
+    for &k in &in_search {
+        search.add(s, k);
+    }
     for _ in 0..ROUNDS {
         if in_search.is_empty() {
             break;
         }
-        let Some(found) = shortest(s, &in_search, p, q) else {
+        let Some(found) = search.shortest() else {
             break;
         };
         path = found;
@@ -198,6 +202,9 @@ fn route(s: &Shapes, a: usize, b: usize) -> (Vec<Point>, bool) {
             .collect();
         if run_into.is_empty() {
             break;
+        }
+        for &k in &run_into {
+            search.add(s, k);
         }
         in_search.extend(run_into);
     }
@@ -212,12 +219,57 @@ fn touches(s: &Shapes, path: &[Point], k: usize, margin: f64) -> bool {
         .any(|w| segment_distance(s.centre(k), w[0], w[1]) < reach)
 }
 
-/// The shortest path from `p` to `q` that keeps clear of the inflated discs of `search`, through the corners of their octagons.
-fn shortest(s: &Shapes, search: &[usize], p: Point, q: Point) -> Option<Vec<Point>> {
-    let t = 2f64.sqrt() - 1.;
-    let mut nodes: Vec<Point> = vec![p, q];
-    for &k in search {
+/// The visibility graph of one route, kept across its rounds (#1082): the discs only grow from round to round, so a pair that was
+/// blocked stays blocked, and a pair that was clear needs only the discs added since.
+struct Search {
+    q: Point,
+    /// The inflated discs, in the order they were added.
+    discs: Vec<(Point, f64)>,
+    /// `p`, `q`, then the eight corners of each disc.
+    nodes: Vec<Point>,
+    /// Distance of each node to `q`.
+    h: Vec<f64>,
+    /// A corner inside another disc is blocked from every other point (any segment that ends in it meets that disc), so it can
+    /// never be on a path: it is never reached.
+    dead: Vec<bool>,
+    /// Per ordered pair `(u, v)` at `u * stride + v`: 0 not tested, `BLOCKED`, or 1 + the number of discs it was found clear of.
+    seen: Vec<u16>,
+    stride: usize,
+    /// The disc that blocked the last segment is tested first: neighbouring segments are mostly blocked by the same one (the
+    /// test is all-or-nothing, so the order of the discs does not change the answer).
+    last: usize,
+}
+
+const BLOCKED: u16 = u16::MAX;
+
+fn blocks(&(c, reach): &(Point, f64), u: Point, v: Point) -> bool {
+    !((c[0] + reach <= u[0].min(v[0])
+        || c[0] - reach >= u[0].max(v[0])
+        || c[1] + reach <= u[1].min(v[1])
+        || c[1] - reach >= u[1].max(v[1]))
+        || segment_distance(c, u, v) >= reach)
+}
+
+impl Search {
+    fn new(p: Point, q: Point) -> Self {
+        Search {
+            q,
+            discs: Vec::new(),
+            nodes: vec![p, q],
+            h: vec![dist(p, q), 0.],
+            dead: vec![false, false],
+            seen: Vec::new(),
+            stride: 0,
+            last: 0,
+        }
+    }
+
+    /// Adds the inflated disc of `k` and the corners of its octagon (eight corners each, `t = tan(pi/8)`).
+    fn add(&mut self, s: &Shapes, k: usize) {
+        let t = 2f64.sqrt() - 1.;
         let (c, r) = (s.centre(k), s.o.r[k] + MARGIN);
+        self.discs.push((c, r - SLACK));
+        let new = self.discs.len() - 1;
         for (dx, dy) in [
             (1., t),
             (t, 1.),
@@ -228,76 +280,105 @@ fn shortest(s: &Shapes, search: &[usize], p: Point, q: Point) -> Option<Vec<Poin
             (t, -1.),
             (1., -t),
         ] {
-            nodes.push([c[0] + dx * r, c[1] + dy * r]);
+            let corner = [c[0] + dx * r, c[1] + dy * r];
+            let buried = self
+                .discs
+                .iter()
+                .enumerate()
+                .any(|(j, &(cj, reach))| j != new && dist(cj, corner) < reach - 1e-9);
+            self.nodes.push(corner);
+            self.h.push(dist(corner, self.q));
+            self.dead.push(buried);
+        }
+        let (cj, reach) = self.discs[new];
+        for i in 2..self.nodes.len() - 8 {
+            if dist(cj, self.nodes[i]) < reach - 1e-9 {
+                self.dead[i] = true;
+            }
+        }
+        let m = self.nodes.len();
+        if m > self.stride {
+            let stride = m.max(self.stride * 2);
+            let mut seen = vec![0u16; stride * stride];
+            for u in 0..self.stride {
+                let (from, to) = (u * self.stride, u * stride);
+                seen[to..to + self.stride].copy_from_slice(&self.seen[from..from + self.stride]);
+            }
+            self.seen = seen;
+            self.stride = stride;
         }
     }
-    // The inflated discs of the search, with their boxes, so that most segments are cleared by a comparison.
-    let discs: Vec<(Point, f64)> = search
-        .iter()
-        .map(|&k| (s.centre(k), s.o.r[k] + MARGIN - SLACK))
-        .collect();
-    // The disc that blocked the last segment is tested first: neighbouring segments are mostly blocked by the same one (the test
-    // is all-or-nothing, so the order of the discs does not change the answer).
-    let last = std::cell::Cell::new(0usize);
-    let blocks = |&(c, reach): &(Point, f64), u: Point, v: Point| {
-        !((c[0] + reach <= u[0].min(v[0])
-            || c[0] - reach >= u[0].max(v[0])
-            || c[1] + reach <= u[1].min(v[1])
-            || c[1] - reach >= u[1].max(v[1]))
-            || segment_distance(c, u, v) >= reach)
-    };
-    let clear = |u: Point, v: Point| {
-        if discs.get(last.get()).is_some_and(|d| blocks(d, u, v)) {
+
+    /// Whether the segment from node `u` to node `v` keeps clear of every disc.
+    fn clear(&mut self, u: usize, v: usize) -> bool {
+        let at = u * self.stride + v;
+        let known = self.seen[at];
+        if known == BLOCKED {
             return false;
         }
-        match discs.iter().position(|d| blocks(d, u, v)) {
+        let from = usize::from(known.saturating_sub(1));
+        let (a, b) = (self.nodes[u], self.nodes[v]);
+        if self.last >= from && self.discs.get(self.last).is_some_and(|d| blocks(d, a, b)) {
+            self.seen[at] = BLOCKED;
+            return false;
+        }
+        match self.discs[from..].iter().position(|d| blocks(d, a, b)) {
             Some(j) => {
-                last.set(j);
+                self.last = from + j;
+                self.seen[at] = BLOCKED;
                 false
             }
-            None => true,
-        }
-    };
-    // A*: the straight distance to `q` never overestimates, so the first time `q` is taken its path is the shortest.
-    let m = nodes.len();
-    let mut best = vec![f64::INFINITY; m];
-    let mut from = vec![usize::MAX; m];
-    let mut done = vec![false; m];
-    best[0] = 0.;
-    loop {
-        let Some(u) = (0..m)
-            .filter(|&i| !done[i] && best[i].is_finite())
-            .min_by(|&i, &j| {
-                (best[i] + dist(nodes[i], q))
-                    .total_cmp(&(best[j] + dist(nodes[j], q)))
-                    .then(i.cmp(&j))
-            })
-        else {
-            return None;
-        };
-        if u == 1 {
-            break;
-        }
-        done[u] = true;
-        for v in 0..m {
-            if done[v] {
-                continue;
-            }
-            let d = best[u] + dist(nodes[u], nodes[v]);
-            if d < best[v] && clear(nodes[u], nodes[v]) {
-                best[v] = d;
-                from[v] = u;
+            None => {
+                self.seen[at] = u16::try_from(self.discs.len() + 1).unwrap_or(BLOCKED - 1);
+                true
             }
         }
     }
-    let mut path = vec![nodes[1]];
-    let mut at = 1;
-    while at != 0 {
-        at = from[at];
-        path.push(nodes[at]);
+
+    /// The shortest path from `p` to `q` through the corners.
+    fn shortest(&mut self) -> Option<Vec<Point>> {
+        // A*: the straight distance to `q` never overestimates, so the first time `q` is taken its path is the shortest.
+        let m = self.nodes.len();
+        let mut best = vec![f64::INFINITY; m];
+        let mut from = vec![usize::MAX; m];
+        let mut done = vec![false; m];
+        best[0] = 0.;
+        loop {
+            let h = &self.h;
+            let Some(u) = (0..m)
+                .filter(|&i| !done[i] && best[i].is_finite())
+                .min_by(|&i, &j| {
+                    (best[i] + h[i])
+                        .total_cmp(&(best[j] + h[j]))
+                        .then(i.cmp(&j))
+                })
+            else {
+                return None;
+            };
+            if u == 1 {
+                break;
+            }
+            done[u] = true;
+            for v in 0..m {
+                if done[v] || self.dead[v] {
+                    continue;
+                }
+                let d = best[u] + dist(self.nodes[u], self.nodes[v]);
+                if d < best[v] && self.clear(u, v) {
+                    best[v] = d;
+                    from[v] = u;
+                }
+            }
+        }
+        let mut path = vec![self.nodes[1]];
+        let mut at = 1;
+        while at != 0 {
+            at = from[at];
+            path.push(self.nodes[at]);
+        }
+        path.reverse();
+        Some(path)
     }
-    path.reverse();
-    Some(path)
 }
 
 fn dist(a: Point, b: Point) -> f64 {

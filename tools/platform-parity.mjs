@@ -108,6 +108,13 @@ async function rawWasm(bytes) {
 }
 const wasmText = await rawWasm(readFileSync(wasm));
 const graph = f => JSON.parse(readFileSync(join(ROOT, f), 'utf8'));
+// The demo's metro map (#1088): the doctoral lineages of the physicists extract, as the explorer imports them.
+const lineages = () => {
+  const whole = graph('apps/demo/data/wikidata-physicists.json');
+  const edges = whole.edges.filter(e => e.kind === 'doctoral advisor');
+  const linked = new Set(edges.flatMap(e => [e.source, e.target]));
+  return {...whole, nodes: whole.nodes.filter(n => linked.has(n.id)), edges, defaultStrategy: 'octilinear', defaultRouting: 'straight'};
+};
 // `n` components, each a hub with `leaves` leaves, as an octilinear area.
 const componentsGraph = (n, leaves) => {
   const nodes = [], edges = [];
@@ -186,6 +193,8 @@ const requests = [
   // as an octilinear area, and the vehicle's buses as metro lines.
   ['import metro-map octilinear refined', {op: 'import', graph: {...graph('benchmarks/datasets/metro-map.json'), defaultDirection: 'auto', defaultStrategy: 'octilinear', defaultRouting: 'straight'}, limit: 100, options: {octilinearRefine: true}}],
   ['import vehicle-metro refined', {op: 'import', graph: graph('benchmarks/datasets/vehicle-metro.json'), limit: 100, options: {octilinearRefine: true}}],
+  // Ports at the lines between the centres and detours without slanted segments (#1088).
+  ['import lineages octilinear refined', {op: 'import', graph: lineages(), limit: 1000, options: {busStyle: 'lines', octilinearRefine: true}}],
   // Several components of an octilinear drawing packed in shelves towards a width to height (octilinearAspect, #717).
   ['import octilinear components aspect', {op: 'import', graph: componentsGraph(9, 4), limit: 100, options: {octilinearAspect: 0.6}}],
   // Edge labels beyond the layered import (#714): the scene's omitted labels, and the overview's label boxes.
@@ -281,6 +290,12 @@ requests.push(['import object, side nodes by peers', {op: 'import', graph: graph
   options: {sideNodesByPeers: true}}]);
 requests.push(['import bpmn-pools, side nodes by peers', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {sideNodesByPeers: true}}]);
+// Ports off the corners (#1094, `keepPortsOffCorners`): with the port and track passes, on the benchmark inputs; the routes and the
+// resolved ports must be the same natively and in WASM.
+for (const name of ['network-vlan', 'org-chart']) {
+  requests.push([`import ${name}, ports off the corners`, {op: 'import', graph: graph(`benchmarks/inputs/${name}.json`), limit: 100,
+    options: {keepPortsOffCorners: true, spreadPorts: true, alignPorts: true}}]);
+}
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {

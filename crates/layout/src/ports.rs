@@ -1137,6 +1137,51 @@ impl<'g> PortContext<'g> {
                         .collect::<Option<Vec<f64>>>()
                 })
                 .flatten();
+            // Provisional (#1088): in an octilinear area a port whose edge runs horizontally, vertically or at 45 degrees between the
+            // centres of its two boxes lies where that line leaves the side, so that the straight edge keeps its angle. The other
+            // ports of the side take the free places nearest to where they would lie.
+            let exact: Option<Vec<f64>> = {
+                let found: Vec<Option<(f64, bool)>> = indices
+                    .iter()
+                    .map(|&i| {
+                        let (k, side_index) = port_meta[i];
+                        let (own, peer) = (
+                            self.edge_ends[k][side_index]?,
+                            self.edge_ends[k][1 - side_index]?,
+                        );
+                        (self.edge_mode[k] == Mode::Octilinear
+                            && self.parent_index[own] == self.parent_index[peer])
+                            .then(|| octilinear_crossing(&rects[own], &rects[peer], result[i].side))
+                            .flatten()
+                    })
+                    .collect();
+                if found
+                    .iter()
+                    .any(|f| f.is_some_and(|(_, octilinear)| octilinear))
+                {
+                    let fixed: Vec<Option<f64>> = found
+                        .iter()
+                        .map(|f| f.filter(|&(_, octilinear)| octilinear).map(|(at, _)| at))
+                        .collect();
+                    let n = indices.len() as f64;
+                    let desired: Vec<f64> = (0..indices.len())
+                        .map(|k| origin + length * (k + 1) as f64 / (n + 1.))
+                        .collect();
+                    octilinear_places(&fixed, &desired, origin, length)
+                } else {
+                    None
+                }
+            };
+            if let Some(along) = exact {
+                for (index, along) in indices.iter().zip(along) {
+                    let port = &mut result[*index];
+                    match port.side {
+                        PortSide::Left | PortSide::Right => port.position.y = along,
+                        PortSide::Top | PortSide::Bottom => port.position.x = along,
+                    }
+                }
+                continue;
+            }
             for (ordinal, index) in indices.iter().enumerate() {
                 if let Some(lanes) = &lanes {
                     let port = &mut result[*index];
@@ -1582,6 +1627,72 @@ pub(crate) fn facing_sides(
     } else {
         (PortSide::Left, PortSide::Right)
     }
+}
+
+/// The smallest distance between two ports on one side that `octilinear_places` keeps (the port gap of the metrics).
+const OCTILINEAR_PORT_GAP: f64 = 10.;
+
+/// Provisional (#1088): where the line between the centres of `own` and `peer` leaves `own` through `side`, as the place along
+/// that side (x for top and bottom, y for left and right), and whether that line is horizontal, vertical or at 45 degrees.
+/// `None` when the line does not leave through that side (the peer lies behind it or the line meets the side outside it).
+fn octilinear_crossing(own: &Rect, peer: &Rect, side: PortSide) -> Option<(f64, bool)> {
+    let (cx, cy) = (own.x + own.width / 2., own.y + own.height / 2.);
+    let (dx, dy) = (
+        peer.x + peer.width / 2. - cx,
+        peer.y + peer.height / 2. - cy,
+    );
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let tolerance = 1e-6 * ax.max(ay).max(1.);
+    let octilinear = ax.min(ay) <= tolerance || (ax - ay).abs() <= tolerance;
+    let (half, toward) = match side {
+        PortSide::Top => (-own.height / 2., dy < 0.),
+        PortSide::Bottom => (own.height / 2., dy > 0.),
+        PortSide::Left => (-own.width / 2., dx < 0.),
+        PortSide::Right => (own.width / 2., dx > 0.),
+    };
+    if !toward {
+        return None;
+    }
+    let (lo, hi, at) = match side {
+        PortSide::Top | PortSide::Bottom => (own.x, own.x + own.width, cx + half * dx / dy),
+        PortSide::Left | PortSide::Right => (own.y, own.y + own.height, cy + half * dy / dx),
+    };
+    (at >= lo && at <= hi).then_some((at, octilinear))
+}
+
+/// Provisional (#1088): the places along one side (from `origin`, `length` long) of its ports, in the order of `fixed`: a port
+/// with a fixed place keeps it, and every other port takes the free place nearest to its `desired` one, on a pitch of the port
+/// gap. `None` when two fixed places are closer than the port gap or a port finds no place: the side keeps its even spread.
+fn octilinear_places(
+    fixed: &[Option<f64>],
+    desired: &[f64],
+    origin: f64,
+    length: f64,
+) -> Option<Vec<f64>> {
+    let gap = OCTILINEAR_PORT_GAP - 1e-6;
+    let mut taken: Vec<f64> = fixed.iter().flatten().copied().collect();
+    taken.sort_by(f64::total_cmp);
+    if taken.windows(2).any(|w| w[1] - w[0] < gap) {
+        return None;
+    }
+    let margin = OCTILINEAR_PORT_GAP / 2.;
+    let slots = ((length - 2. * margin) / OCTILINEAR_PORT_GAP)
+        .floor()
+        .max(0.) as usize;
+    let mut places = Vec::with_capacity(fixed.len());
+    for (k, f) in fixed.iter().enumerate() {
+        if let Some(at) = f {
+            places.push(*at);
+            continue;
+        }
+        let best = (0..=slots)
+            .map(|j| origin + margin + j as f64 * OCTILINEAR_PORT_GAP)
+            .filter(|at| taken.iter().all(|t| (at - t).abs() >= gap))
+            .min_by(|a, b| (a - desired[k]).abs().total_cmp(&(b - desired[k]).abs()))?;
+        taken.push(best);
+        places.push(best);
+    }
+    Some(places)
 }
 
 pub fn outward(port: &ResolvedPort, distance: f64) -> Point {
@@ -2198,5 +2309,57 @@ mod row_order_tests {
             "{}",
             y("to-below")
         );
+    }
+}
+
+#[cfg(test)]
+mod octilinear_port_tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64) -> Rect {
+        Rect {
+            x,
+            y,
+            width: 180.,
+            height: 54.,
+        }
+    }
+
+    #[test]
+    fn a_port_lies_where_the_line_between_the_centres_leaves_the_side() {
+        let own = rect(0., 0.);
+        // The peer is 228 right and 228 down: the 45 degree line leaves the bottom 27 right of the centre.
+        let (at, octilinear) =
+            octilinear_crossing(&own, &rect(228., 228.), PortSide::Bottom).unwrap();
+        assert!(octilinear);
+        assert!((at - (90. + 27.)).abs() < 1e-9, "{at}");
+        // Straight below: the middle of the side.
+        assert_eq!(
+            octilinear_crossing(&own, &rect(0., 300.), PortSide::Bottom),
+            Some((90., true))
+        );
+        // Not at 45 degrees: the crossing is given, flagged. Behind the side or beside it: none.
+        assert!(
+            !octilinear_crossing(&own, &rect(100., 300.), PortSide::Bottom)
+                .unwrap()
+                .1
+        );
+        assert_eq!(
+            octilinear_crossing(&own, &rect(0., 300.), PortSide::Top),
+            None
+        );
+        assert_eq!(
+            octilinear_crossing(&own, &rect(2700., 300.), PortSide::Bottom),
+            None
+        );
+    }
+
+    #[test]
+    fn the_other_ports_of_a_side_take_the_free_places_nearest_their_own() {
+        // A fixed port in the middle; a second one that would lie there too moves 10 along; too close fixed ports refuse.
+        let places = octilinear_places(&[Some(90.), None], &[60., 90.], 0., 180.).unwrap();
+        assert_eq!(places[0], 90.);
+        assert!((places[1] - 90.).abs() >= 10. - 1e-6);
+        assert!(octilinear_places(&[Some(90.), Some(95.)], &[60., 120.], 0., 180.).is_none());
     }
 }

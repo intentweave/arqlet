@@ -23,6 +23,13 @@ pub const RUN_GAP: f64 = 8.;
 pub const RUN_LENGTH: f64 = 40.;
 /// A step between the last two parallel segments of a route shorter than this is a jog in front of its port (#1072).
 pub const JOG_LENGTH: f64 = 12.;
+/// The corner radius of a drawn route (`realize::CORNER_RADIUS`), repeated here: the metrics do not depend on the scene's
+/// realization. A port closer than `CORNER_MARGIN` (the radius plus one `PORT_GAP`) to a corner of its side is a corner port
+/// when the side has room for all its ports away from the corners (#1094).
+pub const CORNER_RADIUS: f64 = 12.;
+pub const CORNER_MARGIN: f64 = CORNER_RADIUS + PORT_GAP;
+/// A segment is horizontal, vertical or diagonal when the offset from that direction over its whole length is below this (#1088).
+pub const SLANT_TOLERANCE: f64 = 0.01;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +171,15 @@ pub struct Metrics {
     /// Route ends where a step shorter than `JOG_LENGTH` joins two parallel segments right in front of the port (#1072).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub port_jogs: usize,
+    /// Route ends closer than `CORNER_MARGIN` to a corner of their node side, where the side has room for all its ports away
+    /// from the corners (#1094). Ends naming the same explicit port or bundle count once.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub corner_ports: usize,
+    /// Segments of a route whose angle is not a multiple of 45 degrees (#1088): neither horizontal, vertical nor diagonal, within
+    /// `SLANT_TOLERANCE` units. Set only for a drawing with an octilinear area (`slanted_segments`); the shared measurement
+    /// leaves it 0, since other drawings are not meant to be octilinear.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub slanted_segments: usize,
     /// Direction changes after removing repeated and collinear points.
     pub bends: usize,
     pub bends_max: usize,
@@ -400,6 +416,7 @@ fn measure_variants_inner<const EXHAUSTIVE: bool, const COUNT: bool, const LEGAC
     m.close_port_pairs = close_port_pairs(drawing, &routes, &rects);
     m.near_parallel_runs = near_parallel_runs(drawing, &routes);
     m.port_jogs = routes.iter().map(port_jogs).sum();
+    m.corner_ports = corner_ports(&routes, &rects);
 
     let bend_counts: Vec<f64> = routes.iter().map(|r| r.bends as f64).collect();
     let lengths: Vec<f64> = routes.iter().map(|r| r.length).collect();
@@ -834,9 +851,59 @@ pub fn route_conflicts_of(
 ) -> Result<Vec<RouteConflicts>, String> {
     let parents = validate(drawing)?;
     let rects: Vec<(&DrawNode, Rect)> = drawing.nodes.iter().map(|n| (n, rect_of(n))).collect();
+    let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
+    let routes: Vec<&Route> = routes.iter().collect();
+    conflicts_among(drawing, &parents, &rects, &routes, edge_ids)
+}
+
+/// The conflicts of the routes `edge_ids` in `drawing` and in the drawing in which the points of the edges named in
+/// `replaced` are those given (the checks and the routes of all other edges are shared): `(before, after)`.
+pub fn route_conflicts_replaced(
+    drawing: &Drawing,
+    edge_ids: &[&str],
+    replaced: &[(&str, &[Point])],
+) -> Result<(Vec<RouteConflicts>, Vec<RouteConflicts>), String> {
+    let parents = validate(drawing)?;
+    let rects: Vec<(&DrawNode, Rect)> = drawing.nodes.iter().map(|n| (n, rect_of(n))).collect();
+    let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
+    let new_edges: Vec<(usize, DrawEdge)> = replaced
+        .iter()
+        .map(|(id, points)| {
+            let at = drawing
+                .edges
+                .iter()
+                .position(|e| e.id == *id)
+                .ok_or_else(|| format!("no route {id}"))?;
+            Ok((
+                at,
+                DrawEdge {
+                    points: points.to_vec(),
+                    ..drawing.edges[at].clone()
+                },
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    let new_routes: Vec<Route> = new_edges.iter().map(|(_, e)| Route::new(e)).collect();
+    let before: Vec<&Route> = routes.iter().collect();
+    let mut after = before.clone();
+    for ((at, _), route) in new_edges.iter().zip(&new_routes) {
+        after[*at] = route;
+    }
+    Ok((
+        conflicts_among(drawing, &parents, &rects, &before, edge_ids)?,
+        conflicts_among(drawing, &parents, &rects, &after, edge_ids)?,
+    ))
+}
+
+fn conflicts_among(
+    drawing: &Drawing,
+    parents: &BTreeMap<&str, Option<&str>>,
+    rects: &[(&DrawNode, Rect)],
+    routes: &[&Route],
+    edge_ids: &[&str],
+) -> Result<Vec<RouteConflicts>, String> {
     let leaves: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| !n.container).collect();
     let containers: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| n.container).collect();
-    let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
     edge_ids
         .iter()
         .map(|&edge_id| {
@@ -844,8 +911,8 @@ pub fn route_conflicts_of(
                 .iter()
                 .position(|r| r.edge.id == edge_id)
                 .ok_or_else(|| format!("no route {edge_id}"))?;
-            let route = &routes[index];
-            let nodes = node_stats(route, &leaves, &containers, &parents, HUG_MARGIN, false);
+            let route = routes[index];
+            let nodes = node_stats(route, &leaves, &containers, parents, HUG_MARGIN, false);
             let mut conflicts = RouteConflicts {
                 edge: edge_id.to_string(),
                 line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
@@ -1072,6 +1139,58 @@ fn side_of(p: &Point, r: &Rect) -> Option<(u8, f64)> {
     }
 }
 
+/// Route ends within `CORNER_MARGIN` of a corner of their side, on a side that has room: the distinct ports of the side (two ends
+/// at one position, or naming the same explicit port or bundle, are one port) fit a middle part of the side, `PORT_GAP` apart
+/// and `CORNER_MARGIN` away from both corners. Such a side could keep every port away from the corners.
+fn corner_ports(routes: &[Route], rects: &[(&DrawNode, Rect)]) -> usize {
+    let rect_of_id: BTreeMap<&str, &Rect> = rects.iter().map(|(n, r)| (n.id.as_str(), r)).collect();
+    // (node, side) -> (position along the side, port, bundle) of every route end
+    let mut sides: BTreeMap<(&str, u8), Vec<(f64, Option<&str>, Option<&str>)>> = BTreeMap::new();
+    for route in routes {
+        let ends = route.ends();
+        let nodes = [route.edge.source.as_str(), route.edge.target.as_str()];
+        for (end, node) in ends.iter().zip(nodes) {
+            if let Some((side, at)) = rect_of_id.get(node).and_then(|r| side_of(&end.point, r)) {
+                sides
+                    .entry((node, side))
+                    .or_default()
+                    .push((at, end.port, end.bundle));
+            }
+        }
+    }
+    let mut count = 0;
+    for ((node, side), ends) in &sides {
+        let r = rect_of_id[node];
+        let (lo, hi) = if *side < 2 {
+            (r.y0, r.y1)
+        } else {
+            (r.x0, r.x1)
+        };
+        let mut places: Vec<(f64, Option<&str>)> = Vec::new();
+        for &(at, port, bundle) in ends {
+            let name = port.or(bundle);
+            if !places
+                .iter()
+                .any(|&(q, n)| (name.is_some() && n == name) || (at - q).abs() <= EPS)
+            {
+                places.push((at, name));
+            }
+        }
+        if (places.len() - 1) as f64 * PORT_GAP > hi - lo - 2. * CORNER_MARGIN {
+            continue;
+        }
+        let near = |at: f64| (at - lo).min(hi - at) < CORNER_MARGIN;
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        count += ends
+            .iter()
+            .filter(|&&(at, port, bundle)| {
+                near(at) && port.or(bundle).is_none_or(|name| named.insert(name))
+            })
+            .count();
+    }
+    count
+}
+
 /// Pairs of route ends of different routes on one side of one node, at distinct positions closer than `PORT_GAP`.
 /// Two ends naming the same explicit port or bundle are one port.
 fn close_port_pairs(drawing: &Drawing, routes: &[Route], rects: &[(&DrawNode, Rect)]) -> usize {
@@ -1137,6 +1256,24 @@ fn near_parallel_runs(drawing: &Drawing, routes: &[Route]) -> usize {
         }
     }
     count
+}
+
+/// Segments of the routes of a drawing whose angle is not a multiple of 45 degrees (#1088, `Metrics::slanted_segments`).
+pub fn slanted_segments(drawing: &Drawing) -> usize {
+    let slanted = |a: &Point, b: &Point| {
+        let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        dx.min(dy) > SLANT_TOLERANCE && (dx - dy).abs() > SLANT_TOLERANCE
+    };
+    drawing
+        .edges
+        .iter()
+        .map(|e| {
+            e.points
+                .windows(2)
+                .filter(|w| slanted(&w[0], &w[1]))
+                .count()
+        })
+        .sum()
 }
 
 /// The jogs in front of the two ends of a route: three segments at the end, the middle one shorter than `JOG_LENGTH` and
@@ -1600,6 +1737,60 @@ mod tests {
         );
         assert_eq!(m.near_parallel_runs, 1, "e1 and e2 run 6 apart over 200");
         assert_eq!(m.port_jogs, 1, "e3 steps 5 units in front of f");
+    }
+
+    #[test]
+    fn ports_at_a_corner_of_a_side_with_room_are_counted() {
+        // The bottom of `a` (100 wide) holds three ports; the ends at the small nodes below have no room.
+        let measure_at = |xs: [f64; 3]| {
+            let mut nodes = vec![node_sized("a", 0., 0., 100.)];
+            let mut edges = Vec::new();
+            for (k, x) in xs.iter().enumerate() {
+                let id = format!("n{k}");
+                nodes.push(node_sized(&id, x - 5., 300., 10.));
+                edges.push(edge(
+                    &format!("e{k}"),
+                    "a",
+                    &id,
+                    vec![p(*x, 100.), p(*x, 300.)],
+                ));
+            }
+            measure(&drawing(nodes, edges)).unwrap()
+        };
+        assert_eq!(
+            measure_at([5., 50., 95.]).corner_ports,
+            2,
+            "5 and 95 are within 22 of a corner"
+        );
+        assert_eq!(
+            measure_at([22., 50., 78.]).corner_ports,
+            0,
+            "22 from the corner is the margin"
+        );
+        // A port at 12 is near the corner, the ones at 22 and 32 are not.
+        assert_eq!(measure_at([12., 22., 32.]).corner_ports, 1);
+    }
+
+    #[test]
+    fn slanted_segments_are_those_off_the_45_degree_grid() {
+        let d = drawing(
+            vec![node("a", 0., 0.), node("b", 200., 0.)],
+            vec![edge(
+                "e",
+                "a",
+                "b",
+                // horizontal, diagonal, vertical, slanted by 4 over 100, and slanted 30 degrees
+                vec![
+                    p(0., 0.),
+                    p(50., 0.),
+                    p(100., 50.),
+                    p(100., 150.),
+                    p(104., 250.),
+                    p(204., 308.),
+                ],
+            )],
+        );
+        assert_eq!(slanted_segments(&d), 2);
     }
 
     #[test]

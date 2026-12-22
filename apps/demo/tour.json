@@ -717,7 +717,8 @@
         }
       ],
       "view": {
-        "type": "overview"
+        "type": "overview",
+        "style": "liquid"
       },
       "checks": [
         {

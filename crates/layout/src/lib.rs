@@ -50,6 +50,7 @@ mod placement_order;
 mod placement_region;
 mod placement_structure;
 mod port_align;
+mod port_corner;
 mod port_order;
 mod port_spread;
 mod region_ports;
@@ -646,6 +647,10 @@ fn compute_finished(
         }
         if options.separate_tracks {
             track_separate::separate_tracks(snapshot);
+        }
+        // Provisional (#1094): last, so that a port moved to its track is not moved back.
+        if options.keep_ports_off_corners {
+            port_corner::off_corners(snapshot);
         }
     }
     // Provisional (phase timings): the time of this layout and its phases, for a host that installed a clock.
@@ -4983,12 +4988,32 @@ pub fn shadow_evaluation(snapshot: &Snapshot) -> Result<arqlet_scene::quality::E
 pub fn published_metrics(snapshot: &Snapshot) -> Result<arqlet_scene::metrics::Metrics, String> {
     let drawing = published_drawing(snapshot);
     // A required clearance is a requirement for the routes' own nodes too (ADR 0011); the preferred margin is a weight.
-    match snapshot.options.required_clearance {
+    let mut metrics = match snapshot.options.required_clearance {
         Some(required) => arqlet_scene::metrics::measure_with_requirement(&drawing, required),
         None => {
             arqlet_scene::metrics::measure_with_clearance(&drawing, clearance(&snapshot.options))
         }
+    }?;
+    // Provisional (#1088): the segments off the 45 degree grid count only where an area is meant to be octilinear.
+    if has_octilinear_area(&snapshot.graph) {
+        metrics.slanted_segments = arqlet_scene::metrics::slanted_segments(&drawing);
     }
+    Ok(metrics)
+}
+
+/// Whether the root or a container is laid out with the `octilinear` strategy.
+fn has_octilinear_area(graph: &Graph) -> bool {
+    let octilinear = |parent: Option<&str>| {
+        matches!(graph.area_mode(parent), Ok(arqlet_model::Mode::Octilinear))
+    };
+    octilinear(None)
+        || graph.nodes.iter().any(|n| {
+            graph
+                .nodes
+                .iter()
+                .any(|c| c.parent_id.as_deref() == Some(&n.id))
+                && octilinear(Some(&n.id))
+        })
 }
 
 /// The hard violations of a measured drawing (ADR 0002, ADR 0005): node overlaps, edge-node hits and container
