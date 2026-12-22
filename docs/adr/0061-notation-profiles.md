@@ -72,10 +72,11 @@ Rules:
 
 | Source | Constructs | Mapping (engine building blocks) |
 | --- | --- | --- |
-| C#, Java, TypeScript types | class, struct, record, interface, enum; fields, properties, methods; base type, interfaces, generics; member types, collections | Node kind per type kind; rows in compartments (fields, properties, methods) that fold; base type and interfaces as head rows or as `inherits`/`implements` edges; interface as lollipop; member whose type is in the view: a row, or an edge by `liftRow` (a collection: end label for multiplicity); namespaces as containers. |
+| Types of TypeScript, Rust and Python first; C++ later when a host needs it | TypeScript: class, interface, type alias, enum, module; Rust: struct, enum, trait, `impl` blocks, modules and crates; Python: class, protocol or abstract base class, module, decorators; in all: fields, methods, generics, member types, collections | Node kind per type kind; rows in compartments (fields, properties, methods; in Rust one compartment per `impl` block, a trait implementation as an `implements` edge) that fold; base type and interfaces as head rows or as `inherits`/`implements` edges; interface as lollipop; member whose type is in the view: a row, or an edge by `liftRow` (a collection: end label for multiplicity); namespaces as containers. |
 | A dependency-injection framework such as Spring | beans, injection points (constructor, field), contexts, aspects | Beans as nodes; context as container; injection as `injects` edge from the injection point's row (row port) to the bean; aspects as a node kind with `advises` edges (dashed); a lens per context; drill-down context, bean, injection points. |
 | Classic AUTOSAR | software components (SWCs), sender-receiver and client-server ports, runnables, compositions, delegation connectors | Block diagram (#769, #1136 to #1143): SWC as box, composition as container; ports fixed on the sides with fixed order (#1136), provided and required distinguished by the port's side and glyph; assembly connector as net or edge; delegation connector as a forwarded port through the container border (#1139); runnables as rows. |
 | Adaptive AUTOSAR | services, service interfaces, executables, machines, deployment | Service graph: executables as nodes, service interfaces as ports or nodes, `provides`/`requires` edges; a deployment lens that groups executables by machine (container per machine, by a lens grouping, #753). |
+| C (and much embedded C++): a time-sliced scheduler | a central scheduler that calls functions in recurring time slices (for example 1 ms, 10 ms, 100 ms) in a fixed order; shared variables or signals that the functions read and write | A **scheduler diagram** (its own profile): one lane per time slice in the order of its period (swimlanes, #1115), the called functions as nodes in call order (a `calls next` edge kind that sets the main direction), shared variables as nodes with `reads` and `writes` edges (as the rule dependency preset); findings as an overlay (#1008): a variable written in a slower slice and read in a faster one, a read before the write within one cycle, a variable written in two slices; a lens per slice, drill-down slice, function, variables. The architecture is often the strongest structure of such code, more than its types. |
 | State machines | states, transitions | Section 5.1. |
 | Activities | actions, flows | Section 5.1. |
 
@@ -94,7 +95,7 @@ Reference for concepts and names is SysML v2 (the newer OMG standard), whose sem
 | item flow | Edge kind `flow`, label with the item type, different line. |
 | parts, ports, interfaces | Nodes, ports, `connects` edges or nets (as the block diagram profile). |
 
-Graphically the SysML v2 state and action notation stays close to UML (rounded states, pseudostates, fork bars), so one state profile and one activity profile serve both, with a UML naming variant where the names differ (for example the keyword of a node kind, `region` against `parallel state`, `object flow` against `item flow`; the variant is a table of display names in the profile).
+Graphically the SysML v2 state and action notation stays close to UML (rounded states, pseudostates, fork bars), so the profiles draw what UML readers know. The profiles use the SysML v2 names only; a UML naming variant (a table of display names) is added when a host asks for it, not before (owner decision, 2026-12-22).
 
 Possible extractor sources, on the host side: the SysML v2 textual notation and the Systems Modeling API.
 
@@ -106,9 +107,10 @@ Proposal, in this order of need:
 
 1. **type diagram** (section 5, first two rows). Needs #1150 to #1153.
 2. **block diagram** (classic AUTOSAR fits; also hardware and electrical blocks). Needs #769, #1136 to #1143.
-3. **state machine** (SysML v2 and UML names). Needs #1150, #1007.
-4. **activity** (SysML v2 actions, UML names). Needs swimlanes #1115 for partitions.
-5. **call graph**, 6. **rule dependencies**, 7. **cause-effect**: exist as presets; re-expressed as profiles without changing their output (#1154).
+3. **scheduler diagram** (C and embedded C++ with a time-sliced scheduler). Needs swimlanes #1115 and the findings overlay #1008; the extractor (scheduler tables, call order, reads and writes of shared variables) stays with the host.
+4. **state machine** (SysML v2 names). Needs #1150, #1007.
+5. **activity** (SysML v2 actions). Needs swimlanes #1115 for partitions.
+6. **call graph**, 7. **rule dependencies**, 8. **cause-effect**: exist as presets; re-expressed as profiles without changing their output (#1154).
 
 Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in its documentation; that list is the contract with extractors.
 
@@ -134,6 +136,7 @@ Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in it
 2. Is `lollipop` a shape of the node (the interface is drawn as a small disc on a stem) or of the edge end (`implements` ends in a disc)? Proposal: the edge end (#1152), with a node kind that shrinks to a disc when all its members are folded.
 3. Does the profile carry the extractor's kind vocabulary as a schema the validator can check a graph against? Proposal: later, optional.
 4. Fold state: per profile default only, or also remembered in the session across lens changes?
-5. UML naming variant: one profile with a display-name table, or two profiles that share a base? Proposal: the table.
-6. Which of the SysML v2 and UML names are stable enough to ship (section 5.1 verification)?
+5. Decided (2026-12-22): no UML naming variant until a host asks for one.
+6. Which of the SysML v2 names are stable enough to ship (section 5.1 verification)?
+8. Scheduler diagram: is a time axis needed beside the lanes (functions placed by their offset within the cycle, a timeline per period), or are lanes in call order enough for the first version?
 7. Order: type diagram first (largest demand) or block diagram (its building blocks exist already)?
