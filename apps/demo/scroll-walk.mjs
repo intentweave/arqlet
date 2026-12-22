@@ -29,6 +29,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   };
   const inView = selector => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()`);
   const keyframes = {};
+  // Every box drawn lies inside the visible stage (the svg's own rectangle, which the viewBox fills at its aspect ratio): the camera of a beat with `camera.all`
+  // shows its whole drawing. Tolerance of 2 px for stroke widths and rounding.
+  const outside = id => evaluate(`JSON.stringify((() => { const s = document.querySelector('.stage[data-section=${JSON.stringify(id)}] svg.drawing:not([hidden])'); if (!s) return ['no drawing'];
+    const v = s.getBoundingClientRect(), tol = 2, out = [];
+    for (const g of s.querySelectorAll('g[data-node-id]')) { const r = g.getBoundingClientRect(); if (r.width === 0 && r.height === 0) continue;
+      if (r.left < v.left - tol || r.top < v.top - tol || r.right > v.right + tol || r.bottom > v.bottom + tol) out.push(g.dataset.nodeId + ' ' + [r.left - v.left, r.top - v.top, v.right - r.right, v.bottom - r.bottom].map(Math.round).join('/')); }
+    return out; })())`).then(JSON.parse);
 
   // --- Burst of scroll events: nothing fires an edit, a query or an expansion while the page passes over the sections.
   await send('Page.navigate', {url: `${base}/?burst=${Date.now()}`});
@@ -128,6 +135,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       await sleep(200);
       const first = {camera: await cameraOf(id), drawing: await drawingOf(id)};
       keyframes[id] = [first.camera];
+      if (step.beats[0].camera?.all) { const o = await outside(id); check(o.length === 0, `${id}, beat 0: the whole drawing is inside the stage${o.length ? ` (${o.length} boxes outside: ${o.slice(0, 4).join(', ')})` : ''}`); }
       await shot(`section-${id}-b0`);
       // The beats in order, then back to the first: the same camera and the same drawing as the first visit.
       const afterBeat = [];
@@ -136,6 +144,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         await sleep(200);
         afterBeat.push({camera: await cameraOf(id), drawing: await drawingOf(id)});
         keyframes[id].push(afterBeat.at(-1).camera);
+        if (step.beats[k].camera?.all) { const o = await outside(id); check(o.length === 0, `${id}, beat ${k}: the whole drawing is inside the stage${o.length ? ` (${o.length} boxes outside: ${o.slice(0, 4).join(', ')})` : ''}`); }
         await shot(`section-${id}-b${k}`);
       }
       const camerasDiffer = afterBeat.some(a => a.camera !== first.camera);

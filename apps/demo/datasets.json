@@ -110,20 +110,6 @@
     }
   },
   {
-    "id": "order-process",
-    "title": "An order process in pools and lanes",
-    "origin": "hand-authored",
-    "use": "the section swimlanes",
-    "source": "hand-authored (benchmarks/inputs/bpmn-pools.json, copied as apps/demo/data/order-process.json)",
-    "licence": "MIT OR Apache-2.0 (this repository)",
-    "committed": "apps/demo/data/order-process.json",
-    "file": "order-process.json",
-    "sha256": "61cc7d3faa7846e3d4a8c3eda442202d7d079cc6b95f9e34c59bed357a17e396",
-    "nodes": 26,
-    "edges": 24,
-    "note": "Invented and generic, not a real process: three pools (Customer, Online shop with the lanes Sales and Fulfilment, Logistics provider), events, tasks and gateways, message flows between the pools, a boundary timer and a retry loop."
-  },
-  {
     "id": "wikidata-physicists",
     "title": "Physicists in Sommerfeld's academic family (Wikidata extract)",
     "origin": "public data",
