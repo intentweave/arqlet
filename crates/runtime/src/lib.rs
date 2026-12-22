@@ -2404,7 +2404,7 @@ fn prepare_selection(
     let (selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
         let found = found()?;
         // (#528) Shares the slots with the one in `found` (a handle, not a copy).
-        edge_table = Some(found.edge_table.clone());
+        edge_table = options.expect_writes.then(|| found.edge_table.clone());
         let (selected, pulled, view, index, collapsed) =
             select_visible(&graph_in, found, limit, options)?;
         prepared = Some((view, index, collapsed));

@@ -3657,6 +3657,12 @@ pub struct LayoutOptions {
     /// `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bundle_labels: bool,
+    /// Provisional (#528): the host says it will write (edit in place) to this session. Import then keeps the table of the
+    /// edge ids that validation built (13 to 19 bytes per edge held from import on), so that the first write does not hash
+    /// every edge id again; without it import drops the table and the first write builds it. It changes no answer: only what
+    /// is held and when it is made. Off by default (omitted), so every serialized snapshot is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub expect_writes: bool,
     /// Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
     /// before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
     /// self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
@@ -4825,6 +4831,7 @@ impl Default for LayoutOptions {
             appearance: AppearanceConfig::default(),
             edge_labels: BTreeMap::new(),
             bundle_labels: false,
+            expect_writes: false,
             mark_back_edges: false,
             port_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],

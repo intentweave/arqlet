@@ -399,7 +399,13 @@ fn main() {
     let reps: usize = args.get(3).and_then(|r| r.parse().ok()).unwrap_or(5);
     let communities: usize = args.get(4).and_then(|r| r.parse().ok()).unwrap_or(40);
     let (text, shape) = graph(nodes, edges, &[]);
-    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{communities}}},\"layout\":\"defer\",\"scene\":false}}");
+    // A 7th argument `expect` sets `expectWrites` (#528): import keeps the edge id table for the first write.
+    let expect = if args.get(6).is_some_and(|a| a == "expect") {
+        ",\"expectWrites\":true"
+    } else {
+        ""
+    };
+    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{communities}{expect}}},\"layout\":\"defer\",\"scene\":false}}");
     drop(text);
     println!(
         "{}",

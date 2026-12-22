@@ -61,7 +61,8 @@ thread_local! {
     static KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs a test body with sessions whose import keeps the table of its edge ids for the patch cache: no unresolved edge in the
+/// Runs a test body with sessions whose import keeps the table of its edge ids for the patch cache (`expectWrites: true`; without
+/// it import drops the table): no unresolved edge in the
 /// graph (it would be dropped, and the table with it) and a view limit below the node count (372), so that the import selects by
 /// what the first view shows, which keeps every node (the first view is the 36 containers at depth 1).
 fn with_kept_table(body: impl FnOnce()) {
@@ -82,7 +83,7 @@ fn session_with(communities: usize) -> EngineSession {
     }
     let a = s.run_value(
         &json!({"op": "import", "graph": graph, "limit": if kept { 100 } else { 10000 }, "scene": false,
-        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
+        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true, "expectWrites": kept}}),
     );
     assert_eq!(a["ok"], true, "{a}");
     assert!(s.snapshot().unwrap().full_graph.is_none(), "unbounded");
@@ -740,9 +741,10 @@ fn removals_leave_ports_and_edge_ports_to_the_copying_path() {
 
 // ---- The edge table import keeps (#528, slice 4) ----
 
-/// Acceptance (#528): the first write in place of a session whose import validated its graph takes the table of the edge ids
-/// that validation built, and does not hash them again; one whose import dropped an edge as unresolved (the table lists the edges
-/// before) makes it, as it always did. Flat and with communities.
+/// Acceptance (#528): with `expectWrites: true` the first write in place of a session whose import validated its graph takes the
+/// table of the edge ids that validation built, and does not hash them again; by default (no `expectWrites`) import holds no table
+/// and the first write makes it, as it always did, and so does one whose import dropped an edge as unresolved (the table lists
+/// the edges before). Flat and with communities.
 #[test]
 fn the_first_write_takes_the_table_import_kept() {
     for communities in [0, 20] {
@@ -759,13 +761,45 @@ fn the_first_write_takes_the_table_import_kept() {
             "communities {communities}: the table was taken, not hashed"
         );
         drop(kept);
-        let before = DERIVED_TABLES.with(std::cell::Cell::get);
-        let _unresolved = session_with(communities);
+        // How many tables the first write makes in a session imported by the first view (limit 100), with or without the
+        // unresolved edge `eu` in the graph, with or without `expectWrites`.
+        let made = |expect: bool, unresolved: bool| {
+            let before = DERIVED_TABLES.with(std::cell::Cell::get);
+            let mut graph = graph();
+            if !unresolved {
+                graph["edges"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|e| e["id"] != "eu");
+            }
+            let mut s = EngineSession::new();
+            let a = s.run_value(
+                &json!({"op": "import", "graph": graph, "limit": 100, "scene": false,
+                "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true, "expectWrites": expect}}),
+            );
+            assert_eq!(a["ok"], true, "{a}");
+            assert_eq!(
+                DERIVED_TABLES.with(std::cell::Cell::get),
+                before,
+                "import itself makes none"
+            );
+            let first = s.run_value(&json!({"op": "patch", "layout": "now", "scene": false,
+                "patch": {"nodes": [{"id": "warm", "kind": "fn", "label": "warm", "parentId": "p0d0f0"}]}}));
+            assert_eq!(first["ok"], true, "{first}");
+            DERIVED_TABLES.with(std::cell::Cell::get) - before
+        };
+        assert_eq!(made(true, false), 0, "communities {communities}: taken");
         assert_eq!(
-            DERIVED_TABLES.with(std::cell::Cell::get),
-            before + 1,
-            "communities {communities}: an unresolved edge was dropped after validation: the table is made"
+            made(false, false),
+            1,
+            "communities {communities}: default holds none, the first write makes it"
         );
+        assert_eq!(
+            made(true, true),
+            1,
+            "communities {communities}: an unresolved edge was dropped after validation: made"
+        );
+        assert_eq!(made(false, true), 1, "communities {communities}: default");
     }
 }
 
