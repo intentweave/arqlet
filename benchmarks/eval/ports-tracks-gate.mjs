@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+// Quality gate of the port and track options (issue #1072, provisional): the 15 fingerprint views, import and refine, scored with the
+// shared metrics (crates/scene/src/metrics.rs through `metrics`): crossings, crossings at a shared endpoint, bends, line-node hits,
+// length, geometry issues, time, and the three counts of the issue (close port pairs, near-parallel runs, jogs in front of a port).
+// One JSONL row per dataset, arm and stage. Arms: `off` (default options) and one per `--arm NAME=JSON` (options object).
+// Usage: node ports-tracks-gate.mjs [--limit 100] [--out FILE.jsonl] [--arm NAME=JSON ...] [DATASET ...]
+import {readFileSync, mkdirSync, writeFileSync} from 'node:fs';
+import {ROOT, arqlet, normalizeArqlet, metrics} from './lib.mjs';
+
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args.splice(i, 2)[1] : fallback;
+};
+const LIMIT = Number(option('--limit', 100));
+const OUT = option('--out', null);
+const ARMS = [['off', {}]];
+for (let v; (v = option('--arm', null)) !== null;) {
+  const k = v.indexOf('=');
+  ARMS.push([v.slice(0, k), JSON.parse(v.slice(k + 1))]);
+}
+const SET = ['cloud-architecture', 'activity-order', 'deployment-cluster', 'state-order', 'state-tcp', 'workflow-dag', 'arqlet-pipeline', 'org-chart', 'uml-class', 'er-diagram', 'bpmn-pools', 'network-vlan', 'petri-net', 'layerweave-code', 'synthetic-2k'];
+const selected = args.length ? args : SET;
+
+const rows = [];
+for (const name of selected) {
+  const graph = JSON.parse(readFileSync(`${ROOT}benchmarks/datasets/${name}.json`, 'utf8'));
+  for (const [arm, options] of ARMS) {
+    const imported = arqlet({op: 'import', graph, limit: LIMIT, options});
+    const refined = arqlet({op: 'refine', snapshot: imported.snapshot, expectedRevision: imported.snapshot.revision,
+      expectedLayoutVersion: imported.snapshot.layoutVersion ?? 0, threads: 1});
+    for (const [stage, result] of [['import', imported], ['refine', refined]]) {
+      const m = metrics(normalizeArqlet(result.snapshot));
+      rows.push({dataset: name, arm, stage, crossings: m.crossings, sharedEndpointCrossings: m.sharedEndpointCrossings,
+        totalCrossings: m.crossings + m.sharedEndpointCrossings, bends: m.bends, lineNodeHits: m.lineNodeHits, length: Math.round(m.length),
+        closePortPairs: m.closePortPairs ?? 0, nearParallelRuns: m.nearParallelRuns ?? 0, portJogs: m.portJogs ?? 0,
+        geometryIssues: (result.snapshot.geometryIssues ?? []).length, ms: Math.round(result.ms)});
+    }
+    const r = rows.at(-1);
+    console.log(`${name.padEnd(20)} ${arm.padEnd(10)} refined: crossings ${r.totalCrossings} (shared ${r.sharedEndpointCrossings}) bends ${r.bends} hits ${r.lineNodeHits} close ${r.closePortPairs} runs ${r.nearParallelRuns} jogs ${r.portJogs} issues ${r.geometryIssues} ${r.ms} ms`);
+  }
+}
+if (OUT) {
+  mkdirSync(OUT.slice(0, OUT.lastIndexOf('/')), {recursive: true});
+  writeFileSync(OUT, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+}
+const sum = (arm, stage, key) => rows.filter(r => r.arm === arm && r.stage === stage).reduce((s, r) => s + r[key], 0);
+for (const stage of ['import', 'refine']) {
+  for (const [arm] of ARMS) {
+    console.log(`${stage} TOTAL ${arm}: crossings ${sum(arm, stage, 'totalCrossings')} shared ${sum(arm, stage, 'sharedEndpointCrossings')} bends ${sum(arm, stage, 'bends')} hits ${sum(arm, stage, 'lineNodeHits')} close ${sum(arm, stage, 'closePortPairs')} runs ${sum(arm, stage, 'nearParallelRuns')} jogs ${sum(arm, stage, 'portJogs')} ms ${sum(arm, stage, 'ms')}`);
+  }
+}
