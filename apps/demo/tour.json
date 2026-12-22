@@ -1900,6 +1900,98 @@
         0
       ],
       "fragment": "galaxy"
+    },
+    {
+      "id": "force",
+      "title": "Watch it settle, and push it",
+      "dataset": "arqlet-object-flat",
+      "provisional": true,
+      "session": true,
+      "caption": "A force simulation you can watch and push: the engine steps the boxes under springs and repulsion, a few steps at a time, and the page draws each frame. Drag a box and the simulation heats up again; let go and the drawing settles.",
+      "limits": "The operation simulate (ADR 0060, issue 888) is provisional: a flat view of at most five hundred boxes, stepped by the host, which owns the clock (this page). A frame is positions only, so the page draws the boxes and straight lines between their centres while it runs; the finish (the engine resolves overlaps) gives the settled positions, which the page also draws with straight lines. The start is scattered by the page (it pins each box to a place and lets go). With reduced motion there are no frames: the page runs the simulation to rest and shows the settled drawing.",
+      "doc": "docs/adr/0060-force-simulation-frames.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph",
+            "with": {
+              "defaultDirection": "auto",
+              "defaultStrategy": "organic"
+            }
+          },
+          "limit": 100
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "force"
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 40
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 74
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The settled drawing: the engine placed this graph by forces (the organic strategy); the page draws straight lines between the boxes. Nothing moves yet. Press Play, or scroll on.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Watch it cool. The page scatters the boxes, then asks the engine for frames of the simulation, a few steps at a time. A frame is only positions; the page draws the boxes and straight lines between their centres. The temperature (alpha) falls from one toward zero and the boxes slow down. When it has cooled, the engine finishes: overlaps resolved, edges routed at right angles.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Push it. Drag a box with the mouse or a finger, or focus one and press the arrow keys. The box you hold stays where you put it, the simulation heats up again and the others settle around it; let go and it cools. Reset starts over from the first drawing.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "force"
     }
   ]
 }

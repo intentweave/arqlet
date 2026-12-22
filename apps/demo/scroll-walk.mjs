@@ -69,7 +69,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check((await cameraOf('top')) === whole, 'top: back at the first beat the camera is the whole object again');
   } catch (error) { check(false, `top: ${error.message}`); }
 
-  for (const step of tour.steps.filter(x => x.view?.type !== 'galaxy').filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
+  for (const step of tour.steps.filter(x => !['galaxy', 'force'].includes(x.view?.type)).filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
     const id = step.id;
     try {
       await load(id);
@@ -459,6 +459,118 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     } finally { await send('Page.removeScriptToEvaluateOnNewDocument', {identifier: hide.identifier}); }
   } catch (error) {
     fail(`${label}, galaxy: ${error.message}`);
+  }
+
+  // --- The force section (#888, ADR 0060): frames of the simulation arrive and the drawing changes, it cools and the boxes then hold still, a drag pins a box and reheats the
+  // simulation, the keyboard does the same, Reset restores the first drawing, nothing runs while the section is off screen, and with reduced motion there are no frames.
+  try {
+    const id = 'force';
+    const simCount = async () => (await stats()).requests.filter(o => o === 'simulate').length;
+    const data = key => evaluate(`${stage(id)}.dataset[${JSON.stringify(key)}] ?? ''`);
+    const positions = () => evaluate(`JSON.stringify([...document.querySelectorAll('#${id} g.force-box')].map(g => g.getAttribute('transform')))`).then(JSON.parse);
+    const centre = nodeId => evaluate(`JSON.stringify((() => { const r = document.querySelector('#${id} g.force-box[data-node-id=${JSON.stringify(nodeId)}] rect').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })())`).then(JSON.parse);
+    const moveOf = (a, b) => a.map((t, k) => t === b[k] ? 0 : 1).reduce((x, y) => x + y, 0);
+    const toBeat = k => evaluate(`document.getElementById(${JSON.stringify(`${id}-b${k}`)}).scrollIntoView({block: 'center', behavior: 'instant'})`);
+    const settled = () => until(async () => (await data('mode')) === 'settled' && !(await busy(id)), `${label}: force settles`, 60000);
+    const drawn = () => evaluate(`document.querySelector('#${id} svg.drawing').dataset.drawn`);
+    await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)) && (await cameraOf(id)).length > 0, `${label}: force b0`, 90000);
+    await sleep(300);
+    const first = await positions();
+    check(first.length === 40 && first.every(t => /^translate\(/.test(t)), `force: the first drawing has ${first.length} boxes`);
+    check((await evaluate(`document.querySelectorAll('#${id} line.force-line').length`)) >= 50 && (await evaluate(`document.querySelectorAll('#${id} polyline').length`)) === 0 && (await drawn()) === 'settled', 'force: the first drawing is the engine\'s placement with straight lines only');
+    check(await evaluate(`/Press Play/.test(${stage(id)}.querySelector('.summary').textContent) && document.querySelectorAll('#${id} .text table tbody tr').length === 40 && document.querySelector('#${id} svg.drawing').getAttribute('role') === 'group'`), 'force: the summary, the text view (a row for each box) and the role of the drawing');
+    check((await simCount()) === 0, 'force: no simulation request before the visitor or the beat asks for one');
+    await shot('force-b0');
+    // Beat 1: the page scatters the boxes and asks for frames.
+    await toBeat(1);
+    if (!reduced) {
+      await until(async () => Number(await data('frames')) >= 4, `${label}: force frames arrive`, 30000);
+      check((await data('mode')) === 'running', 'force: the simulation runs at beat 1');
+      const a = await positions(); await sleep(120); const b = await positions();
+      check(moveOf(a, b) >= 5 && (await drawn()) === 'frame' && (await evaluate(`document.querySelectorAll('#${id} line.force-line').length`)) >= 50, `force: the drawing changes from frame to frame (${moveOf(a, b)} boxes moved in 120 ms) and the lines of the frames are drawn`);
+      const alpha = Number(await data('alpha'));
+      check(alpha > 0 && alpha < 1 && (await data('simState')) === 'running', `force: alpha falls while it runs (${alpha})`);
+      await shot('force-running');
+    } else {
+      await until(async () => (await data('mode')) === 'settled', `${label}: force settles at once (reduced motion)`, 60000);
+      check(Number(await data('frames')) <= 1, `force: reduced motion draws no frames (${await data('frames')})`);
+    }
+    await settled();
+    const rested = await positions();
+    check(moveOf(first, rested) >= 20 && (await drawn()) === 'settled' && (await evaluate(`document.querySelectorAll('#${id} polyline').length`)) === 0, `force: the simulation cooled and the engine's finish is drawn, with straight lines only (${moveOf(first, rested)} boxes differ from the first drawing)`);
+    check(/Settled after \d+ steps/.test(await evaluate(`${stage(id)}.querySelector('.summary').textContent`)) && (await data('simState')) === 'none', 'force: the summary reports the finish');
+    const n1 = await simCount(); await sleep(700); const still = await positions();
+    check(moveOf(rested, still) === 0 && (await simCount()) === n1, 'force: once cooled the boxes hold still and no request is sent');
+    await shot('force-settled');
+    // A drag with the mouse: the box follows the pointer, the simulation heats up, the other boxes move, and after release it cools and settles.
+    await toBeat(2); await sleep(300);
+    const box = 'gateway', [x0, y0] = await centre(box);
+    await send('Input.dispatchMouseEvent', {type: 'mousePressed', x: x0, y: y0, button: 'left', buttons: 1, clickCount: 1});
+    for (let k = 1; k <= 8; k++) { await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: x0 + k * 14, y: y0 + k * 9, button: 'left', buttons: 1}); await sleep(40); }
+    await sleep(reduced ? 100 : 300);
+    const [x1, y1] = await centre(box);
+    check(Math.hypot(x1 - (x0 + 112), y1 - (y0 + 72)) < 25, `force: the held box is at the pointer (${Math.round(x1 - x0)}, ${Math.round(y1 - y0)} from its start)`);
+    const mid = await positions();
+    if (!reduced) {
+      check((await data('mode')) === 'running' && Number(await data('alpha')) >= 0.2, `force: dragging reheats the simulation (alpha ${await data('alpha')})`);
+      await sleep(400);
+      check(moveOf(mid, await positions()) >= 3, 'force: the other boxes move around the held one');
+      await shot('force-drag');
+    }
+    await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: x0 + 112, y: y0 + 72, button: 'left', buttons: 0, clickCount: 1});
+    await settled();
+    const [x2, y2] = await centre(box);
+    check(Math.hypot(x2 - x0, y2 - y0) > 40, `force: after the drag the box settled elsewhere (${Math.round(x2 - x0)}, ${Math.round(y2 - y0)})`);
+    const after = await positions(); await sleep(500);
+    check(moveOf(after, await positions()) === 0, 'force: after the drag the drawing holds still again');
+    await shot('force-after-drag');
+    // The keyboard: a focused box moves with the arrow keys.
+    const key = async (name, code) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', {type, key: name, code: name, windowsVirtualKeyCode: code}); };
+    await evaluate(`document.querySelector('#${id} g.force-box[data-node-id="cart"]').focus()`);
+    const [kx] = await centre('cart');
+    for (let k = 0; k < 3; k++) { await key('ArrowRight', 39); await sleep(60); }
+    await sleep(200);
+    const [kx1] = await centre('cart');
+    check(kx1 - kx > 20, `force: arrow keys move the focused box (${Math.round(kx1 - kx)} px to the right)`);
+    check(reduced || (await data('mode')) === 'running', 'force: a key press heats the simulation up');
+    await settled();
+    check((await evaluate(`document.activeElement?.dataset?.nodeId`)) === 'cart', 'force: the focus stays on the box');
+    // Touch: the same drag by a finger.
+    try {
+      await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+      const [tx, ty] = await centre('pricing');
+      await send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: tx, y: ty}]});
+      for (let k = 1; k <= 6; k++) { await send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: tx - k * 12, y: ty + k * 8}]}); await sleep(40); }
+      await sleep(150);
+      const [tx1, ty1] = await centre('pricing');
+      await send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+      check(Math.hypot(tx1 - (tx - 72), ty1 - (ty + 48)) < 30, `force: a touch drag moves a box (${Math.round(tx1 - tx)}, ${Math.round(ty1 - ty)})`);
+      await settled();
+    } finally { await send('Emulation.setTouchEmulationEnabled', {enabled: false}); }
+    // Reset restores the first drawing; a reset during a run leaves no frame of the old run on screen.
+    await evaluate(`document.querySelector('#${id} button[data-force="reset"]').click()`);
+    await until(async () => (await data('mode')) === 'idle' && !(await busy(id)), `${label}: force resets`, 60000);
+    check(moveOf(first, await positions()) === 0, 'force: Reset restores the first drawing');
+    await evaluate(`document.querySelector('#${id} button[data-force="play"]').click()`);
+    await until(async () => (await data('mode')) === 'running', `${label}: force plays again`, 30000);
+    await evaluate(`document.querySelector('#${id} button[data-force="reset"]').click()`);
+    await until(async () => (await data('mode')) === 'idle' && !(await busy(id)), `${label}: force resets during a run`, 60000);
+    await sleep(500);
+    check(moveOf(first, await positions()) === 0 && (await data('simState')) === 'none', 'force: a reset during a run drops the answers of the old run (the first drawing stays)');
+    // Not running while scrolled away: play, scroll to the top, and the count of requests stops; back, and it goes on.
+    if (!reduced) {
+      await evaluate(`document.querySelector('#${id} button[data-force="play"]').click()`);
+      await until(async () => Number(await data('frames')) >= 2 && (await data('mode')) === 'running', `${label}: force runs before leaving`, 30000);
+      await evaluate(`scrollTo({top: 0, behavior: 'instant'})`); await sleep(400);
+      const c1 = await simCount(); await sleep(800);
+      const c2 = await simCount();
+      check(c2 === c1 && (await data('mode')) === 'running', `force: nothing is requested while the section is off screen (${c1} then ${c2})`);
+      await toBeat(1);
+      await settled();
+      check((await simCount()) > c2, 'force: the simulation goes on when the section is back');
+    }
+  } catch (error) {
+    fail(`${label}, force: ${error.message}`);
   }
 
   // --- The requests of each section, counted at the worker, on a fresh load of each.
