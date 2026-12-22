@@ -122,6 +122,44 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         check(back, `${id}: the toggle back gives the rounded routes again`);
         await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').click()`);
         await sleep(200);
+        // Flowing edges (#1108): the faint lines of the liquid style flow from the source to the target (the dashes move, a CSS animation), or with reduced motion stand
+        // still (no animation, static dashes, a small arrowhead for the direction). Only the pairs with one direction flow.
+        const fl = await evaluate(`(async () => JSON.stringify(await (async () => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'); const ps = [...s.querySelectorAll('g.overview-liquid path.faint, g.overview-liquid line.faint')];
+          const flowing = ps.filter(p => p.classList.contains('lw-flow')), dashed = ps.filter(p => p.getAttribute('stroke-dasharray')), arrows = ps.filter(p => p.getAttribute('marker-end'));
+          const a = flowing[0]; const off = () => a ? getComputedStyle(a).strokeDashoffset : null; const o1 = off(); await new Promise(r => setTimeout(r, 250)); const o2 = off();
+          return {total: ps.length, flowing: flowing.length, dashed: dashed.length, arrows: arrows.length, animated: flowing.filter(p => getComputedStyle(p).animationName === 'lw-flow' && p.getAnimations().length > 0).length, moved: o1 !== o2, anyAnimation: ps.filter(p => p.getAnimations().length > 0).length}; })()))()`).then(JSON.parse);
+        if (reduced) check(fl.total > 0 && fl.flowing === 0 && fl.anyAnimation === 0 && fl.dashed > 0 && fl.dashed === fl.arrows && !fl.moved, `${id}: reduced motion: the faint lines stand still (no animation), ${fl.dashed} static dashed lines with an arrowhead (${JSON.stringify(fl)})`);
+        else check(fl.flowing > 0 && fl.animated === fl.flowing && fl.moved && fl.arrows === 0, `${id}: the faint lines flow: ${fl.flowing} of ${fl.total} animated, the dash offset moves (${JSON.stringify(fl)})`);
+        // Hierarchical bundling (#1109): the third choice, by keyboard (focus, Enter), one strand per edge from its source disc to its target disc, in the colour of the
+        // source, 1.5 px, under the discs, flowing like the faint lines (or still with an arrowhead), and Space on the first button goes back to the rounded routes.
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=bundled]').focus()`);
+        await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
+        await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+        await sleep(reduced ? 150 : 400);
+        const bd = await evaluate(`(async () => JSON.stringify(await (async () => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-bundled'); if (!g) return null;
+          const discs = new Map([...s.querySelectorAll('circle.disc')].map(c => [c.dataset.nodeId, {x: +c.getAttribute('cx'), y: +c.getAttribute('cy'), r: +c.getAttribute('r')}]));
+          const ps = [...g.children]; let atDiscs = 0, missing = 0, finite = 0;
+          for (const p of ps) { const a = discs.get(p.dataset.source), b = discs.get(p.dataset.target); if (!a || !b) { missing++; continue; }
+            const n = p.getTotalLength(), q0 = p.getPointAtLength(0), q1 = p.getPointAtLength(n);
+            if (Math.hypot(q0.x - a.x, q0.y - a.y) < a.r + 1e-6 && Math.hypot(q1.x - b.x, q1.y - b.y) < b.r + 1e-6) atDiscs++; if (Number.isFinite(n) && n > 0) finite++; }
+          const flowing = ps.filter(p => p.classList.contains('lw-flow')), o = () => flowing[0] ? getComputedStyle(flowing[0]).strokeDashoffset : null; const o1 = o(); await new Promise(r => setTimeout(r, 250));
+          const bs = [...document.querySelectorAll('#${id} .style-toggle button')];
+          return {strands: ps.length, atDiscs, missing, finite, colours: new Set(ps.map(p => p.getAttribute('stroke'))).size, width: g.getAttribute('stroke-width'), opacity: Number(ps[0]?.getAttribute('stroke').split(',')[3]?.replace(')', '')),
+            discsAfter: [...s.children].indexOf(s.querySelector('circle.disc')) > [...s.children].indexOf(g), others: s.querySelectorAll('g.overview-edges, g.overview-liquid').length,
+            flowing: flowing.length, animated: flowing.filter(p => p.getAnimations().length > 0).length, moved: o() !== o1, arrows: ps.filter(p => p.getAttribute('marker-end')).length, anyAnimation: ps.filter(p => p.getAnimations().length > 0).length,
+            pressed: bs.map(b => b.getAttribute('aria-pressed')), active: document.activeElement?.dataset?.style ?? null, text: /Connections \\(\\d+ edges, each from its source to its target\\)/.test(document.querySelector('#${id} .text').textContent)}; })()))()`).then(JSON.parse);
+        check(bd && bd.pressed.join() === 'false,false,true' && bd.active === 'bundled' && bd.others === 0, `${id}: Enter on the focused third button switches to the bundled style (${JSON.stringify(bd)})`);
+        check(bd && bd.strands > 0 && bd.missing === 0 && bd.atDiscs === bd.strands && bd.finite === bd.strands && bd.colours >= 2 && bd.width === '1.5' && bd.opacity > 0.2 && bd.opacity < 0.8 && bd.discsAfter && bd.text,
+          `${id}: bundled: ${bd?.strands} strands from source disc to target disc, ${bd?.colours} source colours, 1.5 px, opacity ${bd?.opacity}, under the discs, directions in words in the text view`);
+        if (reduced) check(bd && bd.flowing === 0 && bd.anyAnimation === 0 && bd.arrows === bd.strands && !bd.moved, `${id}: reduced motion: the strands stand still, each with an arrowhead`);
+        else check(bd && bd.flowing === bd.strands && bd.animated === bd.strands && bd.moved && bd.arrows === 0, `${id}: the strands flow (${bd?.animated} animated, the dash offset moves)`);
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=rounded]').focus()`);
+        await send('Input.dispatchKeyEvent', {type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' '});
+        await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32});
+        await sleep(200);
+        check(await evaluate(`!!document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-edges') && !document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-bundled')`), `${id}: Space on the first button gives the rounded routes again`);
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').click()`);
+        await sleep(200);
       }
       // The first beat as the caption's middle shows it: the camera is a function of the position, so the same position gives the same camera.
       await goBeat(id, 0);

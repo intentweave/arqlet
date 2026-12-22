@@ -8,6 +8,8 @@ import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js'
 import {scopeModel} from './tour.js';
 import {roundedPath} from './round.js';
 import {liquidPlan} from './vendor/viewer/liquid.js';
+import {bundleEdges} from './vendor/viewer/bundle.js';
+import {flowAttributes, FLOW_DASH} from './vendor/viewer/flow.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 export const el = (tag, props = {}, ...children) => {
@@ -81,16 +83,35 @@ export function drawScene(canvas, scene, {title, nodeCount, before, refused, que
  */
 let gradients = 0;
 /**
+ * Flowing edges (#1108, provisional) for the thin lines of the overview styles: the attributes that make the dashes of a line drawn from its source to its
+ * target move along it (viewer `flow.js`, speed capped; the rules are in demo.css, as the page's content security policy has no inline style element). With
+ * reduced motion nothing moves: the dashes stand still and a small arrowhead at the target carries the direction. `forward` false (a pair with edges both
+ * ways) gives a plain line, as it has no one direction.
+ */
+function flowing(arrow, {weight, forward, reduced}) {
+  if (!forward) return {};
+  return reduced ? {'stroke-dasharray': FLOW_DASH, 'marker-end': `url(#${arrow})`} : flowAttributes({weight});
+}
+function arrowMarker(defs, R) {
+  const id = `flow-arrow-${++gradients}`;
+  const size = R / 45;
+  const marker = svgEl('marker', {id, viewBox: '0 0 10 10', refX: 9, refY: 5, markerUnits: 'userSpaceOnUse', markerWidth: size, markerHeight: size, orient: 'auto'});
+  marker.append(svgEl('path', {d: 'M 0 0 L 10 5 L 0 10 z', fill: 'context-stroke'}));
+  defs.append(marker);
+  return id;
+}
+/**
  * The liquid style (#1097, provisional): per connected pair of discs near each other and not blocked one bridge (viewer `liquid.js`, tangent to both
  * discs, thicker with the number of edges); every other connected pair is a thin, faint line (about 1 px on screen, low opacity), along the engine's
  * route when it has one. No thick bands, no arrows. Direction: the bridge fill is a gradient from the colour of the source disc to that of the target
  * (for a pair with edges both ways the gradient runs from the lower index to the higher one: two stops, symmetric in meaning, it names no direction, as
  * the pair has both) and the connection list of the text view says it in words. Returns the pairs for the text.
  */
-function liquidEdges(canvas, overview, model, colour, R) {
+function liquidEdges(canvas, overview, model, colour, R, reduced) {
   const plan = liquidPlan(overview, {margin: R / 800});
   const group = svgEl('g', {class: 'overview-liquid'});
   const defs = svgEl('defs');
+  const arrow = arrowMarker(defs, R);
   for (const e of plan) {
     const common = {'data-a': overview.ids[e.a], 'data-b': overview.ids[e.b], 'data-count': e.count, 'data-kind': e.kind, class: `liquid ${e.kind}`};
     if (e.kind === 'bridge') {
@@ -101,16 +122,38 @@ function liquidEdges(canvas, overview, model, colour, R) {
       defs.append(gradient);
       group.append(svgEl('path', {...common, d: e.bridge.path, fill: `url(#${id})`, stroke: 'none'}));
     } else {
-      const faint = {...common, fill: 'none', stroke: colour(e.forward || !e.backward ? e.a : e.b, 0.3), 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'};
-      group.append(e.route ? svgEl('path', {...faint, d: roundedPath(e.route, R / 25)})
-        : svgEl('line', {...faint, x1: overview.x[e.a], y1: overview.y[e.a], x2: overview.x[e.b], y2: overview.y[e.b]}));
+      const oneWay = e.forward !== e.backward, reverse = oneWay && e.backward;
+      const faint = {...common, fill: 'none', stroke: colour(e.forward || !e.backward ? e.a : e.b, 0.3), 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+        ...flowing(arrow, {weight: e.count, forward: oneWay, reduced})};
+      // The line is drawn from the source to the target of the pair's one direction, so the dashes move that way.
+      let points = e.route ?? [overview.x[e.a], overview.y[e.a], overview.x[e.b], overview.y[e.b]];
+      if (reverse) { const flipped = []; for (let i = points.length - 2; i >= 0; i -= 2) flipped.push(points[i], points[i + 1]); points = flipped; }
+      group.append(svgEl('path', {...faint, d: e.route ? roundedPath(points, R / 25) : `M ${points[0]} ${points[1]} L ${points[2]} ${points[3]}`}));
     }
   }
   canvas.append(defs, group);
   return plan;
 }
 
-export function drawOverview(canvas, overview, {title, record, subgraph, step, request, liquid}) {
+/**
+ * Hierarchical edge bundling (#1109, provisional): one smooth strand per edge (viewer `bundle.js`: from the source up through the containers to the common
+ * container and down to the target, strength 0.85), in the colour of its source disc, about 1.5 px on screen at moderate opacity, drawn under the discs
+ * (they may pass over them). The strands flow from the source to the target (#1108), or with reduced motion stand still with a small arrowhead.
+ */
+function bundledEdges(canvas, overview, colour, R, reduced) {
+  const strands = bundleEdges(overview);
+  const group = svgEl('g', {class: 'overview-bundled', fill: 'none', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'});
+  const defs = svgEl('defs');
+  const arrow = arrowMarker(defs, R);
+  for (const e of strands) {
+    group.append(svgEl('path', {d: e.path, class: 'strand', 'data-source': overview.ids[e.source], 'data-target': overview.ids[e.target], stroke: colour(e.source, 0.45), 'vector-effect': 'non-scaling-stroke',
+      ...flowing(arrow, {weight: e.weight, forward: true, reduced})}));
+  }
+  canvas.append(defs, group);
+  return strands;
+}
+
+export function drawOverview(canvas, overview, {title, record, subgraph, step, request, edgeStyle = 'rounded', reduced = false}) {
   const model = overviewModel(overview);
   const R = overview.rootRadius * 1.04;
   canvas.replaceChildren();
@@ -121,9 +164,10 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
   const order = [...overview.ids.keys()].sort((a, b) => model.depth[a] - model.depth[b]);
   // The routes go first, so the discs are drawn over them (#1089): rounded at the corners, in the colour of the disc they start at, and thicker than a hairline.
   let routed = 0;
-  const plan = liquid ? liquidEdges(canvas, overview, model, colour, R) : null;
+  const plan = edgeStyle === 'liquid' ? liquidEdges(canvas, overview, model, colour, R, reduced) : null;
+  const strands = edgeStyle === 'bundled' ? bundledEdges(canvas, overview, colour, R, reduced) : null;
   const edges = svgEl('g', {class: 'overview-edges', 'stroke-width': R / 380, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'});
-  for (let k = 0; !plan && k + 1 < overview.edges.length; k += 2) {
+  for (let k = 0; !plan && !strands && k + 1 < overview.edges.length; k += 2) {
     const a = overview.edges[k], b = overview.edges[k + 1];
     if (a === b) continue;
     const set = overview.routes?.edges, pair = k / 2;
@@ -134,7 +178,7 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
       edges.append(svgEl('path', {d: roundedPath(points, R / 25), stroke}));
     } else edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b], stroke}));
   }
-  if (!plan) canvas.append(edges);
+  if (!plan && !strands) canvas.append(edges);
   for (const i of order) {
     const leaf = model.children[i].length === 0;
     const disc = svgEl('circle', {cx: overview.x[i], cy: overview.y[i], r: overview.r[i], fill: colour(i, leaf ? 0.8 : 0.16),
@@ -150,6 +194,7 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
   const stats = overview.stats, sub = subgraph ? overview.subgraph : null;
   const summary = sub
     ? `The lens expression selected ${sub.members} of ${record.nodes.toLocaleString('en')} nodes and the ${sub.edges} edges among them${sub.bound?.reached ? `; the expansion stopped at its limit of ${sub.bound.limit} added nodes (${sub.bound.left} candidates were left out)` : ''}. The graph stayed in the engine session between the two requests.`
+    : strands ? `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn bundled along the container hierarchy (provisional): ${strands.length} strands, each from its source disc up through the containers and down to its target, in the colour of the source, flowing from the source to the target${reduced ? ' (with reduced motion the dashes stand still and a small arrowhead marks the target)' : ''}; the list of connections in the text view gives the directions in words.`
     : plan ? `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn in the liquid style (provisional): ${plan.length} connected pairs, ${kinds.bridge} joined by a bridge between neighbouring discs (thicker the more edges the pair has; its colour runs from the source disc to the target disc) and ${kinds.faint} by a thin, faint line; the list of connections in the text view gives the directions in words.`
     : `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, ${routed ? `${routed} of them drawn around the discs in their way (the engine's routes, provisional) and the rest as straight lines` : 'drawn as straight lines'}.`;
   const text = [];
@@ -159,6 +204,7 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
     const x = nameOf(model, e.a), y = nameOf(model, e.b);
     return `${e.forward ? `${x} to ${y}` : ''}${e.forward && e.backward ? ' and ' : ''}${e.backward ? `${y} to ${x}` : ''} (${e.count})`;
   }).join('; ')}${plan.length > 60 ? '; ...' : ''}.`}));
+  if (strands) text.push(el('p', {text: `Connections (${strands.length} edges, each from its source to its target): ${strands.slice(0, 60).map(e => `${nameOf(model, e.source)} to ${nameOf(model, e.target)}`).join('; ')}${strands.length > 60 ? '; ...' : ''}.`}));
   text.push(el('p', {text: `Discs (${overview.ids.length}): ${overview.ids.slice(0, 60).join(', ')}${overview.ids.length > 60 ? ', ...' : ''}.`}));
   const box = i => ({x: overview.x[i] - overview.r[i], y: overview.y[i] - overview.r[i], width: 2 * overview.r[i], height: 2 * overview.r[i]});
   return {geometry: {all: {x: -R, y: -R, width: 2 * R, height: 2 * R}, node: id => { const i = overview.ids.indexOf(id); return i < 0 ? null : box(i); }, edge: () => null, ids: [...overview.ids]}, summary, text};
