@@ -62,6 +62,8 @@ mod port_order;
 mod record_stream;
 #[path = "removals_on_loaded_record.rs"]
 mod removals_on_loaded_record;
+#[path = "route_loops.rs"]
+mod route_loops;
 #[path = "session_frames.rs"]
 mod session_frames;
 
@@ -83,6 +85,8 @@ mod community_groups;
 mod community_hubs;
 #[path = "compact_delta.rs"]
 mod compact_delta;
+#[path = "compact_paths.rs"]
+mod compact_paths;
 #[path = "containers_straight.rs"]
 mod containers_straight;
 #[path = "content.rs"]

@@ -169,6 +169,9 @@ pub struct EngineSession {
     compact_fast: u64,
     /// Provisional (ADR 0054, S3, #1013; tests and measurements): how many reads of rows were answered from the columns and the delta.
     compact_fast_reads: u64,
+    /// Provisional (ADR 0054, S3, #1035): the path of the last request on a compact session (`byKey`, or `plain` with the reason), set by
+    /// `run_on_compact` and reported with `reportPath`.
+    compact_path: Option<(&'static str, Option<&'static str>)>,
     /// Provisional (#886): set by the first `changesSince` with `marks`. Only from then on does a write that removes nodes find what the
     /// removal takes along (one pass over the graph); before it the write costs what it did, and a marks range with such a write is refused.
     marks_armed: std::sync::atomic::AtomicBool,
@@ -607,9 +610,29 @@ thread_local! {
 }
 
 /// Tests: the number of flat deferred writes before the chunks start (0: with the first write).
+/// A test that sets it exercises the chunks, so a flat session's deferred writes do not take the in-place path on this thread
+/// (`in_place_deferred_applies`: #528, where a write in place and the chunks compete).
 #[cfg(test)]
 pub(crate) fn set_chunk_after_for_tests(n: u32) {
     CHUNK_AFTER_TEST.with(|c| c.set(n));
+    FLAT_IN_PLACE_OFF.with(|c| c.set(true));
+}
+
+#[cfg(test)]
+thread_local! {
+    static FLAT_IN_PLACE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: a flat session's (no communities) deferred writes are left to the chunks on this thread.
+fn flat_in_place_off() -> bool {
+    #[cfg(test)]
+    {
+        FLAT_IN_PLACE_OFF.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 fn chunk_after() -> u32 {
@@ -1930,10 +1953,12 @@ impl EngineSession {
     }
 
     /// Provisional (#353): whether `input` is a request `run_shared` may answer (a short `query`, `neighbourhood`, `details` or
-    /// `find`, without `timings`). A host that holds the session shared tries this first.
+    /// `find`, without `timings` or `reportPath`, #1035: the path is the session's own to report). A host that holds the session shared
+    /// tries this first.
     pub fn is_shared_read(input: &str) -> bool {
         input.len() <= 1 << 16
             && !crate::asks_for_timings(input)
+            && crate::protocol::peek_field(input, "reportPath").is_none()
             && matches!(
                 crate::protocol::peek_field(input, "op")
                     .as_ref()
@@ -2809,7 +2834,25 @@ impl EngineSession {
     }
 
     fn run_value_plain(&mut self, v: &Value) -> Value {
-        let answer = self.run_value_inner(v);
+        // Provisional (#1035): `reportPath` asks which path the request took on this session (see `compact_path`).
+        let report = v.get("reportPath").and_then(Value::as_bool) == Some(true);
+        if report {
+            self.compact_path = None;
+        }
+        let mut answer = self.run_value_inner(v);
+        if report && answer.is_object() && answer.get("pathTaken").is_none() {
+            let taken = if self.holds_compact() {
+                self.compact_path.map(|(path, why)| match why {
+                    Some(why) => json!({"path": path, "why": why}),
+                    None => json!({"path": path}),
+                })
+            } else {
+                Some(json!({"path": "flat"}))
+            };
+            if let Some(taken) = taken {
+                answer["pathTaken"] = taken;
+            }
+        }
         if matches!(v["op"].as_str(), Some("import" | "load"))
             && answer["ok"].as_bool() == Some(true)
         {
@@ -4061,16 +4104,30 @@ impl EngineSession {
                 }
             }
         }
+        let mut why = Some(if op == "export" {
+            "export"
+        } else {
+            "op without a path by key"
+        });
         if op == "patch" {
-            if let Some(answer) = self.compact_patch_fast(v) {
-                return answer;
+            match self.compact_patch_fast(v) {
+                Ok(answer) => {
+                    self.compact_path = Some(("byKey", None));
+                    return answer;
+                }
+                Err(reason) => why = Some(reason),
             }
         }
         if matches!(op, "exportRows" | "diffRows") {
-            if let Some(answer) = self.compact_rows_fast(op, v) {
-                return answer;
+            match self.compact_rows_fast(op, v) {
+                Ok(answer) => {
+                    self.compact_path = Some(("byKey", None));
+                    return answer;
+                }
+                Err(reason) => why = Some(reason),
             }
         }
+        self.compact_path = Some(("plain", why));
         self.install_compact_delta();
         let Some(held) = self.snapshot.as_ref().cloned() else {
             return json!({"ok": false, "error": "the session holds no snapshot"});
@@ -4130,19 +4187,34 @@ impl EngineSession {
     /// the rows it reads (`rows::Source`), and no plain graph of the revision is made. `None` (nothing changed) for what the plain path
     /// answers: a request for other kinds than nodes and edges, display fields, a binary page, a hold, a scope session. Errors are the
     /// plain path's words (the same functions refuse them).
-    fn compact_rows_fast(&mut self, op: &str, v: &Value) -> Option<Value> {
-        if self.held
-            || self.partial.is_some()
-            || v.get("fields").is_some()
-            || v.get("kinds").is_some()
-            || v["format"].as_str() == Some("binary")
-            || crate::holds::names_hold(v)
-        {
-            return None;
+    fn compact_rows_fast(&mut self, op: &str, v: &Value) -> Result<Value, &'static str> {
+        if self.held {
+            return Err("a held session");
         }
-        let base = self.snapshot.as_ref()?.compact_whole.clone()?;
-        let index = self.compact_index_for(&base)?;
-        let snapshot = self.snapshot.as_ref()?;
+        if self.partial.is_some() {
+            return Err("a scope session");
+        }
+        if v.get("fields").is_some() {
+            return Err("rows with display fields");
+        }
+        if v.get("kinds").is_some() {
+            return Err("rows of kinds");
+        }
+        if v["format"].as_str() == Some("binary") {
+            return Err("binary rows");
+        }
+        if crate::holds::names_hold(v) {
+            return Err("rows of a hold");
+        }
+        let base = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.compact_whole.clone())
+            .ok_or("no compact base")?;
+        let index = self
+            .compact_index_for(&base)
+            .ok_or("no id table (base too large)")?;
+        let snapshot = self.snapshot.as_ref().ok_or("no snapshot")?;
         let empty;
         let delta = match snapshot.compact_delta.as_ref() {
             Some(d) => d,
@@ -4180,43 +4252,57 @@ impl EngineSession {
                 }
             });
         self.compact_fast_reads += u64::from(answer.is_ok());
-        Some(answer.unwrap_or_else(|e| crate::protocol::error_answer(&e)))
+        Ok(answer.unwrap_or_else(|e| crate::protocol::error_answer(&e)))
     }
 
     /// Provisional (ADR 0054, S3, #856): a deferred `patch` of the clean shapes (`patch::compact_plan`) on a compact session, applied
     /// by key to the delta: it costs what it changes (the ids of the base are found by a table made once per base), no plain graph of
     /// the revision is made. The session records what `patch_deferred` records of a bounded view (the pending patch, the selection of
-    /// the view, the revision, the change log). `None` (nothing changed) for any other request: it runs on the plain whole graph.
-    fn compact_patch_fast(&mut self, v: &Value) -> Option<Value> {
+    /// the view, the revision, the change log). An error (nothing changed) for any other request: it runs on the plain whole graph.
+    ///
+    /// The error is the reason for the plain path (#1035), reported with `reportPath` and pinned by `tests/compact_paths.rs`.
+    fn compact_patch_fast(&mut self, v: &Value) -> Result<Value, &'static str> {
         use crate::patch::compact_plan as plan;
-        if self.batch.is_some()
-            || self.build.is_some()
-            || self.partial.is_some()
-            || self.staging_in.is_some()
-            || self.staging_out.is_some()
-            || !matches!(self.wants_defer(v), Ok(true))
-        {
-            return None;
+        if self.batch.is_some() || self.build.is_some() {
+            return Err("an open batch or build");
         }
-        let patch: arqlet_model::GraphPatch = serde_json::from_value(v["patch"].clone()).ok()?;
+        if self.partial.is_some() {
+            return Err("a scope session");
+        }
+        if self.staging_in.is_some() || self.staging_out.is_some() {
+            return Err("a staged write");
+        }
+        if !matches!(self.wants_defer(v), Ok(true)) {
+            return Err("not deferred");
+        }
+        let patch: arqlet_model::GraphPatch = serde_json::from_value(v["patch"].clone())
+            .map_err(|_| "a patch that does not parse")?;
         // Nothing after the commit may fail: the log must have a number left for it (the plain path words that refusal).
         if patch.is_empty() || patch.omitted_only() || !self.log.can_push() {
-            return None;
+            return Err("an empty patch or a full change log");
         }
-        let base = self.snapshot.as_ref()?.compact_whole.as_ref()?.clone();
-        let index = self.compact_index_for(&base)?;
-        let snapshot = self.snapshot.as_ref()?;
+        let base = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.compact_whole.clone())
+            .ok_or("no compact base")?;
+        let index = self
+            .compact_index_for(&base)
+            .ok_or("no id table (base too large)")?;
+        let snapshot = self.snapshot.as_ref().ok_or("no snapshot")?;
         // A patch the plain path answers at once, whatever the session defers (memberships that move nothing), is its to answer.
         // (Not a property-only patch: it goes by key.)
         if self.pending.is_none() && crate::patch::memberships_move_nothing(snapshot, &patch) {
-            return None;
+            return Err("a patch that needs no layout");
         }
-        if !snapshot.open_edges.is_empty()
-            || snapshot.schema_version != 1
-            || snapshot.engine_version != arqlet_model::ENGINE_VERSION
-            || snapshot.revision.checked_add(1).is_none()
-        {
-            return None;
+        if !snapshot.open_edges.is_empty() {
+            return Err("open edges");
+        }
+        if snapshot.schema_version != 1 || snapshot.engine_version != arqlet_model::ENGINE_VERSION {
+            return Err("a snapshot of another engine version");
+        }
+        if snapshot.revision.checked_add(1).is_none() {
+            return Err("revision overflow");
         }
         let delta = match snapshot.compact_delta.as_ref() {
             Some(d) => d.clone(),
@@ -4311,7 +4397,7 @@ impl EngineSession {
         drop((index, delta));
         self.overview.drop_results();
         self.release_structure_unless_patchable(true);
-        let snapshot = self.snapshot.as_mut()?;
+        let snapshot = self.snapshot.as_mut().ok_or("no snapshot")?;
         let current = snapshot.compact_delta.take().unwrap_or_else(|| {
             std::sync::Arc::new(arqlet_model::compact_delta::CompactDelta::new(&base))
         });
@@ -4368,7 +4454,7 @@ impl EngineSession {
         {
             answer["sequence"] = json!(sequence);
         }
-        Some(answer)
+        Ok(answer)
     }
 
     /// Provisional (ADR 0054, S3): the session's snapshot becomes the inflated form of the compact `held` one (see `Snapshot::inflated`);
@@ -6403,8 +6489,9 @@ impl EngineSession {
     }
 
     /// Provisional (#528): whether a deferred write may edit the source graph and structure of the session where they stand: an
-    /// unbounded session with communities (without them the chunked state serves deferred writes), no view that follows a source, no
-    /// scope, no first layout pending, and a snapshot that nothing but the session holds.
+    /// unbounded session (with communities or without: a flat session's write costs what it changes, from the first write of a
+    /// stretch, where the chunked state of `enter_chunks` copies the lists once and flattens them again at the next read), no view
+    /// that follows a source, no scope, no first layout pending, and a snapshot that nothing but the session holds.
     fn in_place_deferred_applies(&self) -> bool {
         !in_place_defer_disabled()
             && self.staging_in.is_none()
@@ -6413,8 +6500,86 @@ impl EngineSession {
             && self.pending.as_ref().is_none_or(|p| p.initial.is_none())
             && self.snapshot.is_unique()
             && self.snapshot.as_ref().is_some_and(|s| {
-                s.full_graph.is_none() && s.source_bounded.is_none() && s.options.communities > 0
+                s.full_graph.is_none()
+                    && s.source_bounded.is_none()
+                    && (s.options.communities > 0 || !flat_in_place_off())
             })
+    }
+
+    /// #528: `patch::stage_in_place` for the session: the id tables of the payload and the count of ids with content that the graph
+    /// lacks hold the source graph by a `Weak` (which keeps it from being edited where it stands), so they are taken out for the
+    /// edit and made again for the graph after it: the tables are extended by the ids the patch adds (as the bounded path's
+    /// undo log does), the count follows the patch. A patch that is not taken puts them back for the graph they were made for.
+    fn stage_in_place_keeping_ids(
+        &mut self,
+        patch: &arqlet_model::GraphPatch,
+    ) -> Option<crate::patch::Staged> {
+        let before = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.source_graph.as_ref())
+            .map(std::sync::Arc::as_ptr);
+        let described = self.graph_ids.as_ref().is_some_and(|ids| {
+            self.snapshot
+                .as_ref()
+                .and_then(|s| s.source_graph.as_ref())
+                .is_some_and(|a| ids.describes(a))
+        });
+        let unknown = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.source_graph.as_ref())
+            .and_then(|a| self.content.take_unknown(a));
+        let tables = if described {
+            self.graph_ids
+                .take()
+                .map(crate::content::GraphIds::into_tables)
+        } else {
+            None
+        };
+        let taken = self
+            .snapshot
+            .as_mut()
+            .and_then(|s| crate::patch::stage_in_place(s, patch));
+        let source = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.source_graph.as_ref())
+            .cloned();
+        match (taken, source) {
+            (Some(staged), Some(source)) => {
+                if let Some((nodes, edges)) = tables {
+                    let (n, e) = (source.nodes.len(), source.edges.len());
+                    let nodes = nodes.extended(n, n - staged.nodes_added.len(), |p| {
+                        arqlet_model::GraphRead::node_id_str(&*source, p)
+                    });
+                    let edges = edges.extended(e, staged.edges_before, |p| {
+                        arqlet_model::GraphRead::edge_id_str(&*source, p)
+                    });
+                    let ids = crate::content::GraphIds::from_tables(&source, nodes, edges);
+                    self.content.carry_unknown(
+                        unknown,
+                        &ids,
+                        &staged.nodes_added,
+                        &staged.removed,
+                        &staged.edges_added,
+                        &staged.edges_dropped,
+                    );
+                    self.graph_ids = Some(ids);
+                }
+                Some(staged)
+            }
+            (_, source) => {
+                // Not taken: the graph is the one it was (the same allocation: a patch that is not applied puts it back).
+                debug_assert_eq!(before, source.as_ref().map(std::sync::Arc::as_ptr));
+                if let (Some((nodes, edges)), Some(source)) = (tables, source) {
+                    let ids = crate::content::GraphIds::from_tables(&source, nodes, edges);
+                    self.content.keep_unknown(&ids, unknown);
+                    self.graph_ids = Some(ids);
+                }
+                None
+            }
+        }
     }
 
     /// Provisional (ADR 0053, slice 4): a deferred write to an unbounded session whose source graph is flat starts the chunked
@@ -6928,9 +7093,7 @@ impl EngineSession {
         // #528: a deferred write to an unbounded session with communities (the chunks do not apply to it) that nothing else holds
         // edits the source graph and the structure where they stand.
         let taken = if defer && self.in_place_deferred_applies() {
-            self.snapshot
-                .as_mut()
-                .and_then(|s| crate::patch::stage_in_place(s, &patch))
+            self.stage_in_place_keeping_ids(&patch)
         } else {
             None
         };

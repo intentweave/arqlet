@@ -264,6 +264,11 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
     ['scene of a collapsed container with a preview', {op: 'scene', snapshot: previewed}],
     ['peek of a collapsed container with a preview option', {op: 'peek', snapshot: previewed, nodeId: 'pkg'}]);
 }
+// Routes between close nodes whose ports face each other (#1062): the try-it examples with the organic strategy and a triangle; the
+// routes (a straight segment or a Z, no loop) must be the same natively and in WASM.
+for (const name of ['triangle', 'network', 'lines', 'services', 'loops']) {
+  requests.push([`import ${name} (organic), facing ports`, {op: 'import', graph: graph(`examples/fixtures/loops/${name}-organic.json`), limit: 200}]);
+}
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {
@@ -1295,8 +1300,28 @@ if (node) {
         {id: 'ip-e4', kind: 'calls', source: 'ip-a', target: 'ip2f1'}, {id: 'ip-e5', kind: 'calls', source: 'ip-b', target: null}]}},
     {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: 'ip-a', label: 'renamed', kind: 'method'}]}},
     {op: 'change', layout: 'defer', scene: false, patch: {nodes: [{id: 'ip-c', kind: 'fn', label: 'c', parentId: 'ip2f0'}]}, payload: {set: {nodes: {'ip-c': {owner: 'ann'}}}}},
+    // #528 slice 1: the writes after the first `payload` stay in place (the id tables follow the edit), with ids the graph lacks at first.
+    {op: 'payload', set: {nodes: {'ip-d': {owner: 'bob'}, 'ip-ghost': {owner: 'cy'}}, edges: {'ip-e7': {w: 1}}}},
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-d', kind: 'fn', label: 'd', parentId: 'ip2f0'}], edges: [{id: 'ip-e7', kind: 'calls', source: 'ip-d', target: 'ip-c'}]}},
+    {op: 'change', layout: 'defer', scene: false, patch: {nodes: [{id: 'ip-f', kind: 'fn', label: 'f', parentId: 'ip2f0'}]}, payload: {set: {nodes: {'ip-f': {owner: 'dee'}}}}},
+    {op: 'content', nodeIds: ['ip-c', 'ip-d', 'ip-f'], edgeIds: ['ip-e7']},
     refusal({op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-a', kind: 'fn', label: 'twice', parentId: 'ip1f0'}]}}),
     refusal({op: 'patch', layout: 'defer', patch: {edges: [{id: 'ip-e6', kind: 'calls', source: 'ip-a', target: 'ip-nobody'}]}}),
+    {op: 'layout'},
+    // #528 slice 2: a flat session (no communities) takes deferred writes in place, as many as the stretch holds (the chunked state used to
+    // start with the fifth), with cycles, self-loops, parallel and unresolved edges and a payload between; then the layout.
+    {op: 'import', graph: {
+      nodes: ['fa', 'fb', 'fc'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
+      edges: [{id: 'fe1', kind: 'calls', source: 'fa', target: 'fb'}, {id: 'fe2', kind: 'calls', source: 'fb', target: 'fc'}],
+    }, limit: 100, scene: false, options: {levelOfDetail: {depth: 1}}},
+    {op: 'patch', layout: 'now', scene: false, patch: {nodes: [{id: 'fwarm', kind: 'fn', label: 'warm', parentId: 'fa'}]}},
+    ...Array.from({length: 7}, (_, k) => ({op: 'patch', layout: 'defer', scene: false, patch: {
+      nodes: [{id: `fn${k}`, kind: 'fn', label: `n${k}`, parentId: k % 2 ? 'fb' : 'fa'}],
+      edges: [{id: `fx${k}`, kind: 'calls', source: `fn${k}`, target: k ? `fn${k - 1}` : 'fc'}, {id: `fs${k}`, kind: 'calls', source: `fn${k}`, target: `fn${k}`},
+        {id: `fu${k}`, kind: 'calls', source: `fn${k}`, target: null}]}})),
+    {op: 'payload', set: {nodes: {fn3: {owner: 'ann'}}}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {changeNodes: [{id: 'fn3', label: 'renamed'}], edges: [{id: 'fxx', kind: 'calls', source: 'fa', target: 'fb'}]}},
+    refusal({op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: 'fn1', kind: 'fn', label: 'twice'}]}}),
     {op: 'layout'},
     // ADR 0057 D5 (provisional): the row kinds `membership` and `unresolvedEdge` behind `kinds`, on a small graph with memberships and
     // unresolved edges that the session keeps (`openEnds`): the export, a diff against a base of hashes, pairs as a change, a
@@ -1452,7 +1477,8 @@ let foldDiffer = 0;
   const script = [
     {op: 'import', graph: {nodes, edges}, limit: 3000, layout: 'defer', scene: false, options: {levelOfDetail: {depth: 0}}},
     {op: 'layout', scene: false},
-    ...[1, 2, 3, 4, 5].map(t => write({changeNodes: [{id: 'n1', label: `w${t}`}]})),
+    // (writes the in-place path of #528 declines: removals; the flat in-place path takes the others, and the chunks start after four of these)
+    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`]})),
     write({nodes: [{id: 'x0', kind: 'k1', label: 'x0', parentId: 'n0'}], edges: [{id: 'xe0', kind: 'uses', source: 'x0', target: 'n7'}]}),
     write({removeNodes: ['n1503', 'n2507'], removeEdges: ['e5', 'e3000']}),
     {op: 'fold', expectedRevision: 0},
@@ -2542,6 +2568,78 @@ const noEpoch = text => text.replace(/h1\.(\d+\.\d+\.\d+)\.\d+\.(\d+)/g, 'h1.$1.
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${compactCapDiffer ? 'DIFFERENT' : 'same     '} capped compact session (${script.length} requests, ${refused} refusals)${digest ? `  ${hash}` : ''}`);
+}
+// The path a request takes on a session (#1035, provisional): `reportPath: true` adds `pathTaken` (`byKey`, `plain` with its reason, or
+// `flat`). Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native
+// Node module, and each path and reason must be the expected one (a silent fallback to the plain path fails here as well).
+let compactPathDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const [first, second] = base.nodes;
+  const rp = request => ({...request, reportPath: true});
+  const open = form => rp({op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, graphForm: form});
+  // The request, and the path and the reason (a part of it) that it must report.
+  const steps = [
+    [open('compact'), null],
+    [rp({op: 'exportRows', limit: 5}), ['byKey', null]],
+    [rp({op: 'patch', layout: 'defer', patch: {nodes: [{id: 'path-new', kind: first.kind, label: 'n', parentId: null}], edges: [{id: 'path-e', kind: 'calls', source: 'path-new', target: second.id}]}, scene: false}), ['byKey', null]],
+    [rp({op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'renamed'}]}, scene: false}), ['byKey', null]],
+    [rp({op: 'diffRows', base: null, limit: 5}), ['byKey', null]],
+    [rp({op: 'patch', layout: 'now', patch: {changeNodes: [{id: second.id, label: 'again'}]}, scene: false}), ['plain', 'not deferred']],
+    [rp({op: 'patch', layout: 'defer', patch: {removeNodes: ['path-nobody']}, scene: false}), ['plain', 'removeNodes'], 'refused'],
+    [rp({op: 'exportRows', limit: 5, fields: ['label']}), ['plain', 'fields'], 'refused'],
+    [rp({op: 'export'}), ['plain', 'export']],
+  ];
+  const flatSteps = [
+    [open('flat'), null],
+    [rp({op: 'exportRows', limit: 5}), ['flat', null]],
+    [rp({op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'renamed'}]}, scene: false}), ['flat', null]],
+  ];
+  // An import reports no path (it is no write or read of rows); a refused request reports the path it took.
+  const all = [...steps, ...flatSteps];
+  const script = all.map(([request]) => request);
+  const sessions = [steps.length, flatSteps.length];
+  const run = async text => {
+    const answers = [];
+    let at = 0;
+    for (const n of sessions) { answers.push(...(await text(script.slice(at, at + n)))); at += n; }
+    return answers;
+  };
+  const viaWasm = await run(async requests => {
+    const handle = wasmText.open();
+    const out = requests.map(r => wasmText.session(handle, JSON.stringify(r)));
+    wasmText.close(handle);
+    return out;
+  });
+  const viaBinary = [];
+  for (const requests of [script.slice(0, steps.length), script.slice(steps.length)]) {
+    const lines = [{session: 'open'}, ...requests.map(request => ({session: 1, request}))];
+    viaBinary.push(...execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1));
+  }
+  const viaNode = [];
+  if (node) {
+    for (const requests of [script.slice(0, steps.length), script.slice(steps.length)]) {
+      const session = await node.openSession();
+      for (const request of requests) viaNode.push(await session.text(JSON.stringify(request)));
+      await session.close();
+    }
+  }
+  all.forEach(([request, expected, refused], i) => {
+    const answer = JSON.parse(viaWasm[i]);
+    if ((answer.ok === true) === (refused === 'refused')) { compactPathDiffer++; console.error(`compact paths: ${request.op} #${i}: ${refused ? 'not refused' : 'refused'}: ${viaWasm[i].slice(0, 200)}`); }
+    if (expected) {
+      const [path, why] = expected;
+      const taken = answer.pathTaken ?? {};
+      if (taken.path !== path || (why === null ? taken.why !== undefined : !(taken.why ?? '').includes(why))) {
+        compactPathDiffer++; console.error(`compact paths: ${request.op} #${i}: expected ${path} ${why}, took ${JSON.stringify(answer.pathTaken)}`);
+      }
+    }
+    if (noEpoch(viaBinary[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native command and WASM differ: ${request.op} #${i}\n  native ${viaBinary[i].slice(0, 300)}\n  wasm   ${viaWasm[i].slice(0, 300)}`); }
+    if (node && noEpoch(viaNode[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native Node module and WASM differ: ${request.op} #${i}\n  node ${viaNode[i].slice(0, 300)}\n  wasm ${viaWasm[i].slice(0, 300)}`); }
+  });
+  const hash = createHash('sha256').update(viaWasm.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${compactPathDiffer ? 'DIFFERENT' : 'same     '} compact paths (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 // Export that leaves the layout pending (#827, provisional): `export` with `layout: "pending"` of a deferred import answers the source
 // graph and the state without a drawing, the session is still pending, a session that loads it lays out on first use, and its
@@ -3982,4 +4080,4 @@ let checkpointDiffer = 0;
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} build checkpoint and resume (${batches.length} batches, split after ${split})${digest ? `  ${createHash('sha256').update(files[0]).digest('hex').slice(0, 16)}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || simulateDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || simulateDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || compactPathDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);

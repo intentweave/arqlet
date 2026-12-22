@@ -4,7 +4,9 @@
 //! (`engine_session::disable_in_place_defer_for_tests`): the copying path. Both give, request by request, the same answers (a refusal
 //! included), and after the next layout the same snapshot, scene, rows and content.
 use super::fast::TAKEN;
-use crate::engine_session::{disable_in_place_defer_for_tests, EngineSession};
+use crate::engine_session::{
+    disable_chunks_for_tests, disable_in_place_defer_for_tests, EngineSession,
+};
 use serde_json::{json, Value};
 
 /// 12 packages of 2 directories of 2 files of 6 symbols, edges mostly in a file; with `communities` 20 only the top level is divided.
@@ -51,10 +53,14 @@ fn graph() -> Value {
 }
 
 fn session() -> EngineSession {
+    session_with(20)
+}
+
+fn session_with(communities: usize) -> EngineSession {
     let mut s = EngineSession::new();
     let a = s.run_value(
         &json!({"op": "import", "graph": graph(), "limit": 10000, "scene": false,
-        "options": {"communities": 20, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
+        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
     );
     assert_eq!(a["ok"], true, "{a}");
     assert!(s.snapshot().unwrap().full_graph.is_none(), "unbounded");
@@ -65,9 +71,13 @@ fn session() -> EngineSession {
     s
 }
 
+/// The copying path: the in-place path is off, and so are the chunks (a session without communities would enter them after a few
+/// deferred writes; the twin is the plain flat path, whose reasons and answers every other path must give).
 fn twin(s: &mut EngineSession, request: &Value) -> Value {
     disable_in_place_defer_for_tests(true);
+    disable_chunks_for_tests(true);
     let a = s.run_value(request);
+    disable_chunks_for_tests(false);
     disable_in_place_defer_for_tests(false);
     a
 }
@@ -242,8 +252,8 @@ fn random_deferred_streams_in_place_equal_the_copying_twin() {
 }
 
 /// Acceptance (#528): `change` and `queryWrite` take the same path with the same answers, and a refused one (a patch that is refused,
-/// a payload that is refused) leaves the graph and the content as they were. A write with a payload makes the id tables of the payload,
-/// which hold the graph by a `Weak`: the writes after it take the copying path (the answers are the same).
+/// a payload that is refused) leaves the graph and the content as they were. The id tables of the payload hold the graph by a `Weak`;
+/// they are kept across the edit (`writes_after_a_payload_stay_in_place`).
 #[test]
 fn change_and_query_write_take_the_same_path() {
     let mut fast = session();
@@ -290,4 +300,140 @@ fn change_and_query_write_take_the_same_path() {
     assert_eq!(state(&mut fast), state(&mut copy));
     let taken = TAKEN.with(std::cell::Cell::get) - before;
     assert!(taken >= 2, "the in-place path ran: {taken}");
+}
+
+/// The `memory` answer of the part that does not depend on the path (the byte counts of the content follow the capacities its
+/// copy-on-write leaves, which a rollback copy changes): the in-place path holds the patch cache and the extended id
+/// tables beside what the copying path holds, so those parts differ by design (two in-place sessions agree with each other: the
+/// native module and the command, which `tools/platform-parity.mjs` compares).
+fn memory_of(s: &mut EngineSession) -> Value {
+    let m = s.run_value(&json!({"op": "memory"}));
+    assert_eq!(m["ok"], true, "{m}");
+    json!({"nodes": m["nodes"], "pendingPatches": m["pendingPatches"],
+        "contentIds": m["parts"]["contentIds"]})
+}
+
+/// Acceptance (#528, slice 1): the id tables of a payload and the count of ids with content that the graph lacks are kept across the
+/// in-place edit (extended, as the bounded path's undo log does), so the writes after the first `payload` take the in-place path. The
+/// answers, the content, the snapshot and the ``memory` answer (the id tables count their base, not the tails) are those of the copying twin; a payload on a new node, a node that is
+/// removed (copying path) and added again, and a refused write all keep the tables right (`payload` answers the counts of unknown ids).
+#[test]
+fn writes_after_a_payload_stay_in_place() {
+    let mut fast = session();
+    let mut copy = session();
+    let payload = |set: Value| json!({"op": "payload", "set": set});
+    let change = |patch: Value, set: Option<Value>| {
+        let mut r = json!({"op": "change", "patch": patch, "layout": "defer", "scene": false});
+        if let Some(set) = set {
+            r["payload"] = json!({"set": set});
+        }
+        r
+    };
+    let leaf = |id: &str, parent: &str| json!({"nodes": [{"id": id, "kind": "fn", "label": id, "parentId": parent}]});
+    let requests = vec![
+        // The first payload: an existing node, an existing edge, and ids the graph lacks (counted as unknown).
+        payload(
+            json!({"nodes": {"p0d0f0s0": {"owner": "ann"}, "later": {"owner": "bob"}, "ghost": {"owner": "cy"}},
+            "edges": {"e0": {"w": 1}, "e-later": {"w": 2}}}),
+        ),
+        defer(leaf("a1", "p1d0f0")),
+        // The id with content arrives: it is no longer unknown.
+        defer(
+            json!({"nodes": [{"id": "later", "kind": "fn", "label": "later", "parentId": "p1d0f0"}],
+            "edges": [{"id": "e-later", "kind": "calls", "source": "later", "target": "a1"}]}),
+        ),
+        change(
+            leaf("a2", "p2d0f0"),
+            Some(json!({"nodes": {"a2": {"owner": "dee"}}})),
+        ),
+        // Refused (an existing id, a payload for nobody): nothing changes.
+        defer(leaf("a1", "p2d0f0")),
+        change(
+            leaf("a3", "p2d0f0"),
+            Some(json!({"nodes": {"nobody": {"owner": "x"}}})),
+        ),
+        payload(json!({"nodes": {"a3": {"owner": "eve"}, "a1": {"owner": "fay"}}})),
+        defer(json!({"edges": [{"id": "x1", "kind": "calls", "source": "a2", "target": "later"}]})),
+        defer(json!({"changeNodes": [{"id": "a2", "label": "renamed"}]})),
+        // A removal takes the copying path; the writes after it are in place again.
+        defer(json!({"removeNodes": ["a1"]})),
+        defer(leaf("a1", "p3d0f0")),
+        defer(leaf("a4", "p3d0f0")),
+    ];
+    let before = TAKEN.with(std::cell::Cell::get);
+    for (step, request) in requests.iter().enumerate() {
+        let a = fast.run_value(request);
+        let b = twin(&mut copy, request);
+        assert_eq!(a, b, "step {step}: {request}");
+        assert_eq!(
+            memory_of(&mut fast),
+            memory_of(&mut copy),
+            "memory, step {step}"
+        );
+        let q = json!({"op": "content", "nodeIds": ["a1", "a2", "later", "ghost"], "edgeIds": ["e-later"]});
+        assert_eq!(
+            fast.run_value(&q),
+            copy.run_value(&q),
+            "content, step {step}"
+        );
+    }
+    assert_eq!(state(&mut fast), state(&mut copy));
+    assert_eq!(memory_of(&mut fast), memory_of(&mut copy));
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    // Every successful write but the removal (and the one the removal's copy leaves unshared again: the next).
+    assert!(
+        taken >= 7,
+        "the in-place path ran after the payload: {taken}"
+    );
+}
+
+/// Acceptance (#528, slice 2): a flat session (no communities) takes deferred writes in place too, where it entered the chunked state
+/// after a few writes. The scripted writes (and a removal and a move, which the in-place path leaves to the others) give the answers
+/// and the states of the flat copying path; the in-place path ran for the writes it takes and the session never held chunks.
+#[test]
+fn flat_sessions_take_deferred_writes_in_place() {
+    let mut fast = session_with(0);
+    let mut copy = session_with(0);
+    let before = TAKEN.with(std::cell::Cell::get);
+    for (step, request) in script().into_iter().enumerate() {
+        let a = fast.run_value(&request);
+        let b = twin(&mut copy, &request);
+        assert_eq!(a, b, "step {step}: {request}");
+        assert!(fast.chunked_whole().is_none(), "step {step}: flat");
+        if step % 4 == 3 {
+            assert_eq!(state(&mut fast), state(&mut copy), "step {step}");
+        }
+    }
+    assert_eq!(state(&mut fast), state(&mut copy));
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    assert!(taken >= 5, "the in-place path ran: {taken}");
+}
+
+/// The stretches of a flat session: many deferred writes (more than the writes after which the chunks used to start), a layout, and
+/// more of them; all in place, with the answers and states of the flat copying path.
+#[test]
+fn long_stretches_of_a_flat_session_stay_in_place() {
+    let mut fast = session_with(0);
+    let mut copy = session_with(0);
+    let before = TAKEN.with(std::cell::Cell::get);
+    for step in 0..30 {
+        let id = format!("l{step}");
+        let patch = if step % 3 == 2 {
+            json!({"edges": [{"id": format!("le{step}"), "kind": "calls", "source": id.replace(&format!("l{step}"), &format!("l{}", step - 1)), "target": "p2d1f0s1"}]})
+        } else {
+            json!({"nodes": [{"id": id, "kind": "fn", "label": "l", "parentId": format!("p{}d0f1", step % 12)}]})
+        };
+        let request = defer(patch);
+        assert_eq!(
+            fast.run_value(&request),
+            twin(&mut copy, &request),
+            "step {step}"
+        );
+        assert!(fast.chunked_whole().is_none(), "step {step}: flat");
+        if step % 10 == 9 {
+            assert_eq!(state(&mut fast), state(&mut copy), "step {step}");
+        }
+    }
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    assert_eq!(taken, 30, "every write was in place");
 }
