@@ -123,6 +123,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+      # Some tests embed the generated benchmark datasets (`include_str!`), and the documentation tests read them: generate them before the build
+      # (deterministic, standard library only).
+      - run: python3 benchmarks/generate.py --no-manifest
       # Profile `ci-test` (Cargo.toml): optimised, with the overflow checks and debug assertions of the
       # debug profile (`--profile fast` would wrap an overflow); see CLAUDE.md. A `usize` overflow must panic here.
       # The diagnostics stay on the log; the JSON on standard output names the test binaries.
@@ -143,8 +146,6 @@ jobs:
           compression-level: 1
           if-no-files-found: error
       # The documentation tests need the crates' libraries, not test binaries, and take seconds: here, once, not per shard.
-      # They read the generated datasets.
-      - run: python3 benchmarks/generate.py --no-manifest
       - run: cargo +stable test ${{ needs.changes.outputs.args }} --locked --profile ci-test --doc
   # The tests, in shards that run side by side (tools/ci-shards.json): the runtime's integration tests (one test binary,
   # `tests/all.rs`) split by module into balanced groups, and `rest` for all other test binaries. The job names are
