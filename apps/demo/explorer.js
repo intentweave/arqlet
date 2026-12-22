@@ -112,7 +112,7 @@ function fitLabel(text, width) {
   return `${text.slice(0, lo)}…`;
 }
 let labelledBase;
-const baseFor = labels => labels ? (labelledBase ??= run(importRequest(graph, {options: {edgeLabels: edgeLabels()}}))) : base();
+const baseFor = labels => labels ? (labelledBase ??= run(importRequest(graph, {options: {edgeLabels: edgeLabels(), bundleLabels: true}}))) : base();
 // The group boxes' own session in the worker: its snapshot stays in the engine, and `toggle` is asked of it (ADR 0019). A session per
 // grouping (one at a time); requests go one after the other, each naming the revision and layout version of the last answer.
 let groupSessionOpen = null;   // {key, promise} of the session that is open
@@ -429,7 +429,7 @@ function controlsNetwork(host) {
       el('div', {class: 'row'}, collapseAll, expandAll), lanesNote,
       el('p', {class: 'note', text: 'Containers: click a group header, or press Enter or Space on it, to collapse or expand it.'})),
     el('fieldset', {}, el('legend', {text: 'Labels'}), el('label', {}, labelBox, el('span', {text: 'Show relation labels'})),
-      el('p', {class: 'note', text: 'The engine places a label with the relation\'s name on each edge and makes room for it; a new layout when switched (labels without moving the drawing wait for #1040).'})),
+      el('p', {class: 'note', text: 'The engine places a label with the relation\'s name on each edge and makes room for it; one label per bundle of parallel edges (#1040, provisional); switching them lays the view out again (labels without moving the boxes are not wired here).'})),
     el('fieldset', {}, el('legend', {text: 'Ask a question (Cypher, read-only)'}), select, el('p', {id: 'x-query-text', class: 'note'})));
 }
 function clearQuery() { hits = new Set(); const t = $('x-query-text'); if (t) t.textContent = ''; mark(); }
@@ -645,7 +645,7 @@ const WORKAROUNDS = {
   network: ['Switching an aspect asks the engine to hide edge kinds and node kinds (`filter`), which lays the view out again, so most boxes move. The engine can add an aspect without moving a box (`overlayAdd`, #1037), but not yet in a reasonable time on a view laid out without what is hidden (ADR 0047 9.9), and not on a grouped view. The page chooses which node kinds go with which edge kind (an aspect lists them).',
     'A grouping (containers or swimlanes) sends the people of each institution, field or award as the graph\'s memberships, which the page reads from the relation\'s edges; a person in several groups is owned by the first.',
     'A second grouping is host data too: nested is one dimension with parent groups that the page builds (a person without a group of the second relation stays in the first); outlines and swimlanes are a second dimension of lower priority (ADR 0022).',
-    'Relation labels lay the view out again when switched on; showing them without moving the drawing, and one label per bundle of edges, wait for #1040. There is no organic drawing here (#722, #724).',
+    'Relation labels lay the view out again when switched on; showing them without moving the drawing is not wired here (#1040 offers it for a session). There is no organic drawing here (#722, #724).',
     'The popup and the panel give the facts of the data file (years from a second Wikidata file, relations counted by the page); a box cannot hold more than its label.'],
   lineages: ['The lines are not Wikidata\'s: the fetch script covers the advisor edges with chains and the engine draws each chain as one line (buses).',
     'The people without an advisor edge are hidden by id: the engine hides no node because its last visible edge is gone.'],

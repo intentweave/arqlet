@@ -5,6 +5,8 @@
 import {run, openSession} from './engine-host.js';
 import {createScrollController, cameraAt, boundsOf, fitAspect, cameraMoved, viewBoxOf} from './scroll.js';
 import {buildSection, createStory} from './story.js';
+import {makeLook} from './look.js';
+import {CANDIDATE_SHEETS, MONO_LIGHT, MONO_DARK} from './vendor/viewer/style.js';
 
 const $ = id => document.getElementById(id);
 const bytes = n => `${(n / 1e6).toFixed(1)} MB`;
@@ -30,11 +32,14 @@ $('module-size').textContent = `${bytes(meta.rawBytes)} raw, ${bytes(meta.gzipBy
 
 // --- The sections ---------------------------------------------------------------------------------------------------------
 const host = $('sections');
+// The look (look.js, ADR 0047 section 9.8): the sections alternate in tone down the page, each with a sheet of the viewer.
+const order = ['top', 'about', ...tour.steps.map(s => s.id), 'explorer'];
+const look = makeLook({order, sheets: {...CANDIDATE_SHEETS, monoLight: MONO_LIGHT, monoDark: MONO_DARK}});
 const stories = tour.steps.map((step, i) => {
   const record = datasets.find(d => d.id === step.dataset);
   const built = buildSection(step, i, record);
   host.append(built.section);
-  return createStory({step, record, graph: () => graphOf(record), engine: {run, openSession}, reduced, built});
+  return createStory({step, record, graph: () => graphOf(record), engine: {run, openSession}, reduced, built, look});
 });
 
 // Section 0: the metro map, a static drawing. Its camera goes from the whole map to one line (the first of the palette).
@@ -66,6 +71,12 @@ const top = (() => {
 const all = [top, ...stories];
 const explorer = $('explorer');
 explorer.dataset.section = 'explorer';
+// Tones and colours on the sections; the header goes with the first section and the footer takes the tone after the last. They change
+// with the page's light/dark choice (which tone the first section has), without a request.
+const applyLook = () => look.apply({...Object.fromEntries(order.map(id => [id, $(id)])), header: document.querySelector('header'), footer: document.querySelector('footer')},
+  {header: ['top', false], footer: ['explorer', true]});
+applyLook();
+document.addEventListener('themechange', applyLook);
 
 // --- Skip list and beat buttons --------------------------------------------------------------------------------------------
 const list = $('section-list');
