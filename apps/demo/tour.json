@@ -634,8 +634,8 @@
       "title": "Lenses on one graph",
       "dataset": "code-index-3000",
       "provisional": true,
-      "caption": "The same generated graph through two lenses: the containment lens (the hierarchy as it is, a disc per container), and the same hierarchy with large containers divided into communities. Both show a bounded cut of the graph, not all of it.",
-      "limits": "Each lens shows at most 150 nodes (the node budget of this page); the rest is counted, not drawn. Provisional and opt-in.",
+      "caption": "The same generated graph through two lenses: the containment lens (the hierarchy as it is, a disc per container), and the same hierarchy with large containers divided into communities. Then a smaller budget, and one container opened. Each shows a bounded cut of the graph, not all of it.",
+      "limits": "Each lens shows at most 150 nodes (the node budget of this page); the last beat uses a budget of 40 and says so. The rest is counted, not drawn. Provisional and opt-in.",
       "doc": "docs/adr/0034-overview-lenses.md",
       "requests": [
         {
@@ -661,6 +661,31 @@
             "edgeRoutes": "detour"
           },
           "nodeBudget": 150
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true,
+            "edgeRoutes": "detour"
+          },
+          "nodeBudget": 40
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true,
+            "edgeRoutes": "detour"
+          },
+          "nodeBudget": 40,
+          "expand": [
+            "f0"
+          ]
         }
       ],
       "view": {
@@ -690,6 +715,30 @@
         {
           "at": "0.overview.routes.routing",
           "equals": "detour"
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "2.overview.cut.shown",
+          "equals": 40
+        },
+        {
+          "at": "2.overview.cut.collapsed.length",
+          "min": 1
+        },
+        {
+          "at": "3.ok",
+          "equals": true
+        },
+        {
+          "at": "3.overview.cut.shown",
+          "equals": 39
+        },
+        {
+          "at": "3.overview.ids.length",
+          "equals": 39
         }
       ],
       "beats": [
@@ -716,6 +765,32 @@
           "needs": [
             1
           ],
+          "camera": {
+            "nodes": [
+              "f0"
+            ]
+          }
+        },
+        {
+          "caption": "A smaller budget: the same hierarchy as a bounded overview, most containers shut and counted. Open one, and the camera goes into f0: the engine opens it and, as the budget stays the same, something else closes.",
+          "show": {
+            "overview": 2
+          },
+          "needs": [
+            2
+          ],
+          "prefetch": [
+            3
+          ],
+          "switch": {
+            "at": 0.5,
+            "show": {
+              "overview": 3
+            },
+            "needs": [
+              3
+            ]
+          },
           "camera": {
             "nodes": [
               "f0"
