@@ -30,9 +30,11 @@ const scoped = (text, name) => {
   return ids.reduce((s, id) => s.replaceAll(` id="${id}"`, ` id="${id}-${name}"`).replaceAll(`url(#${id})`, `url(#${id}-${name})`).replaceAll(` aria-labelledby="${id}"`, ` aria-labelledby="${id}-${name}"`), text);
 };
 
-// The port and track options of #1072 and uncrossTracks: on this object they spread bunched ports and parallel runs apart without
-// adding crossings or bends (#1099). Not defaults; the import sections use the same options, so the drawing does not change between them.
-const HERO_OPTIONS = {alignPorts: true, orderPortsByApproach: true, spreadPorts: true, separateTracks: true, uncrossTracks: true};
+// The port and track options of #1072, uncrossTracks and keepPortsOffCorners (#1094): on this object they spread bunched ports and parallel runs
+// apart and keep ports off corners without adding crossings or bends. sideNodesByPeers (#1099, provisional) puts the ports of a group in its
+// first rank: on this object crossings 131 to 89, bends 223 to 305 (the owner accepts more bends where crossings fall). Not defaults; the
+// import sections use the same options, so the drawing does not change between them.
+const HERO_OPTIONS = {alignPorts: true, orderPortsByApproach: true, spreadPorts: true, separateTracks: true, uncrossTracks: true, keepPortsOffCorners: true, sideNodesByPeers: true};
 
 /**
  * The SVG markup of the hero image in each of `sheets` (`{name: sheet}`), from the graph and the engine function `run` (as `loadEngine`

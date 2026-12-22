@@ -395,6 +395,10 @@ pub struct SceneRoute {
     /// are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub back_kinds: BTreeMap<String, usize>,
+    /// Provisional (#1003), with `options.markBackEdges`: the route runs against the flow of the area both ends lie in (its
+    /// target's box lies before its source's along the flow axis), or is a self-loop. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
     /// True when the engine reported a structured conflict for this route.
     pub invalid: bool,
     /// True when the route is drawn with rounded corners (styles `roundedOrthogonal` and `roundedPolyline`). Its points
@@ -408,6 +412,42 @@ pub struct SceneRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub fields: Option<SceneFields>,
+}
+
+/// Provisional (#1003): whether an edge runs against the flow of the area both ends lie in (a self-loop does). An area without a
+/// flow (organic, radial) has no back edges.
+fn runs_back(
+    snapshot: &Snapshot,
+    source: &str,
+    target: &str,
+    boxes: &BTreeMap<&str, Rect>,
+) -> bool {
+    if source == target {
+        return true;
+    }
+    let graph = &snapshot.graph;
+    let area = graph.edge_area(source, target);
+    let orientation = match snapshot
+        .area_orientations
+        .get(area.as_deref().unwrap_or("<root>"))
+    {
+        Some(o) => *o,
+        None => match graph.area_mode(area.as_deref()) {
+            Ok(Mode::Orientation(o)) => o,
+            _ => return false,
+        },
+    };
+    let (Some(s), Some(t)) = (boxes.get(source), boxes.get(target)) else {
+        return false;
+    };
+    let (sx, sy) = (s.x + s.width / 2., s.y + s.height / 2.);
+    let (tx, ty) = (t.x + t.width / 2., t.y + t.height / 2.);
+    match orientation {
+        Orientation::Lr => tx < sx,
+        Orientation::Rl => tx > sx,
+        Orientation::Tb => ty < sy,
+        Orientation::Bt => ty > sy,
+    }
 }
 
 /// How far a polyline route keeps from the nodes it passes (layout units).
@@ -711,6 +751,8 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
                 .get(&route.id)
                 .map(|w| w.back_kinds.clone())
                 .unwrap_or_default(),
+            back: snapshot.options.mark_back_edges
+                && runs_back(snapshot, &edge.source, target, &positions),
             invalid: conflicted.contains(route.id.as_str()),
             rounded: rounds,
             members: Vec::new(),

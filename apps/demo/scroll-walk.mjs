@@ -29,6 +29,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   };
   const inView = selector => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()`);
   const keyframes = {};
+  // Every box drawn lies inside the visible stage (the svg's own rectangle, which the viewBox fills at its aspect ratio): the camera of a beat with `camera.all`
+  // shows its whole drawing. Tolerance of 2 px for stroke widths and rounding.
+  const outside = id => evaluate(`JSON.stringify((() => { const s = document.querySelector('.stage[data-section=${JSON.stringify(id)}] svg.drawing:not([hidden])'); if (!s) return ['no drawing'];
+    const v = s.getBoundingClientRect(), tol = 2, out = [];
+    for (const g of s.querySelectorAll('g[data-node-id]')) { const r = g.getBoundingClientRect(); if (r.width === 0 && r.height === 0) continue;
+      if (r.left < v.left - tol || r.top < v.top - tol || r.right > v.right + tol || r.bottom > v.bottom + tol) out.push(g.dataset.nodeId + ' ' + [r.left - v.left, r.top - v.top, v.right - r.right, v.bottom - r.bottom].map(Math.round).join('/')); }
+    return out; })())`).then(JSON.parse);
 
   // --- Burst of scroll events: nothing fires an edit, a query or an expansion while the page passes over the sections.
   await send('Page.navigate', {url: `${base}/?burst=${Date.now()}`});
@@ -62,7 +69,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check((await cameraOf('top')) === whole, 'top: back at the first beat the camera is the whole object again');
   } catch (error) { check(false, `top: ${error.message}`); }
 
-  for (const step of tour.steps.filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
+  for (const step of tour.steps.filter(x => x.view?.type !== 'galaxy').filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
     const id = step.id;
     try {
       await load(id);
@@ -88,8 +95,12 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const state = () => evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); const bs = [...document.querySelectorAll('#${id} .style-toggle button')];
           return {routes: !!s?.querySelector('g.overview-edges'), liquid: !!g, pressed: bs.map(b => b.getAttribute('aria-pressed')), active: document.activeElement?.dataset?.style ?? null, swap: !!s?.classList.contains('swap')}; })())`).then(JSON.parse);
         const off = await state();
-        check(off.routes && !off.liquid && off.pressed.join() === 'true,false,false', `${id}: the toggle is off by default and the rounded routes are drawn (${JSON.stringify(off)})`);
-        // By keyboard: focus the second button and press Enter.
+        check(off.liquid && !off.routes && off.pressed.join() === 'false,true,false', `${id}: the liquid style is the default on load (${JSON.stringify(off)})`);
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=rounded]').click()`);
+        await sleep(200);
+        const rounded = await state();
+        check(rounded.routes && !rounded.liquid && rounded.pressed.join() === 'true,false,false', `${id}: the toggle still gives the rounded routes (${JSON.stringify(rounded)})`);
+        // By keyboard: focus the liquid button and press Enter.
         await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').focus()`);
         await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
         await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
@@ -169,6 +180,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       await sleep(200);
       const first = {camera: await cameraOf(id), drawing: await drawingOf(id)};
       keyframes[id] = [first.camera];
+      if (step.beats[0].camera?.all) { const o = await outside(id); check(o.length === 0, `${id}, beat 0: the whole drawing is inside the stage${o.length ? ` (${o.length} boxes outside: ${o.slice(0, 4).join(', ')})` : ''}`); }
       await shot(`section-${id}-b0`);
       // The beats in order, then back to the first: the same camera and the same drawing as the first visit.
       const afterBeat = [];
@@ -177,6 +189,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         await sleep(200);
         afterBeat.push({camera: await cameraOf(id), drawing: await drawingOf(id)});
         keyframes[id].push(afterBeat.at(-1).camera);
+        if (step.beats[k].camera?.all) { const o = await outside(id); check(o.length === 0, `${id}, beat ${k}: the whole drawing is inside the stage${o.length ? ` (${o.length} boxes outside: ${o.slice(0, 4).join(', ')})` : ''}`); }
         await shot(`section-${id}-b${k}`);
       }
       const camerasDiffer = afterBeat.some(a => a.camera !== first.camera);
@@ -246,7 +259,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
   // with reduced motion it is never one, only the two scenes of the beats.
   // The request that the first transition of each section needs, and how many of it the page has sent when beat 1 is prefetched.
-  const ahead = {strategies: ['import', 2], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
+  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
   for (const id of Object.keys(ahead)) {
     try {
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
@@ -268,6 +281,12 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const diagonals = await evaluate(`[...${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]')].filter(l => l.getAttribute('points').trim().split(/\\s+/).map(p => p.split(',').map(Number)).some((p, i, all) => i && Math.abs(p[0] - all[i - 1][0]) > 0.01 && Math.abs(p[1] - all[i - 1][1]) > 0.01)).length`);
         const routesIn = await evaluate(`${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]').length`);
         check(routesIn > 0 && diagonals === 0, `${id}: no route is a diagonal while it moves (${diagonals} of ${routesIn})`);
+        // The frame keeps the camera's viewBox: a new intermediate scene never shows the whole drawing for a moment.
+        for (const p of [0.82, 0.85]) {
+          await at(p); await sleep(250);
+          const [box, cam] = await evaluate(`JSON.stringify([${stage(id)}.querySelector('svg.drawing.transition:not([hidden])')?.getAttribute('viewBox'), ${stage(id)}.dataset.camera])`).then(JSON.parse);
+          check(box && box === cam, `${id}: at ${p} the frame shows the camera's box (${box} against ${cam})`);
+        }
         await at(0.9); await sleep(300);
         const later = (await visible())[0];
         check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);
@@ -331,6 +350,102 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     await shot('strategies-organic');
   } catch (error) {
     fail(`${label}, strategies hulls: ${error.message}`);
+  }
+
+  // --- The three read beats at the end of `drill-down` (#1058): details of one node, peek into a folded group, reveal of a hidden node. Each draws what its caption says,
+  // sends its one request, and sits beside no transition (the scenes of the beats are unrelated).
+  try {
+    const id = 'drill-down', last = tour.steps.find(x => x.id === id).beats.length - 1;
+    await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
+    const ids = () => evaluate(`JSON.stringify([...${stage(id)}.querySelectorAll('svg.drawing:not([hidden]) g[data-node-id]')].map(g => g.dataset.nodeId + (g.classList.contains('hit') ? '!' : '')))`).then(JSON.parse);
+    const summaryOf = () => evaluate(`${stage(id)}.querySelector('.summary').textContent`);
+    const textOf = () => evaluate(`document.querySelector('#${id} .text').textContent`);
+    check(last === 5, `${id}: six beats (${last + 1})`);
+    await goBeat(id, 3); await sleep(300);
+    const d = await ids(), ds = await summaryOf();
+    check(d.includes('checkout!') && d.filter(x => x.endsWith('!')).length === 1 && !d.includes('pricing'), `${id} b3: the box Checkout is the one highlighted, and Pricing is not drawn on its own (${d.length} boxes)`);
+    check(/Details of Pricing/.test(ds) && /shown as the box checkout/.test(ds) && /1 incoming and 3 outgoing/.test(ds) && /no properties/.test(ds) && /orders inside checkout/.test(ds), `${id} b3: the summary reports the engine's details answer ("${ds.slice(-230)}")`);
+    check(/Details of pricing: \{/.test(await textOf()), `${id} b3: the text view carries the answer`);
+    await shot('drill-down-details');
+    await goBeat(id, 4); await sleep(300);
+    const p = await ids();
+    check(p.length === 6 && ['catalog-svc', 'search', 'index', 'media', 'prices', 'reviews'].every(x => p.includes(x)), `${id} b4: peek draws the six children of Catalog on their own (${p.join(' ')})`);
+    await shot('drill-down-peek');
+    await goBeat(id, 5); await sleep(300);
+    const r = await ids();
+    const open = await evaluate(`JSON.stringify([...${stage(id)}.querySelectorAll('svg.drawing:not([hidden]) [data-container-id]')].map(g => g.dataset.containerId).filter((v, i, all) => all.indexOf(v) === i))`).then(JSON.parse);
+    check(r.length === 8 && r.includes('ledger') && r.includes('platform') && r.includes('rest:money') && r.includes('rest:payments') && !r.includes('charge') && open.includes('money') && open.includes('payments'), `${id} b5: reveal draws Ledger inside the open Billing and Payments, the rest of each in one box, the other groups folded (${r.join(' ')}; open ${open.join(' ')})`);
+    await shot('drill-down-reveal');
+    check((await count('details')) === 1 && (await count('peek')) === 1 && (await count('reveal')) === 1, `${id}: one details, one peek and one reveal (${await count('details')}, ${await count('peek')}, ${await count('reveal')})`);
+    for (const k of [3, 4, 5, 2, 5]) await goBeat(id, k);
+    check((await count('details')) === 1 && (await count('peek')) === 1 && (await count('reveal')) === 1, `${id}: scrolling through the beats again sends no further read or reveal`);
+    // No intermediate scene between beats 2 and 3, 3 and 4, 4 and 5: the drawing is the beat's own.
+    for (const from of [2, 3, 4]) {
+      await goBeat(id, from);
+      await evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b${from}`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + 0.85 * b.height - innerHeight / 2); })()`);
+      await sleep(400);
+      const shown = await evaluate(`JSON.stringify([...${stage(id)}.querySelectorAll('svg.drawing:not([hidden])')].map(s => s.dataset.drawing))`).then(JSON.parse);
+      check(shown.length === 1 && shown[0] !== 'transition', `${id}: no intermediate scene between unrelated beats ${from} and ${from + 1} (${shown})`);
+    }
+  } catch (error) {
+    fail(`${label}, drill-down read beats: ${error.message}`);
+  }
+
+  // --- The galaxy section (#1058, ADR 0025): a WebGL drawing whose camera (centre, zoom, orbit yaw and pitch) is a function of the scroll position. The same position gives the
+  // same camera; with reduced motion there is no orbit and the camera stays on a keyframe. Without WebGL the page draws a static SVG.
+  try {
+    const id = 'galaxy', step = tour.steps.find(x => x.id === id);
+    await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)) && (await cameraOf(id)).length > 0, `${label}: galaxy b0`, 90000);
+    await sleep(500);
+    const mode = await evaluate(`${stage(id)}.dataset.mode`);
+    check(mode === 'webgl', `galaxy: the WebGL view is drawn (mode ${mode}; ${(await evaluate(`${stage(id)}.querySelector('.summary').textContent`)).slice(0, 200)})`);
+    if (mode === 'webgl') {
+      const sizes = await evaluate(`JSON.stringify((() => { const c = document.querySelector('#${id} canvas.galaxy'), r = c.getBoundingClientRect(); return [c.width > 100, r.width > 200, r.height > 200, c.getAttribute('role'), !!c.getAttribute('aria-label'), getComputedStyle(document.querySelector('#${id} svg.drawing')).display]; })())`).then(JSON.parse);
+      check(sizes[0] && sizes[1] && sizes[2] && sizes[3] === 'img' && sizes[4] && sizes[5] === 'none', `galaxy: the canvas has a size, a role and a label, and the static svg is hidden (${sizes})`);
+      check(/Discs \(\d+\)/.test(await evaluate(`document.querySelector('#${id} .text').textContent`)), 'galaxy: the text view lists the discs');
+      check(await evaluate(`/WebGL/.test(${stage(id)}.querySelector('.summary').textContent) && /nodes/.test(${stage(id)}.querySelector('.summary').textContent)`), 'galaxy: the summary says what is drawn');
+      const cameras = [];
+      const goTo = async (k, progress) => {
+        await evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b${k}`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
+        await sleep(450);
+        return cameraOf(id);
+      };
+      for (let k = 0; k < step.beats.length; k++) { await goBeat(id, k); await sleep(250); cameras.push(await cameraOf(id)); await shot(`galaxy-b${k}`); }
+      const nums = c => c.replace(' still', '').split(' ').map(Number);
+      if (reduced) {
+        check(cameras.every(c => c.endsWith(' still') && nums(c)[3] === 0 && nums(c)[4] === 0), `galaxy: reduced motion has no orbit (${cameras.join(' | ')})`);
+        check(new Set(cameras).size === cameras.length, 'galaxy: reduced motion: the camera differs from beat to beat');
+        await goBeat(id, 0);
+        const caption = `document.getElementById(${JSON.stringify(`${id}-b0`)})`;
+        await evaluate(`${caption}.scrollIntoView({block: 'start'}); scrollBy(0, ${caption}.getBoundingClientRect().height * 0.9)`);
+        await sleep(300);
+        check(cameras.includes(await cameraOf(id)), 'galaxy: reduced motion keeps the camera on a keyframe between the beats');
+      } else {
+        check(cameras.every(c => !c.endsWith(' still')) && new Set(cameras).size === cameras.length, `galaxy: the camera differs from beat to beat (${cameras.join(' | ')})`);
+        check(nums(cameras[1])[3] !== 0 && nums(cameras[0])[3] === 0, 'galaxy: the orbit turns from beat 0 to beat 1');
+        const a = await goTo(0, 0.85), b = await goTo(0, 0.95), a2 = await goTo(0, 0.85), b2 = await goTo(0, 0.95);
+        check(a !== b && a === a2 && b === b2, `galaxy: the camera changes with the position and the same position gives the same camera (${a} | ${b})`);
+        const mid = await goTo(2, 0.8), mid2 = await goTo(2, 0.8);
+        check(mid === mid2 && nums(mid)[2] > nums(a)[2], `galaxy: the tour moves in (zoom ${nums(a)[2]} to ${nums(mid)[2]}) and the same position repeats`);
+      }
+      await evaluate(`document.querySelector('#${id} canvas.galaxy').focus()`);
+      await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+      await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+      check(await evaluate(`document.activeElement === document.querySelector('#${id} h2')`), 'galaxy: Escape in the canvas returns the focus to the heading');
+    }
+    // Without WebGL: the context is refused before the page loads; the page draws the same answer as a static SVG and says so.
+    const hide = await send('Page.addScriptToEvaluateOnNewDocument', {source: `(() => { const g = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return /webgl/.test(type) ? null : g.call(this, type, ...rest); }; })()`});
+    try {
+      await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)) && (await cameraOf(id)).length > 0, `${label}: galaxy b0 without WebGL`, 90000);
+      await sleep(300);
+      const none = await evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'); return {mode: ${stage(id)}.dataset.mode, canvases: document.querySelectorAll('#${id} canvas').length, discs: s ? s.querySelectorAll('circle.disc').length : 0, summary: ${stage(id)}.querySelector('.summary').textContent}; })())`).then(JSON.parse);
+      check(none.mode === 'svg' && none.canvases === 0 && none.discs >= 100 && /WebGL is not available/.test(none.summary) && /static SVG/.test(none.summary), `galaxy without WebGL: a static SVG of ${none.discs} discs, and the summary says so ("${none.summary.slice(0, 90)}")`);
+      await shot('galaxy-no-webgl');
+      await goBeat(id, 3); await sleep(200);
+      check((await cameraOf(id)) === 'static' && (await evaluate(`document.querySelectorAll('#${id} svg.drawing:not([hidden]) circle.disc').length`)) === none.discs, 'galaxy without WebGL: the camera is static and the drawing stays');
+    } finally { await send('Page.removeScriptToEvaluateOnNewDocument', {identifier: hide.identifier}); }
+  } catch (error) {
+    fail(`${label}, galaxy: ${error.message}`);
   }
 
   // --- The requests of each section, counted at the worker, on a fresh load of each.

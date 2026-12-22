@@ -32,14 +32,14 @@ export function glideAt(position, settled, {last, reduced = false, hold = HOLD})
   return null;
 }
 
-/** `{from, to}` pairs of the beats of a step that can glide: two scenes (or two scopes) that differ and no overview switch between them. */
+/** `{from, to}` pairs of the beats of a step that can glide: two scenes (or two scopes) that differ and no overview switch between them and neither marked `noGlide` (two unrelated scenes, as a peek and the view). */
 export function glidePairs(beats) {
   const kind = show => show.scene !== undefined ? 'scene' : show.scope !== undefined ? 'scope' : null;
   const index = show => show.scene ?? show.scope;
   const pairs = [];
   for (let k = 0; k + 1 < beats.length; k++) {
     const a = beats[k].show, b = beats[k + 1].show;
-    if (kind(a) && kind(a) === kind(b) && index(a) !== index(b) && !beats[k].switch) pairs.push(k);
+    if (kind(a) && kind(a) === kind(b) && index(a) !== index(b) && !beats[k].switch && !beats[k].noGlide && !beats[k + 1].noGlide) pairs.push(k);
   }
   return pairs;
 }

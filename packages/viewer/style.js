@@ -60,7 +60,15 @@ function matches(selector, type, item) {
 
 // `strokeStyle`, `roughness` and `hatch` (provisional, #1000): the hand-drawn look, see sketch.js.
 const NODE_PROPERTIES = ['fill', 'stroke', 'strokeWidth', 'text', 'dash', 'radius', 'glyph', 'glyphSize', 'strokeStyle', 'roughness', 'hatch'];
-const EDGE_PROPERTIES = ['stroke', 'arrow', 'width', 'opacity', 'dash', 'strokeStyle', 'roughness'];
+const EDGE_PROPERTIES = ['stroke', 'arrow', 'width', 'widthBy', 'opacity', 'dash', 'strokeStyle', 'roughness'];
+
+// Provisional (#1003): `widthBy: 'weight'` draws a route as wide as its weight (a call count) says, on a logarithmic scale
+// from 1.6 (one) to 9 (about 2000), so counts of 40 and 70 differ, which the default width (capped at 4 from a weight of 7)
+// does not show. An explicit `width` wins.
+function widthByWeight(route) {
+  const total = (route.weight ?? 1) + (route.backWeight ?? 0);
+  return Math.min(9, 1.6 + 0.65 * Math.log2(Math.max(1, total)));
+}
 
 /**
  * A resolved style from a sheet `{theme?, rules?}` (theme: tokens over the defaults; rules: `[{selector, style}]`), or
@@ -83,6 +91,10 @@ export function createStyle(sheet = {}) {
   const resolve = (type, item, allowed) => {
     const out = {};
     for (const r of rules) if (matches(r.selector, type, item)) for (const k of allowed) if (r.style[k] !== undefined) out[k] = colour(r.style[k], item);
+    if (out.widthBy !== undefined) {
+      if (out.widthBy === 'weight' && out.width === undefined) out.width = widthByWeight(item);
+      delete out.widthBy;
+    }
     return out;
   };
   const plain = !rules.length;
@@ -429,6 +441,29 @@ export const STYLE_PRESETS = Object.freeze({
       {selector: 'leaf[branch]', style: {fill: '#ffffff', stroke: '#1b1b1b', strokeWidth: 3, text: '#1b1b1b', glyph: 'pill', glyphSize: 11}},
       {selector: 'leaf[bus][kind=gateway]', style: {fill: '#ffffff', stroke: '#1b1b1b', strokeWidth: 3, text: '#1b1b1b', glyph: 'pill', glyphSize: 11}},
       {selector: 'leaf[interchange]', style: {fill: '#ffffff', stroke: '#1b1b1b', strokeWidth: 3, text: '#1b1b1b', glyph: 'pill', glyphSize: 11}},
+    ],
+  },
+  // Provisional (#1003): a call graph (with `markBackEdges`, laid out left to right or top to bottom): a call as wide as its
+  // count says (`widthBy: 'weight'`), a call that runs against the flow (recursion, a cycle's back edge, a self-call) dashed
+  // in the accent colour, with its arrowhead. Functions as pills.
+  callGraph: {
+    rules: [
+      {selector: 'edge', style: {widthBy: 'weight', opacity: 0.8}},
+      {selector: 'edge[back]', style: {stroke: '#e6a560', arrow: '#e6a560', dash: '6 4', opacity: 1}},
+      {selector: 'leaf', style: {radius: 'pill'}},
+    ],
+  },
+  // Provisional (#1008): a rule dependency graph (nodes of kind `rule` in a `ruleSet` container, `businessObject` containers with
+  // `field` children, edges of kind `reads` (field to rule) and `writes` (rule to field)): reads thin and blue, writes thick and
+  // orange, rules pills, fields plain boxes. Findings (findings.js) are laid over it as further rules.
+  ruleDependencies: {
+    rules: [
+      {selector: 'container[kind=ruleSet]', style: {stroke: '#6f93b8', strokeWidth: 2}},
+      {selector: 'container[kind=businessObject]', style: {stroke: '#8a9bb0'}},
+      {selector: 'leaf[kind=rule]', style: {fill: '#2d4a6b', stroke: '#8fb4f0', radius: 'pill'}},
+      {selector: 'leaf[kind=field]', style: {fill: '#24364b', stroke: '#4c6682'}},
+      {selector: 'edge[kind=reads]', style: {stroke: '#7aa7d9', width: 1.4, opacity: 0.85}},
+      {selector: 'edge[kind=writes]', style: {stroke: '#e6a560', width: 2.4, opacity: 0.95}},
     ],
   },
   // A light theme (the host's background must be light too).

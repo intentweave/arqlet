@@ -46,7 +46,7 @@ S(('127.0.0.1', int(sys.argv[2])), functools.partial(http.server.SimpleHTTPReque
 ].slice(0, process.env.WALK_FAST ? 1 : 2); // WALK_FAST=1: one server, light theme, while developing
 const debugPort = base + 620;
 const chrome = spawn(chromePath, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'demo-walk-'))}`,
-  '--window-size=1400,1000', '--no-first-run', 'about:blank'], {stdio: ['ignore', 'ignore', 'inherit']});
+  '--window-size=1400,1000', '--no-first-run', '--enable-unsafe-swiftshader', 'about:blank'], {stdio: ['ignore', 'ignore', 'inherit']});
 const started = servers.map(s => spawn(s.command[0], s.command[1], {stdio: 'ignore'}));
 const closeAll = () => { chrome.kill(); started.forEach(p => p.kill()); };
 process.on('exit', closeAll);
@@ -61,7 +61,8 @@ try {
     const msg = JSON.parse(event.data), p = msg.params;
     if (msg.method === 'Runtime.exceptionThrown') problems.push(`exception: ${p.exceptionDetails.exception?.description ?? p.exceptionDetails.text}`);
     if (msg.method === 'Runtime.consoleAPICalled' && (p.type === 'error' || p.type === 'warning')) problems.push(`console.${p.type}: ${p.args.map(a => a.value ?? a.description).join(' ')}`);
-    if (msg.method === 'Log.entryAdded' && (p.entry.level === 'error' || p.entry.level === 'warning')) problems.push(`log ${p.entry.level}: ${p.entry.text} ${p.entry.url ?? ''}`);
+    // A GPU driver's performance notes (software GL on CI: "GPU stall due to ReadPixels") are not faults of the page.
+    if (msg.method === 'Log.entryAdded' && (p.entry.level === 'error' || p.entry.level === 'warning') && !/GL Driver Message \([^)]*, Performance,/.test(p.entry.text)) problems.push(`log ${p.entry.level}: ${p.entry.text} ${p.entry.url ?? ''}`);
     if (msg.method === 'Network.loadingFailed' && !p.canceled) problems.push(`request failed: ${p.errorText} ${p.blockedReason ?? ''} (${p.requestId})`);
     if (msg.method === 'Network.responseReceived' && p.response.status >= 400) problems.push(`HTTP ${p.response.status}: ${p.response.url}`);
   });
@@ -69,7 +70,7 @@ try {
   await send('Emulation.setDeviceMetricsOverride', {width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false});
   const shot = async name => {
     if (!out) return;
-    const {data} = await send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: true});
+    const {data} = await send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: !process.env.SHOT_VIEWPORT});
     writeFileSync(join(out, `${name}.png`), Buffer.from(data, 'base64'));
   };
   // Contrast (WCAG ratio) between a colour property of an element and the background colour of another, as the browser computes them.
