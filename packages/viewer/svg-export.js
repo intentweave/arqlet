@@ -1,4 +1,5 @@
 import {renderSvg} from './svg.js';
+import {createStyle} from './style.js';
 
 // Provisional (#295): a scene as a standalone SVG string. No DOM: renderSvg, the one painter, draws into a minimal element tree
 // that is written out here, so the file is the drawing the browser shows, in Node, a worker or the browser alike. Interaction
@@ -39,7 +40,26 @@ export function sceneToSvg(scene, options = {}) {
   if (background) {
     const [x, y, width, height] = svg.attrs.viewBox.split(' ').map(Number);
     const back = new Element('rect');
-    Object.assign(back.attrs, {x, y, width, height, fill: background});
+    let fill = background;
+    if (background === true) {
+      // Provisional (#1065): the surface of the sheet's page tokens, a gradient from top to bottom where the sheet has one.
+      const page = createStyle(own.style).page;
+      if (!page) throw new Error('background: true needs a sheet with page tokens (MONO_LIGHT, themeSheet, ...)');
+      fill = page.surface;
+      if (page.surfaceGradient) {
+        const id = `${idPrefix}-gradient-background`, gradient = new Element('linearGradient'), defs = new Element('defs');
+        Object.assign(gradient.attrs, {id, x1: 0, y1: 0, x2: 0, y2: 1});
+        for (const [offset, colour] of [[0, page.surfaceGradient.from], [1, page.surfaceGradient.to]]) {
+          const stop = new Element('stop');
+          Object.assign(stop.attrs, {offset, 'stop-color': colour});
+          gradient.append(stop);
+        }
+        defs.append(gradient);
+        front.push(defs);
+        fill = `url(#${id})`;
+      }
+    }
+    Object.assign(back.attrs, {x, y, width, height, fill});
     front.push(back);
   }
   svg.children.unshift(...front);

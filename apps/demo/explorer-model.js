@@ -15,11 +15,11 @@ export function hideSet(aspects, on, compact) {
 
 /** The network view: the whole extract imported once; `filter` then shows the aspects that are on. */
 // The plain network keeps the extract's own direction (`auto`): routes end on their boxes with it since #720. A grouped view still needs
-// `lr` (nested containers left route ends 3 to 180 units off their boxes with `auto`; found in #1058, ADR 0047 9.8).
+// `lr` (nested containers left route ends 3 to 180 units off their boxes with `auto`; found in #1058, ADR 0047 9.9).
 // The extract's `buses` (the lines of the Lineages view) are left out here: `overlayAdd` is built for plain layered views and refuses buses.
 export const importRequest = (graph, extra = {}) => ({op: 'import', graph: {...graph, buses: []}, limit: graph.nodes.length, ...extra});
 const groupedRequest = (graph, extra) => importRequest({...graph, defaultDirection: 'lr'}, extra);
-/** `overlayAdd` (#1037): shows what the earlier hide set hid, without moving a box. Null when nothing is to be shown. Not used by the page (ADR 0047 9.8); the smoke test calls it. */
+/** `overlayAdd` (#1037): shows what the earlier hide set hid, without moving a box. Null when nothing is to be shown. Not used by the page (ADR 0047 9.9); the smoke test calls it. */
 export function overlayRequest(snapshot, before, after) {
   const show = {nodeKinds: (before.nodeKinds ?? []).filter(k => !(after.nodeKinds ?? []).includes(k)), edgeKinds: (before.edgeKinds ?? []).filter(k => !(after.edgeKinds ?? []).includes(k))};
   if (!show.nodeKinds.length && !show.edgeKinds.length) return null;

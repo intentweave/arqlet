@@ -712,6 +712,7 @@ mod tests {
             text: text.into(),
             bounds,
             anchor: None,
+            edges: Vec::new(),
         }
     }
 

@@ -2274,6 +2274,13 @@ fn organic_fixed(
         .collect()
 }
 
+/// Provisional (#1040): places the labels the options ask for (`edgeLabels`, `bundleLabels`, `portLabels`, `nodeText`) in the free
+/// space of the drawing `snapshot` holds, as it is: no box, port or route moves. A label that finds no place is reported in
+/// the routing issues (and by the scene's `labelsOmitted`).
+pub fn place_labels_in_place(snapshot: &mut Snapshot) {
+    labels::decorate(snapshot);
+}
+
 /// Provisional (#772): renews the declared ports without an edge after a change of `appearance.declaredPorts` (no relayout).
 pub fn refresh_declared_ports(snapshot: &mut Snapshot) {
     labels::refresh_declared_ports(snapshot);
@@ -4571,6 +4578,46 @@ fn outline_room(outlined: &BTreeMap<String, Rect>, port: &ResolvedPort) -> f64 {
     .max(0.)
 }
 
+/// #1062: the two stubs of one edge when its ports face each other (opposite sides, the target ahead of the source along the
+/// source's outward axis) and the stubs together are longer than the gap between the ports: the departure point would lie
+/// beyond the arrival point and the route would run back. Both are then shortened to half the gap, so they meet halfway: a
+/// straight route when the ports are aligned, a simple Z otherwise. `None` when the stubs fit (or the ports do not face).
+fn facing_stubs(
+    source: &ResolvedPort,
+    target: &ResolvedPort,
+    depart: &Point,
+    arrive: &Point,
+) -> Option<(Point, Point)> {
+    let axis = |p: &ResolvedPort| match p.side {
+        PortSide::Left => (-1., 0.),
+        PortSide::Right => (1., 0.),
+        PortSide::Top => (0., -1.),
+        PortSide::Bottom => (0., 1.),
+    };
+    let (d, e) = (axis(source), axis(target));
+    if d.0 + e.0 != 0. || d.1 + e.1 != 0. {
+        return None;
+    }
+    let along = |from: &Point, to: &Point| (to.x - from.x) * d.0 + (to.y - from.y) * d.1;
+    let gap = along(&source.position, &target.position);
+    let out = along(&source.position, depart);
+    let back = along(arrive, &target.position);
+    if gap <= 0. || out + back <= gap {
+        return None;
+    }
+    let half = gap / 2.;
+    Some((
+        Point {
+            x: source.position.x + d.0 * half,
+            y: source.position.y + d.1 * half,
+        },
+        Point {
+            x: target.position.x + e.0 * half,
+            y: target.position.y + e.1 * half,
+        },
+    ))
+}
+
 /// Message for uninterruptible call sites: a search with a stop callback that never fires cannot return `Stopped`.
 const UNINTERRUPTED: &str = "a search without a stop signal cannot be interrupted";
 
@@ -4650,13 +4697,16 @@ fn channel_ends(
             let target = edge.target.as_deref()?;
             let source_port = by_end.get(&(edge.id.as_str(), "source"))?;
             let target_port = by_end.get(&(edge.id.as_str(), "target"))?;
+            let (depart, arrive) = (stub(source_port), stub(target_port));
+            let (depart, arrive) = facing_stubs(source_port, target_port, &depart, &arrive)
+                .unwrap_or((depart, arrive));
             Some(arqlet_routing::channel::ChannelEnd {
                 edge_id: edge.id.clone(),
                 source: edge.source.clone(),
                 target: target.to_string(),
                 start: source_port.position.clone(),
-                depart: stub(source_port),
-                arrive: stub(target_port),
+                depart,
+                arrive,
                 end: target_port.position.clone(),
             })
         })
@@ -11408,56 +11458,65 @@ fn route_from_ports(
                     y: depart.y,
                 }
             };
-            let points = if (outlined.contains_key(&source.node_id)
-                || outlined.contains_key(&target.node_id))
-                && vertical(source.side) != vertical(target.side)
-                && ahead(&depart, &corner, source.side)
-                && ahead(&arrive, &corner, target.side)
-            {
-                vec![start, depart.clone(), corner, arrive, end]
-            } else if (source.side == PortSide::Right
-                && target.side == PortSide::Left
-                && arrive.x > depart.x)
-                || (source.side == PortSide::Left
-                    && target.side == PortSide::Right
-                    && arrive.x < depart.x)
-            {
-                let x = (depart.x + arrive.x) / 2.;
-                vec![
-                    start,
-                    depart.clone(),
-                    Point { x, y: depart.y },
-                    Point { x, y: arrive.y },
-                    arrive,
-                    end,
-                ]
-            } else if (source.side == PortSide::Bottom
-                && target.side == PortSide::Top
-                && arrive.y > depart.y)
-                || (source.side == PortSide::Top
-                    && target.side == PortSide::Bottom
-                    && arrive.y < depart.y)
-            {
-                let y = (depart.y + arrive.y) / 2.;
-                vec![
-                    start,
-                    depart.clone(),
-                    Point { x: depart.x, y },
-                    Point { x: arrive.x, y },
-                    arrive,
-                    end,
-                ]
-            } else {
-                let y = depart.y.min(arrive.y) - 24. - loop_room;
-                vec![
-                    start,
-                    depart.clone(),
-                    Point { x: depart.x, y },
-                    Point { x: arrive.x, y },
-                    arrive,
-                    end,
-                ]
-            };
+            // #1062: ports that face each other closer than the stubs reach meet halfway: a straight route or a simple Z.
+            let points =
+                if let Some((depart, arrive)) = facing_stubs(source, target, &depart, &arrive) {
+                    let mut points = vec![start, depart];
+                    if points[1] != arrive {
+                        points.push(arrive);
+                    }
+                    points.push(end);
+                    points
+                } else if (outlined.contains_key(&source.node_id)
+                    || outlined.contains_key(&target.node_id))
+                    && vertical(source.side) != vertical(target.side)
+                    && ahead(&depart, &corner, source.side)
+                    && ahead(&arrive, &corner, target.side)
+                {
+                    vec![start, depart.clone(), corner, arrive, end]
+                } else if (source.side == PortSide::Right
+                    && target.side == PortSide::Left
+                    && arrive.x > depart.x)
+                    || (source.side == PortSide::Left
+                        && target.side == PortSide::Right
+                        && arrive.x < depart.x)
+                {
+                    let x = (depart.x + arrive.x) / 2.;
+                    vec![
+                        start,
+                        depart.clone(),
+                        Point { x, y: depart.y },
+                        Point { x, y: arrive.y },
+                        arrive,
+                        end,
+                    ]
+                } else if (source.side == PortSide::Bottom
+                    && target.side == PortSide::Top
+                    && arrive.y > depart.y)
+                    || (source.side == PortSide::Top
+                        && target.side == PortSide::Bottom
+                        && arrive.y < depart.y)
+                {
+                    let y = (depart.y + arrive.y) / 2.;
+                    vec![
+                        start,
+                        depart.clone(),
+                        Point { x: depart.x, y },
+                        Point { x: arrive.x, y },
+                        arrive,
+                        end,
+                    ]
+                } else {
+                    let y = depart.y.min(arrive.y) - 24. - loop_room;
+                    vec![
+                        start,
+                        depart.clone(),
+                        Point { x: depart.x, y },
+                        Point { x: arrive.x, y },
+                        arrive,
+                        end,
+                    ]
+                };
             Some(Route::new(e.id.clone(), points))
         })
         .collect()

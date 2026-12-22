@@ -283,8 +283,8 @@ async function showNetwork() {
     if (mine !== token) return;
     if (!root.ok) { setBusy(false, `The engine refused: ${root.error}`); return; }
     // #1037 offers `overlayAdd` (an aspect added without moving a box), but on a view that was laid out without what is hidden it did not
-    // finish within 30 s of CPU time in the shipped module (found in #1058; ADR 0047 9.8): every change is a `filter`, which lays the view out again.
-    // Always from the import: a filter continued from a filtered snapshot leaves route ends 3 units off their boxes with the free direction (ADR 0047 9.8).
+    // finish within 30 s of CPU time in the shipped module (found in #1058; ADR 0047 9.9): every change is a `filter`, which lays the view out again.
+    // Always from the import: a filter continued from a filtered snapshot leaves route ends 3 units off their boxes with the free direction (ADR 0047 9.9).
     const answer = await run(filterRequest(root.snapshot, hide));
     if (mine !== token) return;
     if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
@@ -642,7 +642,7 @@ function controlsAround(host) {
 
 // --- The views ---------------------------------------------------------------------------------------------------------------
 const WORKAROUNDS = {
-  network: ['Switching an aspect asks the engine to hide edge kinds and node kinds (`filter`), which lays the view out again, so most boxes move. The engine can add an aspect without moving a box (`overlayAdd`, #1037), but not yet in a reasonable time on a view laid out without what is hidden (ADR 0047 9.8), and not on a grouped view. The page chooses which node kinds go with which edge kind (an aspect lists them).',
+  network: ['Switching an aspect asks the engine to hide edge kinds and node kinds (`filter`), which lays the view out again, so most boxes move. The engine can add an aspect without moving a box (`overlayAdd`, #1037), but not yet in a reasonable time on a view laid out without what is hidden (ADR 0047 9.9), and not on a grouped view. The page chooses which node kinds go with which edge kind (an aspect lists them).',
     'A grouping (containers or swimlanes) sends the people of each institution, field or award as the graph\'s memberships, which the page reads from the relation\'s edges; a person in several groups is owned by the first.',
     'A second grouping is host data too: nested is one dimension with parent groups that the page builds (a person without a group of the second relation stays in the first); outlines and swimlanes are a second dimension of lower priority (ADR 0022).',
     'Relation labels lay the view out again when switched on; showing them without moving the drawing, and one label per bundle of edges, wait for #1040. There is no organic drawing here (#722, #724).',

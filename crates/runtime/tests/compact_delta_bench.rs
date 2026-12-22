@@ -7,6 +7,52 @@
 //! the first page of `exportRows` and, on a compact session, the fold. `ARQLET_S3_SHAPE=add|remove|move|reuse|member` picks the write (#1013), `ARQLET_S3_ARMED=1` arms change marks first, `ARQLET_S3_READS=k` reads k pages of `exportRows` after the writes.
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+// A counting allocator (#1044): live bytes, their peak since the last reset, bytes allocated in all and the calls. Four relaxed atomics
+// a call; the figures of time of this bench carry that cost in every form.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static TOTAL: AtomicUsize = AtomicUsize::new(0);
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+struct Counting;
+fn grow(by: usize, calls: usize) {
+    let now = LIVE.fetch_add(by, Relaxed) + by;
+    PEAK.fetch_max(now, Relaxed);
+    TOTAL.fetch_add(by, Relaxed);
+    CALLS.fetch_add(calls, Relaxed);
+}
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let p = System.alloc(l);
+        if !p.is_null() {
+            grow(l.size(), 1);
+        }
+        p
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        let p = System.alloc_zeroed(l);
+        if !p.is_null() {
+            grow(l.size(), 1);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        System.dealloc(p, l);
+        LIVE.fetch_sub(l.size(), Relaxed);
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+        let q = System.realloc(p, l, size);
+        if !q.is_null() {
+            LIVE.fetch_sub(l.size(), Relaxed);
+            grow(size, 1);
+        }
+        q
+    }
+}
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 /// `trees` containment trees of `per` nodes each; two edges per node, a cycle, a self-loop and parallel edges. `prefix` replaces
 /// `repo::module:` in every id (a long shared prefix, or the short default).
@@ -148,6 +194,11 @@ fn measure_a_small_patch_against_the_flat_path() {
         if reads > 0 {
             let t = std::time::Instant::now();
             let mut first_read = None;
+            // The first read after the base is made (#1044): live bytes before it, the peak above them, bytes allocated and calls.
+            let (live0, total0, calls0) =
+                (LIVE.load(Relaxed), TOTAL.load(Relaxed), CALLS.load(Relaxed));
+            PEAK.store(live0, Relaxed);
+            let mut first_alloc = None;
             for k in 0..reads {
                 let mut request = json!({"op": "exportRows", "limit": 100});
                 if k % 2 == 1 {
@@ -158,9 +209,16 @@ fn measure_a_small_patch_against_the_flat_path() {
                 let rows = run(&mut s, request);
                 assert_eq!(rows["ok"], true, "{rows}");
                 first_read.get_or_insert(t.elapsed());
+                first_alloc.get_or_insert((
+                    PEAK.load(Relaxed) - live0,
+                    LIVE.load(Relaxed) as i64 - live0 as i64,
+                    TOTAL.load(Relaxed) - total0,
+                    CALLS.load(Relaxed) - calls0,
+                ));
             }
+            let (peak, kept, total, calls) = first_alloc.unwrap_or_default();
             println!(
-                "S3 {form} ids={ids} nodes={nodes} reads={reads} first_read={:.0}ms read_total={:.0}ms",
+                "S3 {form} ids={ids} nodes={nodes} reads={reads} first_read={:.0}ms read_total={:.0}ms first_read_peak_above={peak}B first_read_kept={kept}B first_read_allocated={total}B first_read_calls={calls}",
                 first_read.map_or(0.0, |d| d.as_secs_f64() * 1000.0),
                 t.elapsed().as_secs_f64() * 1000.0
             );
@@ -198,4 +256,95 @@ fn measure_a_small_patch_against_the_flat_path() {
             );
         }
     }
+}
+
+/// The requests of one shape (#1035): the k-th of a stream, on the graph `g` of `per` nodes a tree. Leaves are those of the trees (index
+/// 40 and up of each 100), one per request.
+fn shape_request(shape: &str, g: &Value, per: usize, k: usize) -> Value {
+    let trees = g["nodes"].as_array().unwrap().len() / per;
+    let leaf = |k: usize| g["nodes"][(k / 60 % trees) * per + 40 + k % 60].clone();
+    let (first, second) = (g["nodes"][0]["id"].clone(), g["nodes"][per]["id"].clone());
+    let defer = |patch: Value| json!({"op": "patch", "layout": "defer", "patch": patch});
+    match shape {
+        "add node and edge" => defer(json!({
+            "nodes": [{"id": format!("gate{k}"), "kind": "fn", "label": "b", "parentId": first}],
+            "edges": [{"id": format!("gate-e{k}"), "kind": "calls", "source": format!("gate{k}"), "target": second}]})),
+        "label only" => {
+            defer(json!({"changeNodes": [{"id": leaf(k)["id"], "label": format!("x{k}")}]}))
+        }
+        "kind only" => defer(json!({"changeNodes": [{"id": leaf(k)["id"], "kind": "type"}]})),
+        "move" => defer(json!({"changeNodes": [{"id": leaf(k)["id"], "parentId": first}]})),
+        "edge change" => defer(
+            json!({"changeEdges": [{"id": format!("e{}", 2 * k), "kind": "uses", "weight": 2}]}),
+        ),
+        "remove an edge" => defer(json!({"removeEdges": [format!("u{}", 2 * k + 1)]})),
+        "remove a leaf" => defer(json!({"removeNodes": [leaf(k)["id"]]})),
+        "rows page" => json!({"op": "exportRows", "limit": 100}),
+        other => panic!("no shape {other}"),
+    }
+}
+
+/// The gate (#1035): the cost of a request by key must not grow with the size of the graph. For each shape, the bytes and calls the
+/// allocator counts for one request (the mean of five, after one that makes what is made once per base: the id table, the order) at
+/// 20,000 and at 200,000 nodes; a shape whose bytes grow by more than `ARQLET_S3_GATE` (default 3, for ten times the nodes) fails, so a
+/// silent fall to the plain path (which inflates the graph: O(N)) shows as a measurement. Allocator bytes do not depend on the load.
+#[test]
+#[ignore]
+fn gate_the_cost_of_a_shape_does_not_grow_with_n() {
+    let factor: f64 = std::env::var("ARQLET_S3_GATE")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(3.0);
+    let per = 100;
+    let sizes = [20_000usize, 200_000];
+    // (The guard of #1034, labels and kinds with `localPatch`, is pinned by the table of `compact_paths.rs`: it needs a layout done.)
+    let shapes = [
+        "add node and edge",
+        "label only",
+        "kind only",
+        "move",
+        "edge change",
+        "remove an edge",
+        "remove a leaf",
+        "rows page",
+    ];
+    let mut failures = Vec::new();
+    for shape in shapes {
+        let mut figures = Vec::new();
+        for &nodes in &sizes {
+            let g = graph(nodes / per, per, "repo::module:");
+            let mut s = EngineSession::default();
+            let a = run(
+                &mut s,
+                json!({"op": "import", "graph": g, "limit": 500, "scene": false, "layout": "defer", "graphForm": "compact"}),
+            );
+            assert_eq!(a["ok"], true, "{a}");
+            assert_eq!(
+                total(&mut s).1["graphForm"],
+                "compact",
+                "{nodes} nodes imported flat: the gate would measure nothing"
+            );
+            let answer = run(&mut s, shape_request(shape, &g, per, 0));
+            assert_eq!(answer["ok"], true, "{shape}: {answer}");
+            let (total0, calls0) = (TOTAL.load(Relaxed), CALLS.load(Relaxed));
+            for k in 1..=5 {
+                let request = shape_request(shape, &g, per, k).to_string();
+                let answer = s.run(&request);
+                assert!(answer.contains("\"ok\":true"), "{shape}: {answer}");
+            }
+            let bytes = (TOTAL.load(Relaxed) - total0) as f64 / 5.0;
+            let calls = (CALLS.load(Relaxed) - calls0) as f64 / 5.0;
+            println!("S3 gate shape=\"{shape}\" nodes={nodes} bytes_per_request={bytes:.0} calls_per_request={calls:.0}");
+            figures.push(bytes);
+        }
+        let grown = figures[1] / figures[0].max(1.0);
+        println!("S3 gate shape=\"{shape}\" growth={grown:.2} (limit {factor})");
+        if grown > factor {
+            failures.push(format!(
+                "shape `{shape}`: {:.0} B a request at {} nodes, {:.0} B at {} nodes ({grown:.1} times, limit {factor}): it grows with N, a silent fall to the plain path?",
+                figures[0], sizes[0], figures[1], sizes[1]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

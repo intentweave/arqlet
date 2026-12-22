@@ -47,7 +47,7 @@ export async function explorerSmoke({dist, run}) {
   for (const aspect of [null, ...config.aspects]) {
     if (aspect) on.add(aspect.id);
     const hide = model.hideSet(config.aspects, on, true);
-    // Always from the import: a `filter` continued from a filtered snapshot leaves route ends 3 units off their boxes with the free direction (ADR 0047 9.8).
+    // Always from the import: a `filter` continued from a filtered snapshot leaves route ends 3 units off their boxes with the free direction (ADR 0047 9.9).
     const answer = await run(model.filterRequest(base.snapshot, hide));
     assert.ok(answer.ok, `filter ${[...on]}: ${answer.error}`);
     const scene = (await run({op: 'scene', snapshot: answer.snapshot})).scene;
@@ -63,7 +63,7 @@ export async function explorerSmoke({dist, run}) {
     assert.equal(JSON.stringify(again), JSON.stringify(answer), `aspects ${[...on]}: output differs on a second run`);
   }
   // #1037: an aspect added with `overlayAdd` to a view whose hidden kept their room moves no box (tolerance 0). The page does not use it:
-  // on a view laid out without what is hidden (`compact`) the add did not finish within 30 s of CPU time in this module (ADR 0047 9.8).
+  // on a view laid out without what is hidden (`compact`) the add did not finish within 30 s of CPU time in this module (ADR 0047 9.9).
   {
     const open = new Set();
     let snap = base.snapshot, hideNow = null, previous = null;

@@ -4508,6 +4508,9 @@ pub fn configure_snapshot(
     patch: &serde_json::Value,
 ) -> Result<Snapshot, String> {
     check_current(snapshot, expected, layout)?;
+    if patch.get("keepBoxes").is_some() {
+        return labels_in_place(snapshot, patch);
+    }
     let mut options = snapshot.options.clone();
     if let Some(value) = patch.get("configSet") {
         if patch.as_object().is_none_or(|p| p.len() != 1) {
@@ -4609,6 +4612,60 @@ pub fn configure_snapshot(
     let after = recompute_with(snapshot, &options)?;
     focus::check_held(&after)?;
     Ok(after)
+}
+
+/// Provisional (#1040): `configure` with `{keepBoxes: true, edgeLabels?, bundleLabels?}` switches the labels on (or off, or changes
+/// them) for the drawing as it is. The labels are placed in the free space of the drawing, so every box, port and route keeps its
+/// place and size (the layout version counts the change). A label that finds no place is not drawn: the scene's `labelsOmitted`
+/// names it. Room for the labels is not made: a later layout of the view (any edit that lays it out again) reserves it and may
+/// move boxes, as with `edgeLabels` in the options of the import. Refused, naming the cause: `keepBoxes` other than `true`, any
+/// other key, labels that are not valid sizes, and a view that is not whole in memory.
+fn labels_in_place(snapshot: &Snapshot, patch: &serde_json::Value) -> Result<Snapshot, String> {
+    let object = patch.as_object().ok_or("Options must be an object")?;
+    if object.get("keepBoxes") != Some(&serde_json::Value::Bool(true)) {
+        return Err("keepBoxes must be true".into());
+    }
+    if let Some(key) = object
+        .keys()
+        .find(|k| !["keepBoxes", "edgeLabels", "bundleLabels"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "keepBoxes keeps the drawing as it is: it takes edgeLabels and bundleLabels only, not {key:?}"
+        ));
+    }
+    if snapshot.compact_whole.is_some() || snapshot.chunked_pending() {
+        return Err("keepBoxes needs the whole view in memory".into());
+    }
+    let mut options = snapshot.options.clone();
+    if let Some(value) = object.get("edgeLabels") {
+        options.edge_labels =
+            serde_json::from_value(value.clone()).map_err(|e| format!("edgeLabels: {e}"))?;
+    }
+    if let Some(value) = object.get("bundleLabels") {
+        options.bundle_labels = value.as_bool().ok_or("bundleLabels must be a boolean")?;
+    }
+    for label in options.edge_labels.values() {
+        if ![label.width, label.height]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0. && *v <= 10000.)
+        {
+            return Err("Invalid label dimensions".into());
+        }
+    }
+    options.config_id = None;
+    if options == snapshot.options {
+        return Ok(snapshot.clone());
+    }
+    let mut result = snapshot.clone();
+    result.options = options;
+    arqlet_layout::place_labels_in_place(&mut result);
+    result.base_revision = Some(snapshot.revision);
+    result.layout_version = snapshot
+        .layout_version
+        .checked_add(1)
+        .ok_or("Layout version overflow")?;
+    result.recomputed_containers.clear();
+    Ok(result)
 }
 
 /// A drag of one node on a drawing that single pass made (`single_pass_auto`), or on one with backbone buses that fell

@@ -62,6 +62,8 @@ mod port_order;
 mod record_stream;
 #[path = "removals_on_loaded_record.rs"]
 mod removals_on_loaded_record;
+#[path = "route_loops.rs"]
+mod route_loops;
 #[path = "session_frames.rs"]
 mod session_frames;
 
@@ -69,6 +71,8 @@ mod session_frames;
 mod box_details;
 #[path = "build_checkpoint.rs"]
 mod build_checkpoint;
+#[path = "bundle_labels.rs"]
+mod bundle_labels;
 #[path = "chunked_seal.rs"]
 mod chunked_seal;
 #[path = "column_import.rs"]
@@ -81,6 +85,8 @@ mod community_groups;
 mod community_hubs;
 #[path = "compact_delta.rs"]
 mod compact_delta;
+#[path = "compact_paths.rs"]
+mod compact_paths;
 #[path = "containers_straight.rs"]
 mod containers_straight;
 #[path = "content.rs"]
@@ -95,6 +101,8 @@ mod curation_labels;
 mod curation_locks;
 #[path = "curation_reroute.rs"]
 mod curation_reroute;
+#[path = "cypher_graph.rs"]
+mod cypher_graph;
 #[path = "cypher_writes.rs"]
 mod cypher_writes;
 #[path = "cypher_writes_bench.rs"]
@@ -337,6 +345,8 @@ mod overview_ports;
 mod overview_references;
 #[path = "overview_restart.rs"]
 mod overview_restart;
+#[path = "overview_routes.rs"]
+mod overview_routes;
 #[path = "overview_rows.rs"]
 mod overview_rows;
 #[path = "overview_stats.rs"]

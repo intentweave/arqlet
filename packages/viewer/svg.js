@@ -46,7 +46,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix,highlight,labels}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // Provisional (#1000): the hand-drawn look (sketch.js). A sketched box is one path holding both strokes, a sketched route one
@@ -68,6 +68,29 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const markers=new Map([[T.arrow,markerId]]);
  const markerFor=colour=>{if(!colour||colour===T.arrow)return markerId;if(!markers.has(colour)){const id=`${markerId}-${markers.size}`;const m=element('marker',{id,viewBox:'0 0 10 10',refX:9,refY:5,markerUnits:'userSpaceOnUse',markerWidth:8,markerHeight:8,orient:'auto-start-reverse'});m.append(element('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:colour}));defs.append(m);markers.set(colour,id);}return markers.get(colour);};
  const nodes=new Map(scene.nodes.map(n=>[n.id,n])),absolute=new Map(scene.nodes.map(n=>[n.id,n.bounds]));
+ // Provisional (#1065, ADR 0047 section 9.8), all off by default: line drawing (the sheet's `lineDrawing`: no fills, hairlines that keep
+ // one pixel at any scale), highlight and dim (`highlight` ids at full strength, the others at the sheet's `dimOpacity`; `faded` nodes
+ // too when the sheet sets it; a route is bright between two highlighted nodes), the `opacity` of nodes and routes of a transition
+ // frame, and labels by drawn size (`labels: {minSize, containerMinSize}`: a text whose font size times `scale` is below it is left out).
+ const lineMode=style.lineDrawing===true,lit=highlight===undefined?null:new Set(highlight),dimOn=style.dimOpacity!==undefined,dimTo=style.dimOpacity??.25;
+ const round4=x=>Math.round(x*1e4)/1e4,own1=o=>typeof o==='number'&&o<1?o:1;
+ const nodeFactor=n=>((lit?!lit.has(n.id):dimOn&&n.faded===true)?dimTo:1)*own1(n.opacity);
+ const routeLit=rt=>!!lit&&lit.has(rt.source)&&lit.has(rt.target);
+ const routeFactor=rt=>((lit?!routeLit(rt):dimOn&&(nodes.get(rt.source)?.faded===true||nodes.get(rt.target)?.faded===true))?dimTo:1)*own1(rt.opacity);
+ const minSize=labels?.minSize??0,textAt=(size,container)=>!labels||size*scale>=(container?labels.containerMinSize??minSize*.6:minSize);
+ let hl=null;
+ if(lit&&style.page?.highlight){hl=style.page.highlight;const g=style.page.gradient;if(g&&!style.page.groups){const gid=`${markerId}-gradient`,grad=element('linearGradient',{id:gid,gradientUnits:'userSpaceOnUse',x1:r.x,y1:r.y,x2:r.x+r.width,y2:r.y+r.height});grad.append(element('stop',{offset:0,'stop-color':g.from}),element('stop',{offset:1,'stop-color':g.to}));defs.append(grad);hl=`url(#${gid})`;}}
+ // Provisional (#1071), the multicolour sheets (`page.groups`, `edge`, `strokes`, `glow`, `labelWeight`): a container takes a colour of its own, a
+ // leaf the colour of its container, colours given out in order of first appearance; frames are drawn in it, highlighted nodes too; highlighted routes
+ // take the edge colour; the widths and the glow apply to what is highlighted (frames: always). Off without `groups`.
+ const pg=style.page,groupColours=pg?.groups,strokes=pg?.strokes??{},lw=pg?.labelWeight?{'font-weight':pg.labelWeight}:{};
+ const rootOf=n=>n.container||!n.parentId||!nodes.has(n.parentId)?n.id:n.parentId,roots=new Map();
+ if(groupColours)for(const n of scene.nodes){const id=rootOf(n);if(!roots.has(id))roots.set(id,roots.size);}
+ const groupOf=n=>groupColours?groupColours[roots.get(rootOf(n))%groupColours.length]:null;
+ const glowId=lit&&pg?.glow?`${markerId}-glow`:null;
+ if(glowId){const f=element('filter',{id:glowId,x:'-50%',y:'-50%',width:'200%',height:'200%'});f.append(element('feGaussianBlur',{in:'SourceGraphic',stdDeviation:3,result:'blur'}));const m=element('feMerge');m.append(element('feMergeNode',{in:'blur'}),element('feMergeNode',{in:'SourceGraphic'}));f.append(m);defs.append(f);}
+ const routeInk=pg?.edge&&hl?pg.edge:hl,glow=el=>{if(glowId)el.setAttribute('filter',`url(#${glowId})`);return el;};
+ const hairline=el=>{el.setAttribute('stroke-width',1);el.setAttribute('vector-effect','non-scaling-stroke');};
  // Property lines are view-only content (#338). Clip to the existing outline: painting must never resize a node.
  let propertyClip=0;
  const propertyLines=(group,n,colour)=>{
@@ -168,9 +191,9 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  for(const n of [...nodes.values()].filter(n=>parents.has(n.id)).sort((a,b)=>depth(a)-depth(b))){const r=absolute.get(n.id);
   // A circle container is a disc inscribed in its square box, like a circle leaf; its controls sit on the disc.
   const round=n.shape==='circle',mx=r.x+r.width/2,my=r.y+r.height/2,rad=Math.min(r.width,r.height)/2,on45=rad*.62,look=looks.node(n);
-  const frameStroke=invalid.has(n.id)?T.invalid:look.stroke??T.frameStroke,extra={...(look.strokeWidth!==undefined?{'stroke-width':look.strokeWidth}:{}),...(look.dash?{'stroke-dasharray':look.dash}:{})};
+  const frameStroke=invalid.has(n.id)?T.invalid:look.stroke??(groupColours?groupOf(n):hl&&lit.has(n.id)?hl:T.frameStroke),extra={...(look.strokeWidth??strokes.frame!==undefined?{'stroke-width':look.strokeWidth??strokes.frame}:{}),...(look.dash?{'stroke-dasharray':look.dash}:{})};
   const skF=sketchOf(look),frame=skF?sketched(skF,round?'circle':'rect',round?{cx:mx,cy:my,r:rad}:{rect:r,radius:radiusOf(look,r,10)},n.id,{fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})}):round?element('circle',{cx:mx,cy:my,r:rad,fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})})
-   :element('rect',{...r,rx:radiusOf(look,r,10),fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})});if(stubs.has(n.id)){frame.setAttribute('stroke-dasharray','6 4');frame.setAttribute('opacity','.45');frame.setAttribute('data-stub','true');}if(pinned.has(n.id))frame.setAttribute('data-pinned-id',n.id);{const why=hint(n.id);if(why)frame.append(why);}svg.append(frame);{const h=skF&&hatched(skF,round?{cx:mx,cy:my,r:rad}:r,n.id,frameStroke);if(h)svg.append(h);}if(n.kind==='entity')svg.append(element('line',{x1:r.x,y1:r.y+34,x2:r.x+r.width,y2:r.y+34,stroke:T.frameStroke,'pointer-events':'none'}));
+   :element('rect',{...r,rx:radiusOf(look,r,10),fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})});if(stubs.has(n.id)){frame.setAttribute('stroke-dasharray','6 4');frame.setAttribute('opacity','.45');frame.setAttribute('data-stub','true');}if(lineMode){frame.setAttribute('fill','none');hairline(frame);}{const f=nodeFactor(n);if(f<1)frame.setAttribute('opacity',round4(f*(stubs.has(n.id)?.45:1)));}if(pinned.has(n.id))frame.setAttribute('data-pinned-id',n.id);{const why=hint(n.id);if(why)frame.append(why);}svg.append(frame);{const h=skF&&hatched(skF,round?{cx:mx,cy:my,r:rad}:r,n.id,frameStroke);if(h)svg.append(h);}if(n.kind==='entity')svg.append(element('line',{x1:r.x,y1:r.y+34,x2:r.x+r.width,y2:r.y+34,stroke:T.frameStroke,'pointer-events':'none'}));
   const size=controlSize(Math.min(24,r.width/4));
   // The inside of the frame, 18 screen pixels wide, is the handle of a container: a press there starts a move, as a press on
   // a leaf does (ADR 0009, section 4). Top-level containers move the same way; their pins are in the view's frame. Hovering
@@ -188,9 +211,9 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
     rings.push(zone);
    }
   }
-  const title=element('text',round?{x:mx,y:my-rad+Math.min(34,rad*.3),'text-anchor':'middle',fill:look.text??T.title,'font-size':14,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id}:{x:onToggle?r.x+10+size:r.x+12,y:r.y+25,fill:look.text??T.title,'font-size':14,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id},(onToggle||round?'':'▾ ')+n.label.slice(0,55));title.onclick=e=>choose(n,e);
+  const title=element('text',round?{x:mx,y:my-rad+Math.min(34,rad*.3),'text-anchor':'middle',fill:look.text??T.title,'font-size':14,...lw,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id}:{x:onToggle?r.x+10+size:r.x+12,y:r.y+25,fill:look.text??T.title,'font-size':14,...lw,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id},(onToggle||round?'':'▾ ')+n.label.slice(0,55));title.onclick=e=>choose(n,e);
   // The header is the handle of a container: dragging it moves the container with its children (ADR 0009, section 4).
-  if(onNodeDragStart)title.onpointerdown=e=>onNodeDragStart(n,e);title.onkeydown=e=>{if(e.key==='Enter')choose(n,e);};top.push(title);
+  if(onNodeDragStart)title.onpointerdown=e=>onNodeDragStart(n,e);title.onkeydown=e=>{if(e.key==='Enter')choose(n,e);};{const f=nodeFactor(n);if(f<1)title.setAttribute('opacity',round4(f));}if(textAt(14,true))top.push(title);
   if(onToggle)top.push(round?toggleControl(n,mx-on45-size/2,my-on45-size/2,size):toggleControl(n,r.x+6,r.y+6,size));
   if(onPin)top.push(round?pinControl(n,mx+on45-size/2,my-on45-size/2,size):pinControl(n,r.x+r.width-size-6,r.y+6,size));
   // The resize handle at the bottom-right corner: dragging it sets the container's minimum size (ADR 0010, decision 3).
@@ -257,7 +280,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   const opacity=look.opacity??(aggregated?0.3+0.55*Math.min(1,Math.log2(total+1)/6):.75);
   const arrow=look.arrow==='none'?null:markerFor(look.arrow);
   const skR=sketchOf(look);
-  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:{})});
+  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&routeLit(route)?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&routeLit(route)&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:groupColours?SKETCH_ATTRS:{})});
+  if(hl&&routeLit(route))glow(line);if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=routeFactor(route);if(f<1)line.setAttribute('opacity',round4(f));}
   if(aggregated&&total>1){line.append(element('title',{},`${weight} edge${weight===1?'':'s'} ${route.source} → ${route.target}${back?`, ${back} back`:''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},back?`${weight} ⇄ ${back}`:String(weight)));}
   else if(weight>1){line.append(element('title',{},`${weight} bundled edges${route.members?.length?': '+route.members.join(', '):''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},String(weight)));}
   svg.append(line);
@@ -269,7 +293,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
    // The branch each edge ends on (the trunk, -1, for an edge that ends where the trunk does) carries the arrow.
    const ends=new Set(net.edges.map(m=>m.branches.length?m.branches[m.branches.length-1]:-1));
    const part=(index,points,edges)=>{if(points.length<2)return;const isActive=!!active&&edges.includes(active.id),bad=edges.some(id=>{const r=byRoute.get(id);return r.invalid||conflictedRoutes.has(id);});
-    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:skN?sketchPoints(points,`${net.id}:${index}`,skN.roughness,!!look.dash):points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round',...(skN?{'stroke-linecap':'round',class:'lw-sketch'}:{})});
+    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:skN?sketchPoints(points,`${net.id}:${index}`,skN.roughness,!!look.dash):points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&edges.some(id=>routeLit(byRoute.get(id)))?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&edges.some(id=>routeLit(byRoute.get(id)))&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round',...(skN?{'stroke-linecap':'round',class:'lw-sketch'}:{})});
+    if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=Math.max(...edges.map(id=>routeFactor(byRoute.get(id))));if(f<1)line.setAttribute('opacity',round4(f));}
     svg.append(line);};
    part(-1,net.trunk,[...ids]);
    net.branches.forEach((b,i)=>part(i,b.points,b.edges));
@@ -330,7 +355,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  {const why=hint(n.id);if(why)g.append(why);}
  // The outline is the engine's: a circle is the disc inscribed in its box, a rectangle is its box.
  const own=looks.node(n);
- const look={fill:n.id===selected?T.selectedFill:own.fill??T.leafFill,stroke:invalid.has(n.id)?T.invalid:n.id===selected?T.selectedStroke:own.stroke??T.leafStroke,...(own.strokeWidth!==undefined?{'stroke-width':own.strokeWidth}:{}),...(own.dash?{'stroke-dasharray':own.dash}:{})};
+ const look={fill:n.id===selected?T.selectedFill:own.fill??T.leafFill,stroke:invalid.has(n.id)?T.invalid:n.id===selected?T.selectedStroke:own.stroke??(hl&&lit.has(n.id)?groupOf(n)??hl:T.leafStroke),...(own.strokeWidth??(hl&&lit.has(n.id)?strokes.node:undefined)!==undefined?{'stroke-width':own.strokeWidth??strokes.node}:{}),...(own.dash?{'stroke-dasharray':own.dash}:{})};
  // The hit area is at least 18 screen pixels, so a small node is as easy to press as a container's ring (ADR 0009).
  const hitW=Math.max(r.width,18/scale),hitH=Math.max(r.height,18/scale),cx=r.x+r.width/2,cy=r.y+r.height/2;
  // A circle node: its label is centred in the disc, and the pin control sits on the disc's upper right, not in the box corner.
@@ -347,7 +372,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   :glyph?.kind==='tick'?element('line',{x1:glyph.cx,y1:glyph.cy,x2:glyph.x2,y2:glyph.y2,stroke:look.stroke,'stroke-width':glyph.width,'stroke-linecap':'butt'})
   :glyph?element('circle',{cx:glyph.cx,cy:glyph.cy,r:glyph.r,...look})
   :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):outline?element('polygon',{points:outline.map(p=>`${p.x},${p.y}`).join(' '),...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
- g.append(shape);
+ g.append(shape);if(hl&&lit.has(n.id)&&!glyph&&!attribute)glow(shape);
+ if(lineMode&&!attribute&&glyph?.kind!=='tick'){shape.setAttribute('fill','none');if(!glyph)hairline(shape);}
  // Provisional (partly shown containers): a rest (`rest:<container>`, kind `rest`) holds the children a container does not show; its outline is dashed, so that it reads as "more here".
  if(n.kind==='rest'&&!outline&&glyph?.kind!=='tick')shape.setAttribute('stroke-dasharray','6 4');
  {const h=skL&&!outline&&hatched(skL,n.shape==='circle'?{cx,cy,r:Math.min(r.width,r.height)/2}:r,n.id,look.stroke);if(h)g.append(h);}
@@ -356,12 +382,12 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const size=controlSize(Math.min(r.height*.5,r.width/5,24)),toggled=onToggle&&collapsed.has(n.id);
  // A glyph's name stands outside it, right of and below the dot.
  // A tick's or a pill's name beyond its tip or end.
- if(glyph?.kind==='tick'||glyph?.kind==='pill')g.append(element('text',{x:glyph.labelX,y:glyph.labelY,'text-anchor':glyph.align==='left'?'start':glyph.align==='right'?'end':'middle','dominant-baseline':glyph.baseline==='middle'?'middle':glyph.baseline==='top'?'text-before-edge':'text-after-edge',fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));
- else if(glyph)g.append(element('text',{x:glyph.labelX,y:glyph.labelY,fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));
- else if(!n.rows?.length){
+ if(glyph?.kind==='tick'||glyph?.kind==='pill'){if(textAt(12))g.append(element('text',{x:glyph.labelX,y:glyph.labelY,'text-anchor':glyph.align==='left'?'start':glyph.align==='right'?'end':'middle','dominant-baseline':glyph.baseline==='middle'?'middle':glyph.baseline==='top'?'text-before-edge':'text-after-edge',fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));}
+ else if(glyph){if(textAt(12))g.append(element('text',{x:glyph.labelX,y:glyph.labelY,fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));}
+ else if(!n.rows?.length&&textAt(13)){
   // The label is cut by the room the box leaves (6 to 10 units of padding each side, a toggle's width), measured with the caller's metric.
   const full=(collapsed.has(n.id)&&!onToggle?'▸ ':'')+n.label,room=(round?2*rad:r.width)-16-(toggled&&!round?size-2:0),shown=fitLabel(full,room,13,labelWidth);
-  const lt=element('text',round?{x:cx,y:n.propertyLines?.length?cy-Math.min(r.height,50+n.propertyLines.length*16)/2+26:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+(n.propertyLines?.length?26:32),fill:own.text??T.text,'font-size':13},shown);
+  const lt=element('text',round?{x:cx,y:n.propertyLines?.length?cy-Math.min(r.height,50+n.propertyLines.length*16)/2+26:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,...lw,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+(n.propertyLines?.length?26:32),fill:own.text??T.text,'font-size':13,...lw},shown);
   if(shown!==full)lt.append(element('title',{},full));
   g.append(lt);
  }
@@ -370,11 +396,11 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  // Rows of a node (ADR 0011): the engine gives each row its rectangle; the viewer draws the text inside it. The first row
 // is the title, a rule separates it from the others.
 if(n.rows?.length){
-  n.rows.forEach((row,i)=>{const b=row.bounds,t=element('text',{x:b.x+6,y:b.y+b.height/2+5,fill:i===0?own.text??T.text:T.row,'font-size':i===0?14:13,'font-weight':i===0?'600':'400',...(row.id?.startsWith('arqlet:property:')?{}:{'pointer-events':'none'})},row.label);if(row.id?.startsWith('arqlet:property:'))t.append(element('title',{},row.label));g.append(t);});
+  n.rows.forEach((row,i)=>{const b=row.bounds,t=element('text',{x:b.x+6,y:b.y+b.height/2+5,fill:i===0?own.text??T.text:T.row,'font-size':i===0?14:13,'font-weight':i===0?'600':'400',...(row.id?.startsWith('arqlet:property:')?{}:{'pointer-events':'none'})},row.label);if(row.id?.startsWith('arqlet:property:'))t.append(element('title',{},row.label));if(textAt(i===0?14:13))g.append(t);});
   const t=n.rows[0].bounds;
   if(n.rows.length>1)g.append(element('line',{x1:r.x,y1:t.y+t.height+2,x2:r.x+r.width,y2:t.y+t.height+2,stroke:T.frameStroke,'pointer-events':'none'}));
 }
-if(onPin&&n.kind!=='attribute')g.append(glyph?pinControl(n,glyph.cx+glyph.r,glyph.cy-glyph.r-size,size):pinControl(n,round?cx+rad*.62-size/2:r.x+r.width-size-4,round?cy-rad*.62-size/2:r.y+4,size));g.append(element('title',{},n.id));const select=e=>choose(n,e);g.onclick=select;g.onkeydown=e=>{if(e.key==='Enter')select(e);};if(onNodeDragStart&&!parents.has(n.id))g.onpointerdown=e=>onNodeDragStart(n,e);if(active&&!endpoints.has(n.id))g.setAttribute('opacity','.4');svg.append(g);}
+if(onPin&&n.kind!=='attribute')g.append(glyph?pinControl(n,glyph.cx+glyph.r,glyph.cy-glyph.r-size,size):pinControl(n,round?cx+rad*.62-size/2:r.x+r.width-size-4,round?cy-rad*.62-size/2:r.y+4,size));g.append(element('title',{},n.id));const select=e=>choose(n,e);g.onclick=select;g.onkeydown=e=>{if(e.key==='Enter')select(e);};if(onNodeDragStart&&!parents.has(n.id))g.onpointerdown=e=>onNodeDragStart(n,e);if(active&&!endpoints.has(n.id))g.setAttribute('opacity','.4');{const f=nodeFactor(n);if(f<1)g.setAttribute('opacity',round4(f*(active&&!endpoints.has(n.id)?.4:stubs.has(n.id)?.45:1)));}svg.append(g);}
  // Provisional (ADR 0022 §3, M2b): marks of the groups too scattered for hulls. A dot at the bottom right of the member's
  // box (the pin is at the top right, a container's resize handle in the corner itself), in its dimension's hue, after the nodes so that it sits on them; several marks on one box step to the left.
  // Like hulls, marks take no pointer events: the node under them stays reachable.
@@ -397,6 +423,7 @@ if(onPin&&n.kind!=='attribute')g.append(glyph?pinControl(n,glyph.cx+glyph.r,glyp
   if(onPortDragStart){const hit=element('circle',{'data-port-hit':port.id,cx:port.position.x,cy:port.position.y,r:Math.min(9/Math.max(scale||1,.0001),6),fill:'transparent','pointer-events':'all',style:'cursor:grab'});hit.onpointerdown=e=>{e.stopPropagation();onPortDragStart(port,e);};svg.append(hit);}}
  for(const crossing of scene.crossings){const mark=element('rect',{x:crossing.position.x-3,y:crossing.position.y-3,width:6,height:6,fill:T.crossing,'pointer-events':'none'});mark.append(element('title',{},`${crossing.edgeId} → ${crossing.containerId}`));svg.append(mark);}
  for(const label of scene.labels){
+  if(!textAt(12))continue;
   const r=label.bounds,lines=String(label.text).split('\n');
   // The text of a node (#772) lies in the node's box, which the engine made large enough: no box of its own, every line drawn whole.
   const node=label.kind==='node';

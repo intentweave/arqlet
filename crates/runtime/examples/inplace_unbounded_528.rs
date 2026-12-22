@@ -2,7 +2,14 @@
 //! of `regress_551` (a containment tree of mixed fan-out, edges mostly local). The session is a direct `EngineSession`, whose
 //! snapshot nothing else holds, so a write can edit the source graph and the structure where they stand.
 //!
-//!   cargo run --profile fast -p arqlet-runtime --example inplace_unbounded_528 -- NODES EDGES [REPS] [COMMUNITIES]
+//!   cargo run --profile fast -p arqlet-runtime --example inplace_unbounded_528 -- NODES EDGES [REPS] [COMMUNITIES] [STRETCHES]
+//!
+//! With the argument STRETCHES `removals` (#1046) the driver measures removals instead: `removeEdges` of 10 edges and `removeNodes` of 10
+//! leaves on the copying path (what a flat session does today), and the floor of an order-preserving removal in place: the time and
+//! allocator bytes of taking 10 edges out of the flat edge list and of the positional `ends` list (O(E) moves, nothing renumbered else).
+//!
+//! With STRETCHES (a list such as `1,4,10,100`) the driver measures stretches instead: W deferred writes (10 nodes and 10 edges each)
+//! and then the layout, REPS times for each W; one line per W with the bytes, calls and instructions of the writes and of the layout.
 //!
 //! One JSON line per operation: the allocator's bytes and calls per request (p50; they do not depend on the load), the instructions
 //! retired (macOS), the time and the 1-minute load. The last line is a digest of the answers and of the state after the next layout
@@ -208,6 +215,91 @@ fn measure(name: &str, s: &mut EngineSession, reps: usize, mut make: impl FnMut(
     );
 }
 
+/// Runs `reps` stretches of `w` deferred writes and one layout, and prints the p50 of the writes (all of a stretch) and of the layout.
+fn stretch(s: &mut EngineSession, w: usize, reps: usize, counter: &mut usize) {
+    let mut writes: Vec<(u64, u64, u64, u64)> = vec![];
+    let mut layouts: Vec<(u64, u64, u64, u64)> = vec![];
+    let now = || {
+        (
+            BYTES.load(Relaxed),
+            CALLS.load(Relaxed),
+            instructions().unwrap_or(0),
+            Instant::now(),
+        )
+    };
+    for _ in 0..reps {
+        let (b0, c0, i0, t0) = now();
+        for _ in 0..w {
+            *counter += 1;
+            let k = *counter;
+            let nodes: Vec<Value> = (0..10)
+                .map(|i| json!({"id": format!("s{k}_{i}"), "kind": "fn", "label": "a", "parentId": format!("n{}", (i * 37 + k) % 50)}))
+                .collect();
+            let edges: Vec<Value> = (0..10)
+                .map(|i| json!({"id": format!("se{k}_{i}"), "kind": "calls", "source": format!("s{k}_{i}"), "target": format!("n{}", (i * 37 + k) % 50)}))
+                .collect();
+            run(
+                s,
+                &json!({"op": "patch", "patch": {"nodes": nodes, "edges": edges}, "layout": "defer", "scene": false}),
+            );
+        }
+        let (b1, c1, i1, t1) = now();
+        run(s, &json!({"op": "layout", "scene": false}));
+        let (b2, c2, i2, t2) = now();
+        writes.push((b1 - b0, c1 - c0, i1 - i0, (t1 - t0).as_micros() as u64));
+        layouts.push((b2 - b1, c2 - c1, i2 - i1, (t2 - t1).as_micros() as u64));
+    }
+    let p = |v: &[(u64, u64, u64, u64)], f: fn(&(u64, u64, u64, u64)) -> u64| {
+        p50(v.iter().map(f).collect())
+    };
+    println!(
+        "{}",
+        json!({"stretch": w, "reps": reps,
+            "writesAllocBytesP50": p(&writes, |x| x.0), "writesAllocCallsP50": p(&writes, |x| x.1),
+            "writesMinstrP50": p(&writes, |x| x.2) / 1_000_000, "writesMsP50": p(&writes, |x| x.3) as f64 / 1000.,
+            "layoutAllocBytesP50": p(&layouts, |x| x.0), "layoutAllocCallsP50": p(&layouts, |x| x.1),
+            "layoutMinstrP50": p(&layouts, |x| x.2) / 1_000_000, "layoutMsP50": p(&layouts, |x| x.3) as f64 / 1000.,
+            "load": load()})
+    );
+}
+
+/// The floor of an order-preserving removal of 10 edges in place: the list of edges and the list of their ends, compacted.
+fn removal_floor(s: &mut EngineSession, reps: usize) {
+    let snapshot = s.snapshot_copy_for_measurement().unwrap();
+    let source = snapshot.source_graph.as_ref().unwrap();
+    let mut times = vec![];
+    let mut bytes = vec![];
+    let mut calls = vec![];
+    for r in 0..reps {
+        let mut edges: Vec<arqlet_model::Edge> = source.edges.iter().cloned().collect();
+        let mut ends: Vec<(Option<usize>, Option<usize>)> = (0..edges.len())
+            .map(|i| (Some(i % 1000), Some(i % 777)))
+            .collect();
+        let dead: Vec<usize> = (1..=10).map(|i| edges.len() / 11 * i + r).collect();
+        let (b0, c0, t0) = (BYTES.load(Relaxed), CALLS.load(Relaxed), Instant::now());
+        let mut at = 0;
+        edges.retain(|_| {
+            at += 1;
+            !dead.contains(&(at - 1))
+        });
+        let mut at = 0;
+        ends.retain(|_| {
+            at += 1;
+            !dead.contains(&(at - 1))
+        });
+        times.push(t0.elapsed().as_micros() as u64);
+        bytes.push(BYTES.load(Relaxed) - b0);
+        calls.push(CALLS.load(Relaxed) - c0);
+        assert_eq!(edges.len() + 10, source.edges.len());
+        assert_eq!(ends.len(), edges.len());
+    }
+    println!(
+        "{}",
+        json!({"op": "floor_in_place_removal_of_10_edges_from_the_lists", "reps": reps, "edges": source.edges.len(),
+            "allocBytesP50": p50(bytes), "allocCallsP50": p50(calls), "msP50": p50(times) as f64 / 1000., "load": load()})
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let nodes: usize = args[1].parse().unwrap();
@@ -237,6 +329,48 @@ fn main() {
         &json!({"op": "patch", "layout": "now", "scene": false,
         "patch": {"nodes": [{"id": "warm", "kind": "fn", "label": "warm", "parentId": "n1"}]}}),
     );
+    if args.get(5).is_some_and(|a| a == "removals") {
+        let edge_ids = |r: usize, base: usize| -> Vec<Value> {
+            (0..10)
+                .map(|i| json!(format!("e{}", base + r * 10 + i)))
+                .collect()
+        };
+        for r in 0..reps {
+            let nodes: Vec<Value> = (0..10)
+                .map(|i| json!({"id": format!("a{r}_{i}"), "kind": "fn", "label": "a", "parentId": format!("n{}", (i * 37) % 50)}))
+                .collect();
+            run(
+                &mut s,
+                &json!({"op": "patch", "layout": "defer", "scene": false, "patch": {"nodes": nodes}}),
+            );
+        }
+        measure(
+            "defer_remove_10_edges",
+            &mut s,
+            reps,
+            |r| json!({"op": "patch", "layout": "defer", "scene": false, "patch": {"removeEdges": edge_ids(r, 1000)}}),
+        );
+        measure("defer_remove_10_edges_and_10_leaves", &mut s, reps, |r| {
+            json!({"op": "patch", "layout": "defer", "scene": false, "patch": {"removeEdges": edge_ids(r, 200_000),
+                "removeNodes": (0..10).map(|i| json!(format!("a{r}_{i}"))).collect::<Vec<_>>()}})
+        });
+        removal_floor(&mut s, reps);
+        return;
+    }
+    if let Some(list) = args.get(5) {
+        let mut counter = 0;
+        for w in list.split(',') {
+            stretch(&mut s, w.parse().unwrap(), reps, &mut counter);
+        }
+        for request in [json!({"op": "export"}), json!({"op": "content"})] {
+            run(&mut s, &request);
+        }
+        println!(
+            "{}",
+            json!({"measure": "digest", "answersAndState": format!("{:016x}", DIGEST.load(Relaxed))})
+        );
+        return;
+    }
     let defer =
         |patch: Value| json!({"op": "patch", "patch": patch, "layout": "defer", "scene": false});
     measure("defer_add_10_nodes_10_edges", &mut s, reps, |r| {

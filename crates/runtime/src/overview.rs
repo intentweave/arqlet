@@ -21,6 +21,7 @@ mod derived;
 mod export;
 mod labels;
 mod node_labels;
+mod routes;
 pub(crate) use carry::carry;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
@@ -78,6 +79,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             // Provisional (#714): read again by `lay_out`; labels only, so not in the hierarchy key.
             "edgeLabels" => {
                 labels::of(v)?;
+            }
+            // Provisional (#1042): read again by `lay_out`; routes only, so not in the hierarchy key.
+            "edgeRoutes" => {
+                routes::option(value)?;
             }
             // Provisional (#296, section 17): purity of the clusters under the naming rule's partition.
             "purity" => {
@@ -785,7 +790,7 @@ fn representation_of(
 }
 
 /// Rounds a coordinate to hundredths, which keeps the response small; the layout itself is computed in full precision.
-fn round(x: f64) -> f64 {
+pub(super) fn round(x: f64) -> f64 {
     (x * 100.).round() / 100.
 }
 
@@ -2163,6 +2168,7 @@ fn lay_out(
         labels_omitted: None,
         labels_dropped: None,
         subgraph: None,
+        routes: None,
     };
     // Provisional (#714): the boxes of the labelled edges, before the cut folds edges (a folded edge is not drawn).
     if let Some(specs) = labels::of(v)? {
@@ -2194,6 +2200,10 @@ fn lay_out(
     }
     ports::attach_rows(&mut overview, &node_rows);
     name_merged_edges(&mut overview, graph);
+    // Provisional (#1042): the routes of the edges that the answer holds, after the cut and the merge of parallel lines.
+    if routes::of(v)? {
+        overview.routes = Some(routes::attach(&overview));
+    }
     // Provisional (#712): the labels of the nodes that the answer holds, after the cut and the edge labels.
     if let Some(request) = node_labels::of(v)? {
         node_labels::place(&request, &mut overview)?;
@@ -2329,6 +2339,8 @@ fn positions_only(v: &Value) -> bool {
         && v["options"].get("colorBy").is_none_or(Value::is_null)
         // Provisional (#714): the boxes follow the places.
         && v["options"].get("edgeLabels").is_none_or(Value::is_null)
+        // Provisional (#1042): the routes follow the places.
+        && v["options"].get("edgeRoutes").is_none_or(Value::is_null)
         && v["options"]
             .get("purity")
             .is_none_or(|p| p.is_null() || p == &Value::Bool(false))
