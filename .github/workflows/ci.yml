@@ -126,7 +126,13 @@ jobs:
       # Profile `ci-test` (Cargo.toml): optimised, with the overflow checks and debug assertions of the
       # debug profile (`--profile fast` would wrap an overflow); see CLAUDE.md. A `usize` overflow must panic here.
       # The diagnostics stay on the log; the JSON on standard output names the test binaries.
-      - run: cargo +stable test ${{ needs.changes.outputs.args }} --locked --profile ci-test --no-run --message-format=json-render-diagnostics > build.json
+      # The JSON goes to build.json (the shard tool reads the executables from it); on a failure, print the compiler's messages,
+      # which the JSON format would otherwise hide.
+      - run: |
+          cargo +stable test ${{ needs.changes.outputs.args }} --locked --profile ci-test --no-run --message-format=json-render-diagnostics > build.json || {
+            node -e 'for (const l of require("fs").readFileSync("build.json", "utf8").split("\n")) { try { const m = JSON.parse(l); if (m.reason === "compiler-message" && m.message.level === "error") console.log(m.message.rendered); } catch {} }'
+            exit 1
+          }
       # Copies the test binaries and a manifest to one folder (tools/ci-shard.mjs).
       - run: node tools/ci-shard.mjs pack build.json test-binaries
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
