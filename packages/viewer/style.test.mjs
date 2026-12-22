@@ -315,3 +315,22 @@ test('a tick\'s name shows from afar beyond its tip, aligned as its own name', a
   const [[, x, y]] = draw(0.3);
   assert.deepEqual([x, y], [200 - 9 * 0.3 - 3 - 15, 150 - 3 - 10 * 0.6]);
 });
+
+test('callGraph (#1003): a call is as wide as its count says, a back edge is dashed in the accent colour', () => {
+  const style = createStyle(STYLE_PRESETS.callGraph);
+  const call = (id, weight, extra = {}) => ({id, kind: 'calls', weight, ...extra});
+  const w = r => style.edge(r).width;
+  // Counts of 40 and 70 differ (the default width stops growing at a weight of 7), one is thin, and the width is capped.
+  assert.ok(w(call('a', 70)) > w(call('b', 40)) && w(call('b', 40)) > w(call('c', 1)));
+  assert.equal(w(call('c', 1)), 1.6);
+  assert.equal(w(call('d', 1e9)), 9);
+  assert.equal(style.edge(call('e', 3)).dash, undefined);
+  const back = style.edge(call('f', 3, {back: true}));
+  assert.equal(back.dash, '6 4');
+  assert.equal(back.stroke, back.arrow);
+  // An explicit width wins, and the helper key does not leak into the resolved style.
+  const own = createStyle({rules: [{selector: 'edge', style: {widthBy: 'weight', width: 2}}]});
+  assert.deepEqual(own.edge(call('g', 70)), {width: 2});
+  assert.equal('widthBy' in style.edge(call('h', 5)), false);
+  assert.equal(style.node({id: 'f', kind: 'function'}).radius, 'pill');
+});

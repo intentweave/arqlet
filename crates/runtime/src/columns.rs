@@ -780,6 +780,7 @@ mod tests {
             back_weight: (id == "e2").then_some(2),
             kinds: Default::default(),
             back_kinds: Default::default(),
+            back: false,
             invalid: false,
             rounded: id == "e1",
             members: if id == "e2" {
