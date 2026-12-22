@@ -35,3 +35,12 @@ export const metroSheet = () => {
     rules: metro.rules.map(r => ({...r, style: Object.fromEntries(Object.entries(r.style).map(([k, v]) => [k, v === '#ffffff' ? 'var(--canvas)' : v === '#1b1b1b' ? 'var(--text)' : v]))})),
   };
 };
+
+/** The metro preset for a drawing without buses (provisional): thick coloured lines by edge kind with arrowheads, the boxes with a heavier outline. */
+export const metroLinksSheet = () => {
+  const base = metroSheet();
+  const kinds = {data: 'var(--line-2)', call: 'var(--line-1)', event: 'var(--line-5)'};
+  return {...base, rules: [...base.rules,
+    ...Object.entries(kinds).map(([kind, colour]) => ({selector: `edge[kind=${kind}]`, style: {stroke: colour, arrow: colour, width: 5, opacity: 1}})),
+    {selector: 'leaf', style: {strokeWidth: 3}}]};
+};

@@ -255,7 +255,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
   // with reduced motion it is never one, only the two scenes of the beats.
   // The request that the first transition of each section needs, and how many of it the page has sent when beat 1 is prefetched.
-  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
+  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], swimlanes: ['import', 2], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
   for (const id of Object.keys(ahead)) {
     try {
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
@@ -336,6 +336,17 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check(octi.hulls === 0 && octi.frames >= 6, `strategies b2: octilinear keeps its frames (${octi.frames})`);
     check(!/hull/i.test(octi.summary) && /octilinear/i.test(octi.summary), `strategies b2: the summary matches the octilinear drawing, not the hulls ("${octi.summary.slice(0, 120)}")`);
     await shot('strategies-octilinear');
+    // The metro beat (same scene, the viewer's metro preset): thicker lines than the octilinear beat, the same routes and boxes, no new request, the colours from the theme's variables.
+    const lines = () => evaluate(`JSON.stringify((() => { const s = document.querySelector('#strategies svg.drawing:not([hidden])'); const r = [...s.querySelectorAll('polyline[data-route-id]')];
+      return {routes: r.length, nodes: s.querySelectorAll('g[data-node-id]').length, width: Math.min(...r.map(l => parseFloat(getComputedStyle(l).strokeWidth) || 0)), strokes: [...new Set(r.map(l => getComputedStyle(l).stroke))].length}; })())`).then(JSON.parse);
+    const flat = await lines(); const sentBefore = (await stats()).requests.length;
+    await goBeat('strategies', 3); await sleep(400);
+    const metro = await lines();
+    check(metro.routes === flat.routes && metro.nodes === flat.nodes, `strategies b3: the metro beat draws the octilinear scene (${metro.routes} routes and ${metro.nodes} boxes against ${flat.routes} and ${flat.nodes})`);
+    check(metro.width >= 4 && metro.width > flat.width, `strategies b3: the metro lines are thicker (${metro.width} against ${flat.width})`);
+    check(metro.strokes >= 2, `strategies b3: the metro lines have a colour for each kind of edge (${metro.strokes})`);
+    check((await stats()).requests.length === sentBefore, 'strategies b3: the metro style sends no request');
+    await shot('strategies-metro');
     await goBeat('strategies', 1); await sleep(400);
     await shot('strategies-organic');
   } catch (error) {
