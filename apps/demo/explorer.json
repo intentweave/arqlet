@@ -1,0 +1,27 @@
+{
+  "note": "The explorer's views as data (ADR 0047, section 9). Each aspect is a Wikidata property: the edge kind it switches and the node kinds that only it shows. Each lens is a way to group the people, from a relation of the data. Provisional.",
+  "dataset": "wikidata-physicists",
+  "aspects": [
+    {"id": "advisor", "label": "Advisor and student", "property": "P184", "edgeKinds": ["doctoral advisor"], "nodeKinds": [], "on": true},
+    {"id": "influence", "label": "Influenced by", "property": "P737", "edgeKinds": ["influenced by"], "nodeKinds": [], "on": true},
+    {"id": "workplace", "label": "Where they worked", "property": "P108", "edgeKinds": ["employer"], "nodeKinds": ["institution"], "on": false},
+    {"id": "education", "label": "Where they studied", "property": "P69", "edgeKinds": ["educated at"], "nodeKinds": ["institution"], "on": false},
+    {"id": "awards", "label": "Awards", "property": "P166", "edgeKinds": ["award received"], "nodeKinds": ["award"], "on": false},
+    {"id": "fields", "label": "Fields", "property": "P101", "edgeKinds": ["field of work"], "nodeKinds": ["field"], "on": false},
+    {"id": "works", "label": "Notable work", "property": "P800", "edgeKinds": ["notable work"], "nodeKinds": ["work"], "on": false},
+    {"id": "discoveries", "label": "Discoveries", "property": "P61", "edgeKinds": ["discovered by"], "nodeKinds": ["discovery"], "on": false}
+  ],
+  "lenses": [
+    {"id": "workplace", "label": "By workplace", "relation": "employer", "caption": "Each person sits in the institutions where they worked. A person who worked at several is one box in the first and a reference in each of the others (multiple membership)."},
+    {"id": "education", "label": "By university studied at", "relation": "educated at", "caption": "Each person sits in the institutions where they studied; several institutions give references."},
+    {"id": "fields", "label": "By field of work", "relation": "field of work", "caption": "Each person sits in their fields of work; most have several."},
+    {"id": "awards", "label": "By award", "relation": "award received", "caption": "Each person sits in the awards they received (awards shared by at least four people in the extract)."},
+    {"id": "lineage", "label": "By advisor lineage", "relation": "doctoral advisor", "caption": "Each person sits in a nest of their advisors, from the oldest known ancestor in the extract down to the advisor: the nesting is the lineage."}
+  ],
+  "queries": [
+    {"id": "nobel", "label": "Nobel laureates in physics", "query": "MATCH (p)-[:`award received`]->(a) WHERE a.label = 'Nobel Prize in Physics' RETURN p"},
+    {"id": "advised-two", "label": "Students of Sommerfeld's students", "query": "MATCH (s)-[:`doctoral advisor`]->(m)-[:`doctoral advisor`]->(r) WHERE r.label = 'Arnold Sommerfeld' RETURN s"},
+    {"id": "worked-and-studied", "label": "Worked where they studied", "query": "MATCH (p)-[:`employer`]->(i)<-[:`educated at`]-(p) RETURN p, i"}
+  ],
+  "around": {"anchor": "q40904", "hops": 1}
+}

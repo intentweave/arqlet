@@ -38,7 +38,11 @@ const sheet = metro => ({
 export async function heroSvg({root, graphFile, run, label}) {
   const {renderSvg} = await import(pathToFileURL(join(root, 'packages', 'viewer', 'svg.js')));
   const {STYLE_PRESETS} = await import(pathToFileURL(join(root, 'packages', 'viewer', 'style.js')));
-  const graph = JSON.parse(readFileSync(graphFile, 'utf8'));
+  const whole = JSON.parse(readFileSync(graphFile, 'utf8'));
+  // The extract holds eight relations; the map draws the doctoral-advisor lines (the buses) among the people who have one.
+  const edges = whole.edges.filter(e => e.kind === 'doctoral advisor');
+  const linked = new Set(edges.flatMap(e => [e.source, e.target]));
+  const graph = {...whole, nodes: whole.nodes.filter(n => linked.has(n.id)), edges};
   const imported = await run({op: 'import', graph, limit: graph.nodes.length, options: {busStyle: 'lines', octilinearRefine: true}});
   if (!imported.ok) throw Error(`hero: import failed: ${imported.error}`);
   const {scene} = await run({op: 'scene', snapshot: imported.snapshot});
@@ -53,7 +57,8 @@ export async function heroSvg({root, graphFile, run, label}) {
   title.textContent = label;
   svg.children.unshift(title);
   delete svg.attrs.width; delete svg.attrs.height;
-  return {markup: markup(svg).replace(/lw-arrow-\d+/g, 'lw-arrow'), nodes: scene.nodes.length, routes: scene.routes.length};
+  // The picture is a figure with a text alternative, not a control: its 200 stations are no tab stops (the beat buttons and the sections come next).
+  return {markup: markup(svg).replace(/lw-arrow-\d+/g, 'lw-arrow').replace(/ tabindex="0"/g, '').replace(/ role="button"/g, ''), nodes: scene.nodes.length, routes: scene.routes.length};
 }
 
 if (process.argv[1] === import.meta.filename) {

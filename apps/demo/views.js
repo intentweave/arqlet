@@ -1,0 +1,135 @@
+// The drawings of the story sections (ADR 0047, section 9): a scene (import, edit, query, partial), an overview of discs (lenses,
+// drill-down, lens from a query) and the text that goes with each. Each draw function fills an SVG element with the engine's answer
+// (in the answer's own coordinates; the camera of story.js sets the viewBox afterwards) and returns the geometry the camera aims at:
+// `{all, node(id), edge(source, target), hits}` with boxes `{x, y, width, height}`. Nothing is placed here. Provisional.
+import {renderSvg} from './vendor/viewer/svg.js';
+import {hoverPath, markHoverPath} from './vendor/viewer/hover-path.js';
+import {STYLE_PRESETS} from './vendor/viewer/style.js';
+import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
+import {scopeModel} from './tour.js';
+
+const SVG = 'http://www.w3.org/2000/svg';
+export const el = (tag, props = {}, ...children) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k === 'text' ? e.textContent = v : e.setAttribute(k, v);
+  e.append(...children);
+  return e;
+};
+const svgEl = (tag, attrs = {}, text) => {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const isDark = () => document.documentElement.dataset.theme === 'dark';
+const cell = value => value === null || typeof value !== 'object' ? String(value) : (value.id ?? JSON.stringify(value));
+const table = (columns, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...columns.map(c => el('th', {text: c})))),
+  el('tbody', {}, ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {text: c}))))));
+
+const sceneBounds = scene => scene.bounds ?? {x: 0, y: 0, width: 100, height: 100};
+const nodeBoxOf = scene => id => scene.nodes.find(n => n.id === id)?.bounds ?? null;
+const edgeBoxOf = scene => (source, target) => {
+  const route = scene.routes.find(r => r.source === source && r.target === target);
+  const pts = route?.points ?? [];
+  if (!pts.length) return null;
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return {x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y};
+};
+
+let clearHover = null;
+/**
+ * A scene. `view` = {before (an earlier scene, to count the boxes that kept their place), refused (the refusal's answer), hits (node ids)}.
+ * Returns `{geometry, summary, text}`.
+ */
+export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision}) {
+  // Hover path (#984, stage 1): what comes before and after the box or line under the pointer, from this scene alone.
+  clearHover?.(); clearHover = null; canvas.classList.remove('lw-hp-on');
+  const onHover = target => {
+    clearHover?.(); clearHover = null;
+    const path = target && hoverPath(scene, target);
+    if (path) clearHover = markHoverPath(canvas, scene, path, {document, colour: isDark() ? '#ffc861' : '#d98a00', inject: false});
+  };
+  renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light, onHover});
+  canvas.removeAttribute('width'); canvas.removeAttribute('height');
+  canvas.setAttribute('aria-label', `${title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
+  for (const id of hits) canvas.querySelector(`g[data-node-id="${CSS.escape(id)}"]`)?.classList.add('hit');
+  const parts = [`Showing ${scene.nodes.length} of ${nodeCount} nodes in the bounded view.`];
+  const text = [];
+  if (before) {
+    const was = new Map(before.nodes.map(n => [n.id, n]));
+    const same = scene.nodes.filter(n => { const b = was.get(n.id); return b && b.x === n.x && b.y === n.y && b.width === n.width && b.height === n.height; }).length;
+    parts.push(`${same} of ${was.size} boxes that existed before the edit kept their position and size (the edit made revision ${revision}).`);
+  }
+  if (refused) parts.push(`A second edit made on the old revision was ${refused.ok ? 'applied (unexpected)' : 'refused, not applied silently'}: ${refused.error ?? ''}`);
+  if (query) {
+    parts.push(`The query returned ${query.answer.rowCount} rows; ${hits.length} nodes are highlighted.`);
+    text.push(el('p', {text: `Query: ${query.text}`}), table(query.answer.columns, query.answer.rows.map(r => r.map(cell))));
+  }
+  text.push(el('p', {text: `Boxes (${scene.nodes.length}): ${scene.nodes.map(n => n.label ?? n.id).join(', ')}.`}),
+    el('p', {text: `Edges (${scene.routes.length}, direction as in the data): ${scene.routes.map(r => `${r.source} to ${r.target}`).join('; ')}.`}));
+  return {geometry: {all: sceneBounds(scene), node: nodeBoxOf(scene), edge: edgeBoxOf(scene), ids: scene.nodes.map(n => n.id)}, summary: parts.join(' '), text};
+}
+
+/**
+ * An overview as discs. HOOK (#1042): the engine's overview and reference routes replace the straight lines below when they land;
+ * until then the edges between the shown discs are straight lines, which the section's limits say.
+ */
+export function drawOverview(canvas, overview, {title, record, subgraph, step, request}) {
+  const model = overviewModel(overview);
+  const R = overview.rootRadius * 1.04;
+  canvas.replaceChildren();
+  canvas.removeAttribute('width'); canvas.removeAttribute('height');
+  canvas.setAttribute('aria-label', `${title}: ${overview.ids.length} discs`);
+  const collapsed = new Map((overview.cut?.collapsed ?? []).map((index, k) => [index, overview.cut.hidden[k]]));
+  const colour = (i, alpha) => { const [r, g, b] = clusterColour(Math.max(0, model.tops.indexOf(model.cluster[i]))); return `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${alpha})`; };
+  const order = [...overview.ids.keys()].sort((a, b) => model.depth[a] - model.depth[b]);
+  for (const i of order) {
+    const leaf = model.children[i].length === 0;
+    const disc = svgEl('circle', {cx: overview.x[i], cy: overview.y[i], r: overview.r[i], fill: colour(i, leaf ? 0.8 : 0.16),
+      stroke: colour(i, 0.9), 'stroke-width': R / 600, class: 'disc', 'data-node-id': overview.ids[i]});
+    disc.append(svgEl('title', {}, `${nameOf(model, i)}${collapsed.has(i) ? ` (${collapsed.get(i)} more inside)` : ''}`));
+    canvas.append(disc);
+  }
+  const edges = svgEl('g', {class: 'overview-edges', 'stroke-width': R / 900, fill: 'none'});
+  for (let k = 0; k + 1 < overview.edges.length; k += 2) {
+    const a = overview.edges[k], b = overview.edges[k + 1];
+    if (a !== b) edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b]}));
+  }
+  canvas.append(edges);
+  const labelled = order.filter(i => model.depth[i] === 0 || collapsed.has(i)).slice(0, 40);
+  for (const i of labelled) canvas.append(svgEl('text', {x: overview.x[i], y: overview.y[i], 'text-anchor': 'middle', 'font-size': R / 40, class: 'overview-label', 'pointer-events': 'none'},
+    nameOf(model, i) + (collapsed.has(i) ? ` +${collapsed.get(i)}` : '')));
+  const stats = overview.stats, sub = subgraph ? overview.subgraph : null;
+  const summary = sub
+    ? `The lens expression selected ${sub.members} of ${record.nodes.toLocaleString('en')} nodes and the ${sub.edges} edges among them${sub.bound?.reached ? `; the expansion stopped at its limit of ${sub.bound.limit} added nodes (${sub.bound.left} candidates were left out)` : ''}. The graph stayed in the engine session between the two requests.`
+    : `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn as straight lines.`;
+  const text = [];
+  if (sub) text.push(el('p', {text: `Seed query: ${request.lenses[request.lens].subgraph.seeds.query}`}), el('p', {text: `Expansion: ${JSON.stringify(request.lenses[request.lens].subgraph.expand)}`}));
+  if (collapsed.size) text.push(el('p', {text: `Containers that are shut (the count inside): ${[...collapsed].map(([i, hidden]) => `${nameOf(model, i)} (${hidden})`).join(', ')}.`}));
+  text.push(el('p', {text: `Discs (${overview.ids.length}): ${overview.ids.slice(0, 60).join(', ')}${overview.ids.length > 60 ? ', ...' : ''}.`}));
+  const box = i => ({x: overview.x[i] - overview.r[i], y: overview.y[i] - overview.r[i], width: 2 * overview.r[i], height: 2 * overview.r[i]});
+  return {geometry: {all: {x: -R, y: -R, width: 2 * R, height: 2 * R}, node: id => { const i = overview.ids.indexOf(id); return i < 0 ? null : box(i); }, edge: () => null, ids: [...overview.ids]}, summary, text};
+}
+
+/** A scope: the engine's scene with open ends (#447). `answer` is the openScope or expandScope answer, `scene` the scene after it. */
+export function drawScope(canvas, scene, answer, {title, anchor, before}) {
+  renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light});
+  canvas.removeAttribute('width'); canvas.removeAttribute('height');
+  const m = answer.stubs && answer.boundary ? scopeModel(answer) : null;
+  const stubs = scene.stubs ?? [];
+  canvas.setAttribute('aria-label', `${title}: ${scene.nodes.length - stubs.length} members and ${stubs.length} stubs`);
+  const summary = `The scope holds ${scene.nodes.length - stubs.length} nodes after ${answer.rounds ?? 1} rounds of demand. It is ${answer.completeness?.complete ? 'complete' : 'not complete'}: ${stubs.length} stubs (greyed boxes) stand for nodes in the data that are not loaded, and ${m?.across.length ?? '?'} edges cross the frontier.`;
+  const members = m?.members ?? scene.nodes.filter(n => !stubs.includes(n.id)).map(n => n.id);
+  let kept = '';
+  if (before) {
+    const was = new Map(before.nodes.filter(n => !(before.stubs ?? []).includes(n.id)).map(n => [n.id, n.bounds]));
+    const same = [...was].filter(([id, b]) => { const c = scene.nodes.find(n => n.id === id)?.bounds; return c && c.x === b.x && c.y === b.y; }).length;
+    kept = ` Of ${was.size} members before the opening, ${same} kept their position (the engine lays the scope out again when an end is opened).`;
+  }
+  const text = [el('p', {text: `Anchor: ${anchor}, one hop.`}), el('p', {text: `Members (${members.length}): ${members.join(', ')}.`}),
+    el('p', {text: `Edges inside the scope: ${scene.routes.map(r => `${r.source} to ${r.target}`).join('; ')}.`}),
+    ...(m ? [el('p', {text: `Stubs (${m.stubs.length}): ${m.stubs.join(', ')}.`}), el('p', {text: `Edges across the frontier: ${m.across.map(b => `${b.source} to ${b.target}`).join('; ')}.`})] : []),
+    el('p', {text: `Stubs in the drawing: ${stubs.join(', ') || 'none'}.`})];
+  return {geometry: {all: sceneBounds(scene), node: nodeBoxOf(scene), edge: edgeBoxOf(scene), ids: scene.nodes.map(n => n.id)}, summary: summary + kept, text};
+}

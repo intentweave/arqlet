@@ -24,7 +24,7 @@ function resolve(value, answers, graph) {
 
 // The demand loop of a scope request on the whole dataset (as the playground's `scopeStore`): the engine names the blocks it
 // needs, the page reads them from the dataset with `referenceBlocks`, and the request repeats with all blocks so far.
-async function runScope(run, request, graph, maxRounds = 20) {
+async function runScope(run, request, graph, maxRounds = 20, aux = run) {
   const {driver: _driver, ...body} = request;
   const revision = 1;
   const blocks = [];
@@ -33,7 +33,7 @@ async function runScope(run, request, graph, maxRounds = 20) {
   for (let n = 1; n <= maxRounds; n++) {
     answer = await run({...body, revision, ...(blocks.length ? {blocks: [...blocks]} : {}), ...(round === undefined ? {} : {round})});
     if (answer.ok || answer.error !== 'demand') return {...answer, rounds: answer.rounds ?? n};
-    const more = await run({op: 'referenceBlocks', graph, revision, demands: answer.demand.blocks});
+    const more = await aux({op: 'referenceBlocks', graph, revision, demands: answer.demand.blocks});
     if (!more.ok) return more;
     blocks.push(...more.blocks);
     round = answer.demand.round;
@@ -50,21 +50,24 @@ export async function runStep(engine, step, graph, options) {
   if (!step.session) return runRequests(engine.run, step, graph, options);
   const session = await engine.openSession();
   try {
-    return await runRequests(session.run, step, graph, options);
+    return await runRequests(session.run, step, graph, {...options, aux: engine.run});
   } finally {
     await session.close();
   }
 }
 
 /** The answers of a step's requests, in order. A request that needs an answer that is not there fails with its own error. */
-export async function runRequests(run, step, graph, {only} = {}) {
+export async function runRequests(run, step, graph, {only, aux} = {}) {
   const answers = [];
-  for (const [i, request] of step.requests.entries()) {
-    if (only && !only.includes(i)) { answers.push(null); continue; }
-    const body = resolve(request, answers, graph);
-    answers.push(request.driver === 'scope' ? await runScope(run, body, graph) : await run(body));
-  }
+  for (const i of step.requests.keys()) answers.push(only && !only.includes(i) ? null : await runOne(run, step, graph, answers, i, aux));
   return answers;
+}
+
+/** Request `i` of `step`, its references filled from `answers` (the answers so far, by index). */
+export async function runOne(run, step, graph, answers, i, aux) {
+  const request = step.requests[i];
+  const body = resolve(request, answers, graph);
+  return request.driver === 'scope' ? runScope(run, body, graph, 20, aux ?? run) : run(body);
 }
 
 /** The checks of a step that fail, as text; empty when all hold. */
@@ -83,10 +86,35 @@ export function checkStep(step, answers) {
  * member end and the other end. The page draws from this and the smoke test checks it, so the picture and the text list agree.
  */
 export function scopeModel(answer) {
+  const members = answer.graph ? answer.graph.nodes.map(n => n.id) : answer.scene.nodes.map(n => n.id);
   return {
-    members: answer.graph.nodes.map(n => n.id),
+    members,
     stubs: answer.stubs.map(s => s.id),
-    inner: answer.graph.edges.map(e => ({id: e.id, source: e.source, target: e.target})),
+    // The edges between members: those of the answer's graph, or (a scope opened with `open: true` answers with its scene) the scene's routes.
+    inner: answer.graph ? answer.graph.edges.map(e => ({id: e.id, source: e.source, target: e.target})) : answer.scene.routes.map(r => ({id: r.id, source: r.source, target: r.target})),
     across: answer.boundary.map(b => ({id: b.edge, source: b.source, target: b.target, member: b.member, other: b.other})),
   };
+}
+
+/** The indices of the answers that request `i` of `step` refers to (`{"$ref": "N.path"}`), and those they refer to in turn, in order, with `i` last. */
+export function closure(step, i, seen = new Set()) {
+  if (seen.has(i)) return [];
+  seen.add(i);
+  const refs = [];
+  const walk = v => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') { if (typeof v.$ref === 'string' && /^\d/.test(v.$ref)) refs.push(Number(v.$ref.split('.')[0])); else Object.values(v).forEach(walk); }
+  };
+  walk(step.requests[i]);
+  // A scope step's later requests act on the session the earlier ones built: each needs all those before it.
+  if (step.session) for (let k = 0; k < i; k++) refs.push(k);
+  return [...new Set([...refs.flatMap(r => closure(step, r, seen)), i])].sort((a, b) => a - b);
+}
+
+/** The ids an answer draws (scene boxes, overview entries, scope members): what a beat's camera may name. */
+export function drawnIds(answer) {
+  if (!answer) return new Set();
+  if (answer.scene) return new Set(answer.scene.nodes.map(n => n.id));
+  if (answer.overview) return new Set(answer.overview.ids);
+  return new Set();
 }

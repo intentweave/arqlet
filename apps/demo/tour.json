@@ -1,5 +1,5 @@
 {
-  "note": "The tour is data (ADR 0047, section 2). Each step: a dataset, the requests it sends through the engine (in order; {\"$ref\": \"graph\"} is the dataset, {\"$ref\": \"0.snapshot\"} a field of an earlier answer), a caption, the document that defines the capability, and the checks the smoke test makes. Provisional.",
+  "note": "The tour is data (ADR 0047, sections 2 and 9). Each step is a section of the scrolling page: a dataset, the requests it sends through the engine (in order; {\"$ref\": \"graph\"} is the dataset, {\"$ref\": \"0.snapshot\"} a field of an earlier answer), a caption, the document that defines the capability, the checks the smoke test makes, and its beats. A beat: a caption, `show` (which answer is drawn), `needs` (the requests it needs, in order, with what they refer to), `prefetch` (requests to run when the worker is idle), `camera` (what the viewBox shows: all, nodes, an edge, the added nodes, the query's hits) and, for a drill-down, `switch` (the answer that replaces the first at a progress inside the beat). Provisional.",
   "steps": [
     {
       "id": "import",
@@ -10,15 +10,90 @@
       "limits": "The layered layout works on a bounded view of the graph (here a limit of 40 nodes; this graph has fewer).",
       "doc": "docs/specification.md",
       "requests": [
-        {"op": "import", "graph": {"$ref": "graph"}, "limit": 40},
-        {"op": "scene", "snapshot": {"$ref": "0.snapshot"}}
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 40
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        }
       ],
-      "view": {"type": "scene", "scene": 1},
+      "view": {
+        "type": "scene"
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "1.scene.nodes.length", "min": 11},
-        {"at": "1.scene.routes.length", "min": 19}
-      ]
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 11
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 19
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The graph of a TCP connection is imported into a bounded nested view and laid out in your browser by the WebAssembly engine. It has cycles, and every edge keeps its logical direction.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "A cycle: a connection that is closed can listen or connect, and both lead back to closed. The engine draws it without reversing any edge in the data.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "nodes": [
+              "CLOSED",
+              "LISTEN",
+              "SYN_SENT"
+            ]
+          }
+        },
+        {
+          "caption": "One back edge and its arrowhead. The edge runs from the state that waits to the closed state, as in the data; the drawing routes it back up the page and does not flip it.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "edge": [
+              "TIME_WAIT",
+              "CLOSED"
+            ]
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "import"
     },
     {
       "id": "edit",
@@ -29,20 +104,129 @@
       "limits": "Stable means unchanged boxes keep their position; the count of boxes that kept it is read from the two drawings.",
       "doc": "docs/adr/0012-local-edits.md",
       "requests": [
-        {"op": "import", "graph": {"$ref": "graph"}, "limit": 100},
-        {"op": "scene", "snapshot": {"$ref": "0.snapshot"}},
-        {"op": "add", "snapshot": {"$ref": "0.snapshot"}, "expectedRevision": {"$ref": "0.snapshot.revision"}, "sourceId": "app-a", "label": "New service"},
-        {"op": "scene", "snapshot": {"$ref": "2.snapshot"}},
-        {"op": "add", "snapshot": {"$ref": "2.snapshot"}, "expectedRevision": {"$ref": "0.snapshot.revision"}, "sourceId": "app-a", "label": "Stale edit"}
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "add",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "0.snapshot.revision"
+          },
+          "sourceId": "app-a",
+          "label": "New service"
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        },
+        {
+          "op": "add",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "0.snapshot.revision"
+          },
+          "sourceId": "app-a",
+          "label": "Stale edit"
+        }
       ],
-      "view": {"type": "scene", "scene": 3, "before": 1, "refused": 4},
+      "view": {
+        "type": "scene"
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "2.ok", "equals": true},
-        {"at": "2.snapshot.revision", "equals": 1},
-        {"at": "3.scene.nodes.length", "min": 35},
-        {"at": "4.ok", "equals": false}
-      ]
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "2.snapshot.revision",
+          "equals": 1
+        },
+        {
+          "at": "3.scene.nodes.length",
+          "min": 35
+        },
+        {
+          "at": "4.ok",
+          "equals": false
+        }
+      ],
+      "beats": [
+        {
+          "caption": "A cloud architecture: regions, zones and subnets nested several levels deep, with services inside. The camera rests on app-a.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "nodes": [
+              "app-a"
+            ]
+          }
+        },
+        {
+          "caption": "One node is added below app-a. Only the part that changed is laid out again; the boxes that were on screen keep their place, and the page counts how many did.",
+          "show": {
+            "scene": 3,
+            "before": 1
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "nodes": [
+              "app-a"
+            ],
+            "added": true
+          }
+        },
+        {
+          "caption": "A second edit, made on the old revision, is refused instead of being applied silently. The refusal is part of the answer and is shown as text.",
+          "show": {
+            "scene": 3,
+            "before": 1,
+            "refused": 4
+          },
+          "needs": [
+            4
+          ],
+          "camera": {
+            "nodes": [
+              "app-a"
+            ],
+            "added": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "edit"
     },
     {
       "id": "lenses",
@@ -53,20 +237,89 @@
       "limits": "Each lens shows at most 150 nodes (the node budget of this page); the rest is counted, not drawn. Provisional and opt-in.",
       "doc": "docs/adr/0034-overview-lenses.md",
       "requests": [
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 150},
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": {"split": 20}}, "nodeBudget": 150}
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 150
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": {
+              "split": 20
+            }
+          },
+          "nodeBudget": 150
+        }
       ],
-      "view": {"type": "overview", "alternatives": [
-        {"label": "Containment lens", "request": 0},
-        {"label": "Containers divided into communities", "request": 1}
-      ]},
+      "view": {
+        "type": "overview"
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "0.overview.stats.nodes", "equals": 150},
-        {"at": "0.overview.stats.communities", "equals": 0},
-        {"at": "1.ok", "equals": true},
-        {"at": "1.overview.stats.communities", "min": 1}
-      ]
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.overview.stats.nodes",
+          "equals": 150
+        },
+        {
+          "at": "0.overview.stats.communities",
+          "equals": 0
+        },
+        {
+          "at": "1.ok",
+          "equals": true
+        },
+        {
+          "at": "1.overview.stats.communities",
+          "min": 1
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The containment lens: the hierarchy as it is, a disc per container, a bounded cut of a generated code index.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "prefetch": [
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The same hierarchy with large containers divided into communities. The camera moves into one large container, where the second answer shows its parts.",
+          "show": {
+            "overview": 1
+          },
+          "needs": [
+            1
+          ],
+          "camera": {
+            "nodes": [
+              "f0"
+            ]
+          }
+        }
+      ],
+      "warm": [
+        0
+      ],
+      "fragment": "lenses"
     },
     {
       "id": "drill-down",
@@ -77,21 +330,103 @@
       "limits": "Node budget 40 on this page. The overview is provisional.",
       "doc": "docs/adr/0018-cluster-overview.md",
       "requests": [
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 40},
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 40, "expand": ["f0"]}
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 40
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 40,
+          "expand": [
+            "f0"
+          ]
+        }
       ],
-      "view": {"type": "overview", "alternatives": [
-        {"label": "Overview", "request": 0},
-        {"label": "After opening f0", "request": 1}
-      ], "expandable": {"request": 0}},
+      "view": {
+        "type": "overview"
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "0.overview.cut.shown", "equals": 40},
-        {"at": "0.overview.cut.collapsed.length", "min": 1},
-        {"at": "1.ok", "equals": true},
-        {"at": "1.overview.cut.shown", "equals": 39},
-        {"at": "1.overview.ids.length", "equals": 39}
-      ]
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.overview.cut.shown",
+          "equals": 40
+        },
+        {
+          "at": "0.overview.cut.collapsed.length",
+          "min": 1
+        },
+        {
+          "at": "1.ok",
+          "equals": true
+        },
+        {
+          "at": "1.overview.cut.shown",
+          "equals": 39
+        },
+        {
+          "at": "1.overview.ids.length",
+          "equals": 39
+        }
+      ],
+      "beats": [
+        {
+          "caption": "A bounded overview of the whole graph as discs in the containment hierarchy. The budget is small, so most containers are shut and show a count.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Open a container: the camera goes into f0 and the engine opens it. The budget stays the same, so something else closes.",
+          "show": {
+            "overview": 0
+          },
+          "switch": {
+            "at": 0.5,
+            "show": {
+              "overview": 1
+            },
+            "needs": [
+              1
+            ]
+          },
+          "needs": [
+            0
+          ],
+          "prefetch": [
+            1
+          ],
+          "camera": {
+            "nodes": [
+              "f0"
+            ]
+          }
+        }
+      ],
+      "warm": [
+        0
+      ],
+      "fragment": "drill-down"
     },
     {
       "id": "query",
@@ -102,16 +437,83 @@
       "limits": "Read-only, within the executor's limits; there are no writes. Provisional.",
       "doc": "docs/adr/0021-cypher-query-layer.md",
       "requests": [
-        {"op": "import", "graph": {"$ref": "graph"}, "limit": 40},
-        {"op": "scene", "snapshot": {"$ref": "0.snapshot"}},
-        {"op": "query", "snapshot": {"$ref": "0.snapshot"}, "query": "MATCH (a)-[r]->(b) WHERE a.id = 'ESTABLISHED' RETURN a, r, b", "view": true}
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 40
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "query",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          },
+          "query": "MATCH (a)-[r]->(b) WHERE a.id = 'ESTABLISHED' RETURN a, r, b",
+          "view": true
+        }
       ],
-      "view": {"type": "scene", "scene": 1, "highlight": 2},
+      "view": {
+        "type": "scene"
+      },
       "checks": [
-        {"at": "2.ok", "equals": true},
-        {"at": "2.rowCount", "min": 1},
-        {"at": "2.nodes.length", "min": 2}
-      ]
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "2.rowCount",
+          "min": 1
+        },
+        {
+          "at": "2.nodes.length",
+          "min": 2
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The same state machine, laid out. A read-only Cypher query will run on this graph.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The query names the transitions out of ESTABLISHED. The nodes it returns are highlighted and the camera fits them; the rows are in the text below.",
+          "show": {
+            "scene": 1,
+            "highlight": 2
+          },
+          "needs": [
+            0,
+            1,
+            2
+          ],
+          "camera": {
+            "hits": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "query"
     },
     {
       "id": "lens-expression",
@@ -123,39 +525,236 @@
       "limits": "A seed given by a query needs a session that holds the graph, so this step runs in one. The lens shows the members and the edges among them only. Expressions and rules are provisional and opt-in.",
       "doc": "docs/adr/0050-lens-expression.md",
       "requests": [
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 150, "lenses": {"around": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 1}}}, "busy": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 2, "order": {"by": "degree", "dir": "desc"}, "limit": 30}}}}, "lens": "around"},
-        {"op": "overview", "options": {"containment": true}, "nodeBudget": 150, "lenses": {"around": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 1}}}, "busy": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 2, "order": {"by": "degree", "dir": "desc"}, "limit": 30}}}}, "lens": "busy"}
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 150,
+          "lenses": {
+            "around": {
+              "subgraph": {
+                "seeds": {
+                  "query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"
+                },
+                "expand": {
+                  "hops": 1
+                }
+              }
+            },
+            "busy": {
+              "subgraph": {
+                "seeds": {
+                  "query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"
+                },
+                "expand": {
+                  "hops": 2,
+                  "order": {
+                    "by": "degree",
+                    "dir": "desc"
+                  },
+                  "limit": 30
+                }
+              }
+            }
+          },
+          "lens": "around"
+        },
+        {
+          "op": "overview",
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 150,
+          "lenses": {
+            "around": {
+              "subgraph": {
+                "seeds": {
+                  "query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"
+                },
+                "expand": {
+                  "hops": 1
+                }
+              }
+            },
+            "busy": {
+              "subgraph": {
+                "seeds": {
+                  "query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"
+                },
+                "expand": {
+                  "hops": 2,
+                  "order": {
+                    "by": "degree",
+                    "dir": "desc"
+                  },
+                  "limit": 30
+                }
+              }
+            }
+          },
+          "lens": "busy"
+        }
       ],
-      "view": {"type": "overview", "alternatives": [
-        {"label": "Symbols one call away", "request": 0},
-        {"label": "Two calls out, busiest first, 30 added", "request": 1}
-      ], "subgraph": true},
+      "view": {
+        "type": "overview",
+        "subgraph": true
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "0.overview.subgraph.members", "min": 2},
-        {"at": "0.overview.stats.nodes", "equals": 19},
-        {"at": "1.ok", "equals": true},
-        {"at": "1.overview.subgraph.bound.reached", "equals": true},
-        {"at": "1.overview.stats.nodes", "equals": 31}
-      ]
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.overview.subgraph.members",
+          "min": 2
+        },
+        {
+          "at": "0.overview.stats.nodes",
+          "equals": 19
+        },
+        {
+          "at": "1.ok",
+          "equals": true
+        },
+        {
+          "at": "1.overview.subgraph.bound.reached",
+          "equals": true
+        },
+        {
+          "at": "1.overview.stats.nodes",
+          "equals": 31
+        }
+      ],
+      "beats": [
+        {
+          "caption": "A session in the engine holds the graph. A lens expression selects a subgraph: a Cypher query names the seed, one symbol, and the first rule adds the symbols one call away.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "nodes": [
+              "f0/s0"
+            ]
+          }
+        },
+        {
+          "caption": "The second lens goes two calls out, busiest first, and stops after a limit of added symbols. The second request carries no graph: the session already holds it.",
+          "show": {
+            "overview": 1
+          },
+          "needs": [
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        }
+      ],
+      "warm": [
+        0
+      ],
+      "fragment": "lens-expression"
     },
     {
       "id": "partial",
       "title": "A partial graph",
       "dataset": "state-tcp",
       "provisional": true,
-      "caption": "A scope opens the neighbourhood of one anchor, one hop out, and reports what it left out: stubs at the frontier and the edges that cross it.",
+      "caption": "A scope opens the neighbourhood of one anchor, one hop out, and reports what it left out: stubs at the frontier and the edges that cross it. Then it opens one of those ends.",
       "limits": "Here the engine is given the blocks it asks for from the whole dataset, which this page holds: the scope is partial, the page's data is not. This is not loading from a store.",
       "doc": "docs/adr/0043-partial-graph-sessions.md",
       "requests": [
-        {"driver": "scope", "op": "openScope", "scope": {"kind": "neighbourhood", "anchors": ["CLOSED"], "hops": 1}}
+        {
+          "driver": "scope",
+          "op": "openScope",
+          "open": true,
+          "scope": {
+            "kind": "neighbourhood",
+            "anchors": [
+              "CLOSED"
+            ],
+            "hops": 1
+          },
+          "options": {
+            "appearance": {
+              "openEnds": "all"
+            }
+          }
+        },
+        {
+          "driver": "scope",
+          "op": "expandScope",
+          "at": [
+            "SYN_RCVD"
+          ],
+          "hops": 1
+        }
       ],
-      "view": {"type": "scope", "answer": 0},
+      "view": {
+        "type": "scope"
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "0.completeness.complete", "equals": false},
-        {"at": "0.stubs.length", "min": 1}
-      ]
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.completeness.complete",
+          "equals": false
+        },
+        {
+          "at": "0.stubs.length",
+          "min": 1
+        },
+        {
+          "at": "1.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 6
+        }
+      ],
+      "session": true,
+      "beats": [
+        {
+          "caption": "A scope around one anchor, one hop out. The dashed ends are the edges that leave the scope: the engine says how many, and the page holds the rest of the graph, not the scope.",
+          "show": {
+            "scope": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "nodes": [
+              "CLOSED"
+            ]
+          }
+        },
+        {
+          "caption": "One open end is opened. New members appear and the earlier ones stay where they were; the camera fits the grown scope.",
+          "show": {
+            "scope": 1
+          },
+          "needs": [
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        }
+      ],
+      "warm": [
+        0
+      ],
+      "fragment": "partial"
     }
   ]
 }

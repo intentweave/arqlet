@@ -1,0 +1,275 @@
+// One story section of the scrolling page (ADR 0047, section 9): its markup, its requests and its camera. The scroll controller
+// (scroll.js) tells it which beat the page settled on and where in the beats it is; this file turns that into engine requests (once per
+// beat, cached by request, dropped when the beat has changed) and into a drawing and a viewBox. Provisional.
+import {runOne, closure, checkStep} from './tour.js';
+import {cameraAt, cameraMoved, boundsOf, fitAspect, viewBoxOf} from './scroll.js';
+import {drawScene, drawOverview, drawScope, el} from './views.js';
+
+const GITHUB = 'https://github.com/intentweave/arqlet/blob/main/';
+
+/** The markup of a section, from its step: heading, a sticky stage with the drawing, one caption per beat, the text, the data. */
+export function buildSection(step, index, record) {
+  const id = step.id;
+  const beats = step.beats.map((beat, k) => el('article', {class: 'beat', 'data-beat': String(k), id: `${id}-b${k}`, tabindex: '-1'},
+    el('p', {class: 'caption', text: beat.caption}),
+    ...(k === 0 ? [el('p', {class: 'limits note', text: `Limits: ${step.limits}`})] : []),
+    el('div', {class: 'beat-nav', role: 'group', 'aria-label': `Beats of ${step.title}`},
+      el('button', {type: 'button', 'data-go': 'prev', text: 'Previous beat'}), el('button', {type: 'button', 'data-go': 'next', text: 'Next beat'}))));
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'canvas'); svg.setAttribute('role', 'img'); svg.setAttribute('tabindex', '0'); svg.setAttribute('aria-label', step.title);
+  const rows = [['Name', record.title], ['Kind', record.origin === 'generated' ? 'Generated (synthetic), seeded' : 'Hand-authored'], ['Source', record.source], ['Licence', record.licence],
+    ['In the file', `${record.nodes.toLocaleString('en')} nodes, ${record.edges.toLocaleString('en')} edges`], ['SHA-256', `${record.sha256.slice(0, 16)}...`], ['Note', record.note]];
+  const section = el('section', {id, class: 'story', 'data-section': id, 'aria-labelledby': `${id}-title`},
+    el('div', {class: 'stage-head'}, el('h2', {id: `${id}-title`, tabindex: '-1', text: `${index + 1}. ${step.title}`}), ...(step.provisional ? [el('span', {class: 'badge', text: 'Provisional'})] : [])),
+    el('div', {class: 'story-grid'},
+      el('div', {class: 'stage', 'data-section': id, 'data-beat': '0', 'data-camera': '', 'aria-busy': 'false'},
+        el('div', {class: 'view'}, svg),
+        el('p', {class: 'summary', role: 'status', 'aria-live': 'polite'})),
+      el('div', {class: 'beats'}, ...beats)),
+    el('details', {class: 'text-view'}, el('summary', {text: 'Result as text'}), el('div', {class: 'text'})),
+    el('p', {class: 'doc'}, 'Defined in ', el('a', {href: GITHUB + step.doc, text: step.doc}), step.provisional ? ' (provisional, opt-in).' : '.'),
+    el('details', {class: 'data'}, el('summary', {text: 'Data'}), el('dl', {}, ...rows.flatMap(([k, v]) => [el('dt', {text: k}), el('dd', {text: v})]))));
+  return {section, beats, svg};
+}
+
+/**
+ * The runtime of one section. `engine` = {run, openSession}; `graph()` gives the dataset (fetched once); `reduced()` says whether motion is reduced.
+ * Returns `{id, element, beats, onBeat, onPosition, warm, release}`: the scroll controller's callbacks.
+ */
+export function createStory({step, record, graph, engine, reduced, built}) {
+  const {section, beats, svg: firstSvg} = built;
+  const stage = section.querySelector('.stage');
+  const summary = section.querySelector('.summary');
+  const text = section.querySelector('.text');
+  const view = section.querySelector('.view');
+  const answers = new Array(step.requests.length).fill(undefined);
+  let chain = Promise.resolve();
+  let session = null;       // {run, close} while the section holds a session, or null
+  let lost = false;         // a session that was closed: a request not yet answered needs the earlier ones again
+  let token = 0;            // a newer beat or visit overtakes an older computation; its answer is dropped, never drawn
+  let beat = -1;            // the beat on screen
+  let failed = false;
+  const drawings = new Map();   // key -> {svg, geometry, summary, text}: each distinct drawing is kept, so a revisit shows the same drawing
+  let shown = null;
+  let applied = null;
+  let manual = null;
+  const keyframes = [];
+
+  // --- Requests: in order, cached by index, dropped when the beat that wanted them has changed ----------------------------
+  async function ensureSession() {
+    if (!step.session || session) return;
+    const opened = await engine.openSession();
+    if (!opened.ok) throw Error(opened.error ?? 'the engine could not open a session');
+    session = opened;
+    lost = false;
+  }
+  /** Answers for `indices` (and what they refer to), or false when `mine` is no longer the current visit. */
+  function need(indices, mine) {
+    const work = chain.then(async () => {
+      const wanted = [...new Set(indices.flatMap(i => closure(step, i)))].sort((a, b) => a - b);
+      const missing = wanted.filter(i => answers[i] === undefined);
+      if (!missing.length) return true;
+      const g = await graph();
+      if (step.session) {
+        await ensureSession();
+        // A session that was closed has lost its state: the earlier requests run again, and only the missing answers are kept.
+        const upTo = Math.max(...missing);
+        const replay = lost ? [...Array(upTo + 1).keys()] : missing;
+        lost = false;
+        const scratch = [];
+        for (const i of replay) {
+          if (mine !== undefined && mine !== token) return false;
+          scratch[i] = answers[i] !== undefined && !missing.includes(i) ? answers[i] : await runOne(session.run, step, g, scratch, i, engine.run);
+          if (answers[i] === undefined) answers[i] = scratch[i];
+        }
+        return true;
+      }
+      for (const i of missing) {
+        if (mine !== undefined && mine !== token) return false;
+        answers[i] = await runOne(engine.run, step, g, answers, i);
+      }
+      return true;
+    });
+    chain = work.catch(() => {});
+    return work;
+  }
+
+  // --- Drawings -----------------------------------------------------------------------------------------------------------
+  const showOf = b => step.beats[b].show;
+  const keyOf = show => show.scene !== undefined ? `scene:${show.scene}:${show.before ?? ''}:${show.refused ?? ''}:${show.highlight ?? ''}` : show.overview !== undefined ? `overview:${show.overview}` : `scope:${show.scope}`;
+  // A show can be drawn when every answer it names is there (a beat's highlight and refusal come after its scene).
+  const have = show => [show.scene ?? show.overview ?? show.scope, show.highlight, show.refused, show.before].every(i => i === undefined ? true : answers[i] !== undefined) && (show.scene ?? show.overview ?? show.scope) !== undefined;
+  const sceneOf = i => answers[i].scene;
+
+  function drawing(show) {
+    const key = keyOf(show);
+    if (drawings.has(key)) return drawings.get(key);
+    const svg = drawings.size === 0 ? firstSvg : firstSvg.cloneNode(false);
+    svg.replaceChildren(); svg.removeAttribute('viewBox');
+    let result;
+    const title = step.title;
+    if (show.scene !== undefined && step.view.type === 'scene') {
+      const hitsAnswer = show.highlight === undefined ? null : answers[show.highlight];
+      result = drawScene(svg, sceneOf(show.scene), {title, nodeCount: record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
+        refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision,
+        hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : [],
+        query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
+    } else if (show.overview !== undefined) {
+      result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, request: step.requests[show.overview]});
+    } else {
+      const open = show.scope;
+      result = drawScope(svg, sceneOf(open), answers[open], {title, anchor: step.requests[0].scope.anchors[0], before: open > 0 ? sceneOf(open - 1) : undefined});
+    }
+    svg.classList.add('drawing');
+    svg.dataset.drawing = key;
+    svg.setAttribute('hidden', '');
+    const entry = {svg, ...result};
+    drawings.set(key, entry);
+    if (svg.parentNode !== view) view.append(svg);
+    return entry;
+  }
+  function swapTo(show) {
+    const next = drawing(show);
+    const was = shown;
+    // An SVG element has no `hidden` property: the attribute is set, and demo.css hides it.
+    for (const d of drawings.values()) d.svg.toggleAttribute('hidden', d !== next);
+    if (was && was !== next && !reduced()) { next.svg.classList.remove('swap'); void next.svg.getBoundingClientRect(); next.svg.classList.add('swap'); }
+    shown = next;
+    summary.textContent = next.summary;
+    text.replaceChildren(...next.text.map(n => n.cloneNode(true)));
+    return next;
+  }
+
+  // --- Camera --------------------------------------------------------------------------------------------------------------
+  function target(spec, drawingNow, show) {
+    const g = drawingNow.geometry;
+    const aspect = (() => { const r = view.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? r.width / r.height : 1.5; })();
+    let box;
+    if (spec.all) box = g.all;
+    else {
+      let rects = [];
+      if (spec.nodes) rects = spec.nodes.map(id => g.node(id)).filter(Boolean);
+      if (spec.added && show.before !== undefined) {
+        const was = new Set(sceneOf(show.before).nodes.map(n => n.id));
+        rects.push(...g.ids.filter(id => !was.has(id)).map(id => g.node(id)).filter(Boolean));
+      }
+      if (spec.edge) { const r = g.edge(...spec.edge); if (r) rects = [r]; }
+      if (spec.hits && show.highlight !== undefined) rects = Object.values(answers[show.highlight].shown?.nodes ?? {}).filter(Boolean).map(id => g.node(id)).filter(Boolean);
+      box = boundsOf(rects, spec.edge ? 0.6 : 0.25, 20) ?? g.all;
+      // Never closer than a quarter of the whole drawing: a single box alone says nothing about where it is.
+      const w = Math.max(box.width, g.all.width * 0.25), h = Math.max(box.height, g.all.height * 0.25);
+      box = {x: box.x + box.width / 2 - w / 2, y: box.y + box.height / 2 - h / 2, width: w, height: h};
+    }
+    return fitAspect(box, aspect);
+  }
+  function setKeyframe(b) {
+    const show = showOf(b);
+    if (!have(show) || (show.scope !== undefined && answers[show.scope] === undefined)) return;
+    const entry = drawings.get(keyOf(show)) ?? drawing(show);
+    keyframes[b] = target(step.beats[b].camera, entry, show);
+  }
+  function applyCamera(position) {
+    if (beat < 0 || manual) return;
+    const frames = step.beats.map((_, b) => keyframes[b] ?? keyframes[b - 1] ?? keyframes[beat]);
+    if (!frames[beat]) return;
+    const box = cameraAt(frames.map(f => f ?? frames[beat]), position, {reduced: reduced()});
+    if (cameraMoved(applied, box)) {
+      applied = box;
+      shown.svg.setAttribute('viewBox', viewBoxOf(box));
+      stage.dataset.camera = viewBoxOf(box);
+    }
+  }
+
+  // --- The scroll controller's callbacks ---------------------------------------------------------------------------------------
+  async function onBeat(b) {
+    const mine = ++token;
+    manual = null;
+    const spec = step.beats[b];
+    stage.setAttribute('aria-busy', 'true');
+    try {
+      if (!(await need(spec.needs, mine))) return;
+      if (mine !== token) return;
+      // The answers of a checked step must hold; a refusal that the step expects is part of its checks.
+      const have_ = step.checks.filter(c => answers[Number(String(c.at).split('.')[0])] !== undefined);
+      const bad = checkStep({...step, checks: have_}, answers);
+      if (bad.length) { failed = true; summary.textContent = `This section failed: ${bad[0]}`; stage.setAttribute('aria-busy', 'false'); return; }
+      failed = false;
+      beat = b;
+      swapTo(spec.show);
+      for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k);
+      applied = null;
+      stage.dataset.beat = String(b);
+      stage.setAttribute('aria-busy', 'false');
+      applyCamera(Math.floor(lastPosition) === b ? lastPosition : b);
+      afterShown(spec, mine);
+      // The position may already be past a switch of this beat (a drill-down at its middle): look again now that the beat is on screen.
+      if (spec.switch) onPosition(lastPosition);
+    } catch (error) {
+      if (mine === token) { failed = true; summary.textContent = `This section failed: ${error?.message ?? error}`; stage.setAttribute('aria-busy', 'false'); }
+    }
+  }
+  // After a beat is on screen: what it prefetches, when the engine is idle.
+  function afterShown(spec, mine) {
+    if (!spec.prefetch) return;
+    need(spec.prefetch, mine).then(ok => {
+      if (!ok || mine !== token) return;
+      for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k);
+      // The answer a drill-down was waiting for may be the one just fetched.
+      if (spec.switch) onPosition(lastPosition);
+    }).catch(() => {});
+  }
+  let lastPosition = 0;
+  async function onPosition(position) {
+    lastPosition = position;
+    const b = Math.floor(position);
+    // A drill-down: past the middle of the beat the second answer replaces the first (fired once, usually already cached).
+    const spec = step.beats[Math.min(b, step.beats.length - 1)];
+    if (spec.switch && beat === b && shown) {
+      const progress = position - b;
+      const wanted = progress >= spec.switch.at ? spec.switch.show : spec.show;
+      if (keyOf(wanted) !== shown.svg.dataset.drawing) {
+        const mine = token;
+        if (have(wanted) || (await need(spec.switch.needs, mine))) {
+          if (mine === token && have(wanted)) { swapTo(wanted); setKeyframe(beat); applied = null; }
+        }
+      }
+    }
+    applyCamera(position);
+  }
+  function warm() { need(step.warm ?? [], undefined).catch(() => {}); }
+  function release() {
+    if (!session) return;
+    const s = session; session = null; lost = true;
+    s.close();
+  }
+  // Keys on the graphic: + and - zoom, arrows pan, Escape hands the focus back to the heading (the camera's own position is the page's).
+  const canvasKeys = event => {
+    const target = event.target;
+    if (!target.matches?.('svg.drawing')) return;
+    if (event.key === 'Escape') { section.querySelector('h2').focus({preventScroll: true}); manual = null; applied = null; onPositionNow(); return; }
+    const box = manual ?? applied;
+    if (!box || event.ctrlKey || event.metaKey || event.altKey) return;
+    const k = {'+': 0.8, '=': 0.8, '-': 1.25, '_': 1.25}[event.key];
+    let next = null;
+    if (k) next = {x: box.x + box.width * (1 - k) / 2, y: box.y + box.height * (1 - k) / 2, width: box.width * k, height: box.height * k};
+    const step_ = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[event.key];
+    if (step_) next = {...box, x: box.x + step_[0] * box.width * 0.1, y: box.y + step_[1] * box.height * 0.1};
+    if (!next) return;
+    event.preventDefault();
+    manual = next;
+    shown.svg.setAttribute('viewBox', viewBoxOf(next));
+    stage.dataset.camera = viewBoxOf(next);
+  };
+  const onPositionNow = () => applyCamera(lastPosition);
+  section.addEventListener('keydown', canvasKeys);
+  document.addEventListener('themechange', () => {
+    if (!shown) return;
+    // The theme changes the drawing's colours: the drawings are made again from the answers held (no request).
+    const current = shown.svg.dataset.drawing;
+    for (const d of drawings.values()) if (d.svg !== firstSvg) d.svg.remove();
+    drawings.clear(); shown = null; applied = null;
+    if (beat >= 0) { swapTo(showOf(beat)); for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k); applyCamera(lastPosition); }
+    void current;
+  });
+  return {id: step.id, element: section, beats, onBeat, onPosition, warm, release, get failed() { return failed; }, get answers() { return answers; }};
+}
