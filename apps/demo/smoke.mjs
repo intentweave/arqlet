@@ -54,6 +54,42 @@ for (const step of tour.steps) {
     assert.equal(stale.ok, false);
     assert.match(stale.error, /stale/i, `the stale edit's refusal: ${stale.error}`);
   }
+  if (step.dataset === 'arqlet-object' && step.id === 'import') {
+    // The shared object (ADR 0047, 9.8): about 50 nodes and 70 edges, three levels, a cycle, a self-loop and parallel edges, as the record says.
+    const parent = new Map(graph.nodes.map(n => [n.id, n.parentId]));
+    const depth = id => { let d = 0; for (let at = parent.get(id); at; at = parent.get(at)) d++; return d; };
+    assert.equal(Math.max(...graph.nodes.map(n => depth(n.id))), 2, 'the object is nested three levels');
+    assert.ok(graph.edges.some(e => e.source === e.target), 'the object has a self-loop');
+    const pairs = new Map();
+    for (const e of graph.edges) pairs.set(`${e.source}>${e.target}`, (pairs.get(`${e.source}>${e.target}`) ?? 0) + 1);
+    assert.ok([...pairs.values()].some(n => n > 1), 'the object has parallel edges');
+    assert.ok(graph.edges.some(e => pairs.has(`${e.target}>${e.source}`)) || graph.edges.length > graph.nodes.length, 'the object has cycles');
+    // Every edge is routed once, from its source to its target.
+    const routes = first[1].scene.routes;
+    assert.equal(routes.length, graph.edges.length);
+    for (const e of graph.edges) assert.ok(routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
+  }
+  if (step.id === 'strategies') {
+    // Three layouts of one graph: the same boxes and edges in each, and three different drawings.
+    const [, layered, , organic, , octilinear] = first;
+    const ids = a => a.scene.nodes.map(n => n.id).sort().join();
+    assert.equal(ids(organic), ids(layered)); assert.equal(ids(octilinear), ids(layered));
+    for (const a of [organic, octilinear]) assert.equal(a.scene.routes.length, layered.scene.routes.length);
+    const sig = a => JSON.stringify(a.scene.nodes.map(n => n.bounds));
+    assert.notEqual(sig(organic), sig(layered)); assert.notEqual(sig(octilinear), sig(layered)); assert.notEqual(sig(octilinear), sig(organic));
+    // The requests differ only in the strategy: the graph of the second is the dataset with a free direction and the strategy set.
+    assert.equal(step.requests[2].graph.with.defaultStrategy, 'organic'); assert.equal(step.requests[4].graph.with.defaultStrategy, 'octilinear');
+  }
+  if (step.id === 'drill-down') {
+    // Folded, every group is one box (six); opened, Orders shows its own children and the others stay folded; nothing is lost on the way.
+    const [, whole, , folded, , opened] = first;
+    const tops = whole.scene.nodes.filter(n => !n.parentId).map(n => n.id);
+    assert.equal(folded.scene.nodes.length, tops.length);
+    assert.ok(folded.scene.nodes.every(n => n.collapsed));
+    const inside = opened.scene.nodes.filter(n => n.parentId === 'orders').map(n => n.id);
+    assert.ok(inside.includes('order-svc') && inside.includes('checkout'), 'Orders opened shows its children');
+    assert.ok(opened.scene.nodes.filter(n => n.id !== 'orders' && tops.includes(n.id)).every(n => n.collapsed), 'the other groups stay folded');
+  }
   if (step.id === 'partial') {
     // The picture and the text list come from scopeModel: every edge across the frontier has its member end among the members and its other end among the stubs.
     const m = scopeModel(first[0]);
@@ -100,7 +136,7 @@ for (const step of tour.steps) {
     }
   }
   // The beats (ADR 0047, 9.1): every index and every named node exists in the answers, and each beat's drawing is one of the step's answers.
-  assert.ok(step.beats.length >= 2 && step.beats.length <= 3, `${step.id}: two to three beats`);
+  assert.ok(step.beats.length >= 2 && step.beats.length <= 4, `${step.id}: two to four beats`);
   for (const [k, beat] of step.beats.entries()) {
     const at = `${step.id} beat ${k}`;
     for (const i of [...beat.needs, ...(beat.prefetch ?? []), ...(beat.switch?.needs ?? [])]) assert.ok(i >= 0 && i < step.requests.length, `${at}: request ${i} does not exist`);
@@ -127,6 +163,26 @@ for (const step of tour.steps) {
 
 // 1b. The explorer's views, against the dataset.
 await explorerSmoke({dist, run});
+
+// 1c. The hero image (9.10): the shared object laid out by the engine, once per sheet (signal, volt) with the same boxes and routes, every route in
+// its logical direction, no id shared between the two drawings, and no placeholder left.
+{
+  const page = read('index.html');
+  assert.ok(!page.includes('<!--hero-->'), 'the hero placeholder is still in the built page');
+  const object = readJson('data', 'arqlet-object.json');
+  const drawings = [...page.matchAll(/<svg[^>]*class="hero-svg"[^>]*>[\s\S]*?<\/svg>/g)].map(m => m[0]);
+  assert.deepEqual(drawings.map(d => /data-sheet="(\w+)"/.exec(d)[1]), ['signal', 'volt'], 'the hero has one drawing per sheet');
+  const leaves = new Set(object.nodes.filter(n => !object.nodes.some(c => c.parentId === n.id)).map(n => n.id));
+  for (const d of drawings) {
+    const nodes = [...d.matchAll(/data-node-id="([^"]+)"/g)].map(m => m[1]);
+    assert.equal(new Set(nodes).size, leaves.size, 'the hero draws every leaf of the object');
+    assert.equal([...d.matchAll(/data-container-id="orders"/g)].length > 0, true, 'the hero draws the group Orders (its camera target)');
+    assert.equal(new Set([...d.matchAll(/data-route-id="([^"]+)"/g)].map(m => m[1])).size, object.edges.length, 'the hero routes every edge once');
+  }
+  const ids = drawings.map(d => new Set([...d.matchAll(/(?<![\w-])id="([^"]+)"/g)].map(m => m[1])));
+  assert.equal([...ids[0]].filter(i => ids[1].has(i)).length, 0, 'the two hero drawings share an id');
+  console.log(`hero: ${drawings.length} drawings (signal, volt), ${leaves.size} leaves and ${object.edges.length} routes each`);
+}
 
 // 2. No cross-origin isolation and no SharedArrayBuffer (CLAUDE.md; ADR 0019).
 const files = dir => readdirSync(dir).flatMap(f => statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]);

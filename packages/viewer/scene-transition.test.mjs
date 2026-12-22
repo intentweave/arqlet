@@ -126,6 +126,28 @@ test('routes: "interpolate" moves the points of routes with as many points', () 
   assert.equal(sceneTransition(from, to).at(0.5).routes[0].points.length, 2);
 });
 
+test('routes: "orthogonal" never draws a diagonal: interpolates equal shapes, else a two-bend route between the moving boxes', () => {
+  const axis = pts => pts.every((p, i) => i === 0 || p.x === pts[i - 1].x || p.y === pts[i - 1].y);
+  const a = [box('a', 0, 0, 20, 20), box('b', 100, 0, 20, 20)];
+  const from = scene(a, [route('e', 'a', 'b', [{x: 20, y: 10}, {x: 60, y: 10}, {x: 60, y: 40}, {x: 100, y: 40}])]);
+  // Same shape (H V H): interpolated, still axis-parallel.
+  const same = scene([box('a', 0, 40, 20, 20), box('b', 100, 80, 20, 20)], [route('e', 'a', 'b', [{x: 20, y: 50}, {x: 70, y: 50}, {x: 70, y: 90}, {x: 100, y: 90}])]);
+  const f1 = sceneTransition(from, same, {routes: 'orthogonal', align: 'none'}).at(0.5).routes[0].points;
+  assert.equal(f1.length, 4); assert.ok(axis(f1));
+  // Different point counts: a fresh two-bend route.
+  const other = scene([box('a', 0, 40, 20, 20), box('b', 100, 80, 20, 20)], [route('e', 'a', 'b', [{x: 20, y: 50}, {x: 100, y: 90}])]);
+  for (const t of [0.2, 0.5, 0.8]) {
+    const pts = sceneTransition(from, other, {routes: 'orthogonal', align: 'none'}).at(t).routes[0].points;
+    assert.ok(pts.length >= 3 && axis(pts), `t = ${t}`);
+  }
+  // A diagonal in either route: not interpolated.
+  const pts = sceneTransition(other, from, {routes: 'orthogonal', align: 'none'}).at(0.5).routes[0].points;
+  assert.ok(axis(pts));
+  // Vertical case.
+  const v = sceneTransition(scene([box('a', 0, 0, 20, 20), box('b', 10, 200, 20, 20)], [route('e', 'a', 'b', [{x: 10, y: 20}, {x: 20, y: 200}])]), scene([box('a', 0, 0, 20, 20), box('b', 50, 200, 20, 20)], []), {routes: 'orthogonal'}).at(0.5).routes[0].points;
+  assert.ok(axis(v));
+});
+
 test('ease applies inside 0 < t < 1 only', () => {
   const from = scene([box('a', 0, 0, 20, 20)], []), to = scene([box('a', 100, 0, 20, 20)], []);
   const tr = sceneTransition(from, to, {align: 'none', ease: smoothstep});

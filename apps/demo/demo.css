@@ -142,10 +142,12 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 .stage[aria-busy="true"] .view { opacity: .6; }
 .stage svg, .stage .view > svg { display: block; width: 100%; height: 100%; }
 .stage svg.hero-svg { max-width: none; max-height: none; }
+/* The hero is built once per sheet of the first section (hero.mjs); only the one of its tone shows. */
+#top[data-sheet="signal"] svg.hero-svg[data-sheet="volt"], #top[data-sheet="volt"] svg.hero-svg[data-sheet="signal"] { display: none; }
 .stage svg:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 .stage .summary { margin: 8px 0 0; font-size: 13px; max-height: 6.5em; overflow: auto; }
-.beat { min-height: 75vh; padding-top: 18vh; outline: none; }
-.beat:last-child { min-height: 60vh; }
+.beat { min-height: 130vh; padding-top: 18vh; outline: none; }
+.beat:last-child { min-height: 80vh; }
 .beat .caption { font-size: 17px; margin: 0 0 10px; }
 .beat-nav { display: flex; gap: 8px; margin-top: 12px; }
 .story .text-view, .story .data, .story .doc { max-width: 110ch; }
@@ -154,7 +156,6 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 .text-view .text table { border-collapse: collapse; }
 .text-view .text td, .text-view .text th { border: 1px solid var(--control); padding: 2px 8px; text-align: left; }
 .drawing .hit rect, .drawing .hit ellipse, .drawing .hit path, .drawing .hit circle { stroke: var(--hit); stroke-width: 4; }
-.drawing .overview-edges { stroke: var(--edge-soft); }
 .drawing .overview-label { fill: var(--text); paint-order: stroke; stroke: var(--canvas); stroke-width: 2px; stroke-linejoin: round; }
 .drawing.swap { animation: swap-in .35s ease-out; }
 svg.drawing[hidden] { display: none; }
