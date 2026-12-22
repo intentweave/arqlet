@@ -1,0 +1,4 @@
+{"graph":"code-index-600","budget":0,"hash":"f38cf3ba6a57357d","instrBefore":2670297967,"instrAfter":1533914071,"allocBytesBefore":133184073,"allocBytesAfter":191309629}
+{"graph":"code-index-3000","budget":0,"hash":"bba4748bc3f54876","instrBefore":16096726877,"instrAfter":8726645892,"allocBytesBefore":659712931,"allocBytesAfter":999948707}
+{"graph":"code-index-3000","budget":1000,"hash":"58fc02c42d89d2e5","instrBefore":5214862389,"instrAfter":2856105944,"allocBytesBefore":240088536,"allocBytesAfter":349562454}
+{"graph":"overview-10000","budget":2000,"hash":"2eb22b26fe2c8a06","instrBefore":27369867001,"instrAfter":14590617060,"allocBytesBefore":618686585,"allocBytesAfter":1216225691}
