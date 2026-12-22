@@ -65,6 +65,9 @@ pub mod settle;
 pub mod shared_sessions;
 pub mod shared_views;
 mod simulate;
+pub use simulate::{
+    MAX_NODES as SIMULATE_MAX_NODES, MAX_STEPS_PER_CALL as SIMULATE_MAX_STEPS_PER_CALL,
+};
 mod subgraph;
 mod toggle_carry;
 pub mod trace;

@@ -8,6 +8,9 @@ use arqlet_model::math::PortableMath;
 /// The default node clearance, the same as the organic refinement's (`organic::GAP`).
 pub const CLEARANCE: f64 = crate::organic::GAP;
 
+/// The link distance of `SimOptions::organic` as a multiple of the node spacing.
+pub const LINK_FACTOR: f64 = 2.2;
+
 /// The node spacing the organic refinement uses for boxes of these sizes: the mean of (width + height) / 2, plus the clearance.
 /// `SimOptions::organic` takes it as the link distance.
 pub fn node_spacing(extent: &[(f64, f64)]) -> f64 {
@@ -61,7 +64,9 @@ impl SimOptions {
     /// The defaults of the organic force refinement for the node spacing `length` (ADR 0060 section 5); the schedule is
     /// d3's (300 steps from 1 to `alpha_min`). Provisional until measured.
     pub fn organic(length: f64) -> Self {
-        let distance = length;
+        // 2.2 times the spacing: measured (`benchmarks/results/simulate-*.md`), at the spacing itself the drawing at rest is
+        // too dense for the repair and the router (lines through nodes from about 100 boxes).
+        let distance = LINK_FACTOR * length;
         Self {
             dims: 2,
             link_distance: distance,
@@ -742,7 +747,7 @@ mod tests {
     #[test]
     fn the_two_dimensional_frames_are_recorded() {
         // The fingerprint of the positions after 1, 10 and 100 steps of the fixture; a change of the arithmetic (or of what
-        // `dims` does to it) shows here. Recorded from the first run of this test.
+        // `dims` does to it) shows here. Recorded from the first run of this test, and again when the link distance became `LINK_FACTOR` times the spacing.
         let mut s = sim(12, &[]);
         let mut seen = Vec::new();
         for step in [1, 9, 90] {
@@ -753,9 +758,9 @@ mod tests {
     }
 
     const RECORDED_FRAMES: [u64; 3] = [
-        17764673249459795376,
-        17551516628646754554,
-        10117122515369614965,
+        7564856698985204015,
+        10711731585835062420,
+        4891462031340611494,
     ];
 
     /// Three components (a triangle, a pair, a single node) from a spread start.

@@ -1,6 +1,6 @@
 //! Provisional (ADR 0060, #888): the operation `simulate`, a force simulation of a flat view that the host steps and watches.
 //! The state (positions, velocities, pins, alpha, the input log) lives in the session beside the snapshot and is never part
-//! of it; the host owns the clock and pulls frames: `start`, `step`, `stop` (and `rest`, not built yet). A frame is positions
+//! of it; the host owns the clock and pulls frames: `start`, `step`, `stop` and `rest` (the finish: overlaps, ports, routes). A frame is positions
 //! only (box centres, in the snapshot's box order), tagged with the revision, the layout version, the simulation's id and the
 //! step. A change of the view (a new revision or layout version) ends the simulation: the next `step` is refused `stale`.
 //! Refusals are answers `{"ok": false, "error": <code>, ...}` that name what is wrong; nothing is applied then.
@@ -8,14 +8,23 @@
 use arqlet_layout::simulation::{
     node_spacing, Input, LoggedInput, SimError, SimOptions, Simulation, State,
 };
+use arqlet_model::math::PortableMath;
 use arqlet_model::Snapshot;
 use serde_json::{json, Value};
 
-/// The most boxes a simulation takes (`tooLarge` above; a request may ask for less). A sketch until it is set by
-/// measurement (ADR 0060, slice 5).
+/// The most boxes a simulation takes (`tooLarge` above; a request may ask for less). Kept at 500 by the measurement of slice 5
+/// (`benchmarks/results/simulate-20261222.md`): a step takes under a millisecond there, but the finish (`rest`) was measured only
+/// up to this bound, and the lines through nodes it leaves grow with the size.
 pub const MAX_NODES: usize = 500;
-/// The most steps one `step` call runs. A sketch until it is set by measurement.
-pub const MAX_STEPS_PER_CALL: u64 = 100;
+/// The most steps one `step` call runs: the steps that fit one frame of 16 ms at `MAX_NODES` (the slowest 95th percentile of a step
+/// at 500 boxes in the measurement was 1.11 ms, so 14; the file named above). It bounds how long a call can hold up another request of the same worker.
+pub const MAX_STEPS_PER_CALL: u64 = 14;
+
+/// The most runs of the finish (one, and again while it leaves a conflict).
+const REST_PASSES: usize = 4;
+
+/// A box that the finish moved by more than this (layout units, the whole drawing's shift taken off) counts as moved.
+const MOVED_ABOVE: f64 = 0.5;
 
 /// The simulation of a session: the counter of ids and the simulation that runs, if any.
 #[derive(Default)]
@@ -401,12 +410,100 @@ fn stop(slot: &mut Slot, v: &Value) -> Value {
     }
 }
 
+/// The finish of a simulation at rest (ADR 0060, slice 4): the frame's positions become the places of the boxes, held by
+/// `organicWarmStart` for one layout run, and the ordinary organic finish does the rest: overlaps and lines through nodes
+/// repaired (the full repair), ports, routes.
+/// Returns the snapshot, with the options of the view as they were, and the report of how far the finish moved the boxes. The
+/// simulation ends (the layout version moves on). Nothing is changed when the answer is a refusal.
+pub(crate) fn rest_snapshot(
+    slot: &mut Slot,
+    snapshot: &Snapshot,
+    v: &Value,
+) -> Result<(Snapshot, Value), Value> {
+    let running = find(slot, v)?;
+    if let Some(stale) = check_expected(snapshot, v) {
+        return Err(stale);
+    }
+    if running.revision != snapshot.revision || running.layout_version != snapshot.layout_version {
+        return Err(refuse(
+            "stale",
+            json!({"revision": snapshot.revision, "layoutVersion": snapshot.layout_version,
+                "simulation": {"revision": running.revision, "layoutVersion": running.layout_version},
+                "message": "the view changed after this simulation started: start a new one"}),
+        ));
+    }
+    if running.sim.options().dims != 2 {
+        return Err(refuse(
+            "unsupportedDims",
+            json!({"option": "dims", "message": "rest takes a simulation of dims 2"}),
+        ));
+    }
+    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    if !crate::uses_organic(source) {
+        return Err(refuse(
+            "notOrganic",
+            json!({"message": "rest runs the organic finish: the view has no organic area"}),
+        ));
+    }
+    let (xs, ys) = (running.sim.column(0), running.sim.column(1));
+    // The frame's positions become the boxes of a copy of the view, and the layout continues from them with `organicWarmStart`
+    // (#723): the organic area holds every box where the simulation left it, and the repair moves one only to resolve a conflict
+    // (overlaps, lines through nodes); then the ports and the routes. No force runs again: they are the simulation's.
+    let mut current = snapshot.clone();
+    let mut centres = Vec::with_capacity(running.ids.len());
+    for (k, id) in running.ids.iter().enumerate() {
+        if let Some(b) = current.boxes.get_mut(id) {
+            b.x = xs[k] - b.width / 2.;
+            b.y = ys[k] - b.height / 2.;
+            centres.push(arqlet_model::Point { x: b.x, y: b.y });
+        }
+    }
+    current.gesture = None;
+    let held = arqlet_model::LayoutOptions {
+        organic_warm_start: true,
+        ..snapshot.options.clone()
+    };
+    let failed = |e: String| refuse("restFailed", json!({"message": e}));
+    let mut next = crate::recompute_layout(&current, &held, None).map_err(failed)?;
+    // The repair is greedy and bounded: a conflict it leaves is given to it again, from the places it has made, a few times.
+    let mut passes = 1;
+    while !next.routing_issues.is_empty() && passes < REST_PASSES {
+        current = next;
+        current.gesture = None;
+        next = crate::recompute_layout(&current, &held, None).map_err(failed)?;
+        passes += 1;
+    }
+    next.layout_version = snapshot.layout_version + 1;
+    next.options = snapshot.options.clone();
+    next.gesture = None;
+    // How far the finish moved the boxes from the frame (layout units). The layout may move the whole drawing (it keeps its
+    // origin), so the mean displacement is reported as `shift` and taken off each box's move.
+    let moves: Vec<(f64, f64)> = running
+        .ids
+        .iter()
+        .zip(&centres)
+        .filter_map(|(id, at)| next.boxes.get(id).map(|b| (b.x - at.x, b.y - at.y)))
+        .collect();
+    let n = moves.len().max(1) as f64;
+    let shift = (
+        moves.iter().map(|m| m.0).sum::<f64>() / n,
+        moves.iter().map(|m| m.1).sum::<f64>() / n,
+    );
+    let own: Vec<f64> = moves
+        .iter()
+        .map(|m| (m.0 - shift.0).p_hypot(m.1 - shift.1))
+        .collect();
+    let report = json!({"id": running.id, "passes": passes, "step": running.sim.step_count(), "alpha": running.sim.alpha(),
+        "boxesMoved": own.iter().filter(|d| **d > MOVED_ABOVE).count(),
+        "farthestMove": own.iter().copied().fold(0., f64::max), "shift": [shift.0, shift.1]});
+    slot.current = None;
+    Ok((next, report))
+}
+
 fn rest(slot: &mut Slot, v: &Value) -> Value {
+    // The session's arm answers a rest (it publishes the snapshot); here, without a snapshot to finish, it is refused.
     if let Err(refusal) = find(slot, v) {
         return refusal;
     }
-    refuse(
-        "notYet",
-        json!({"message": "rest (the finish: repair, ports, routing) is not built yet; keep the last frame or stop the simulation"}),
-    )
+    bad_request("rest is answered by a session that holds the view")
 }

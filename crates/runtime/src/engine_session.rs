@@ -5639,6 +5639,9 @@ impl EngineSession {
             }
             Some("peek") => crate::peek::peek_on(self.current()?, v),
             // Provisional (ADR 0060, #888): a force simulation of a flat view, stepped by the host; its state is the slot's.
+            Some("simulate") if v["action"].as_str() == Some("rest") => {
+                self.simulate_rest(v, with_scene)
+            }
             Some("simulate") => {
                 let snapshot = self
                     .snapshot
@@ -7263,6 +7266,30 @@ impl EngineSession {
                     .carry(held, self.snapshot.as_ref(), &patch, &self.content);
             }
             Err(_) => self.query_cache.clear(),
+        }
+        Ok(answer)
+    }
+
+    /// Provisional (ADR 0060, slice 4): `simulate rest`: the finish of the simulation's positions, published as the next
+    /// snapshot of the session (a new layout version); the answer is the summary of an edit and the report of the finish.
+    fn simulate_rest(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .ok_or("The session has no view yet: import or load one first.")?;
+        let (after, report) =
+            match crate::simulate::rest_snapshot(&mut self.simulation, snapshot, v) {
+                Ok(done) => done,
+                Err(refusal) => return Ok(refusal),
+            };
+        self.snapshot.set(after);
+        self.pending = None;
+        self.columns = None;
+        let mut answer = self.summary(with_scene)?;
+        if let Some(map) = answer.as_object_mut() {
+            map.insert("op".into(), json!("simulate"));
+            map.insert("action".into(), json!("rest"));
+            map.insert("rest".into(), report);
         }
         Ok(answer)
     }
