@@ -675,49 +675,98 @@ fn ladder(n: usize, straight: bool) -> Value {
     g
 }
 
+/// Rest on a ladder of `n` boxes: the gates of organic import's drawing of the same view (no overlap, no line through a node,
+/// complete routes, each from its source to its target); crossings and bends are measured, and returned with organic import's.
+fn rest_on_ladder(n: usize, straight: bool) -> ((usize, usize), (usize, usize)) {
+    let mut s = EngineSession::new();
+    ok(s.run_value(
+        &json!({"op": "import", "graph": ladder(n, straight), "limit": 1000, "scene": false}),
+    ));
+    let organic: arqlet_model::Snapshot = serde_json::from_value(export(&mut s)).unwrap();
+    let before = arqlet_layout::published_metrics(&organic).unwrap();
+    let id = cool(&mut s);
+    ok(rest(&mut s, &id));
+    let snapshot: arqlet_model::Snapshot = serde_json::from_value(export(&mut s)).unwrap();
+    let after = arqlet_layout::published_metrics(&snapshot).unwrap();
+    assert_eq!(snapshot.boxes.len(), n);
+    assert_eq!(snapshot.routes.len(), organic.routes.len());
+    assert_eq!(after.sibling_overlaps, 0, "n {n}");
+    assert_eq!(
+        after.line_node_hits, 0,
+        "n {n} straight {straight}: {:?}",
+        snapshot.routing_issues
+    );
+    assert!(
+        snapshot.routing_issues.is_empty(),
+        "n {n}: {:?}",
+        snapshot.routing_issues
+    );
+    for edge in &snapshot.graph.edges {
+        let route = snapshot.routes.iter().find(|r| r.id == edge.id).unwrap();
+        let (first, last) = (route.points.first().unwrap(), route.points.last().unwrap());
+        let near = |p: &arqlet_model::Point, id: &str| {
+            let b = &snapshot.boxes[id];
+            p.x >= b.x - 1e-6
+                && p.x <= b.x + b.width + 1e-6
+                && p.y >= b.y - 1e-6
+                && p.y <= b.y + b.height + 1e-6
+        };
+        assert!(
+            near(first, &edge.source) && near(last, edge.target.as_deref().unwrap()),
+            "n {n}: edge {} does not run from its source to its target",
+            edge.id
+        );
+    }
+    assert_eq!(before.sibling_overlaps, 0);
+    (
+        (before.crossings, before.bends),
+        (after.crossings, after.bends),
+    )
+}
+
 #[test]
 fn rest_meets_the_hard_gates_of_organic_import_on_views_of_100_and_200_boxes() {
-    // Straight routing is refused (`straightRouting`, #1086); the ladders measured with it are a finding in the results file.
     for n in [100, 200] {
-        let mut s = EngineSession::new();
-        ok(s.run_value(
-            &json!({"op": "import", "graph": ladder(n, false), "limit": 1000, "scene": false}),
-        ));
-        let organic: arqlet_model::Snapshot = serde_json::from_value(export(&mut s)).unwrap();
-        let before = arqlet_layout::published_metrics(&organic).unwrap();
-        let id = cool(&mut s);
-        ok(rest(&mut s, &id));
-        let snapshot: arqlet_model::Snapshot = serde_json::from_value(export(&mut s)).unwrap();
-        let after = arqlet_layout::published_metrics(&snapshot).unwrap();
-        assert_eq!(snapshot.boxes.len(), n);
-        assert_eq!(snapshot.routes.len(), organic.routes.len());
-        // The hard gates: no overlap, and no line through a node as in the organic import of the same view.
-        assert_eq!(after.sibling_overlaps, 0, "n {n}");
-        assert_eq!(
-            after.line_node_hits, 0,
-            "n {n}: {:?}",
-            snapshot.routing_issues
-        );
-        assert_eq!(before.sibling_overlaps, 0);
+        let (before, after) = rest_on_ladder(n, false);
         // Crossings and bends (the DEFAULT_OBJECTIVES order) are measured and reported, not gated.
-        eprintln!(
-            "n {n}: crossings {} -> {}, bends {} -> {}",
-            before.crossings, after.crossings, before.bends, after.bends
-        );
+        eprintln!("n {n}: (crossings, bends) {before:?} -> {after:?}");
+    }
+}
+
+/// #1086: with straight routing the finish leaves no line through a node on the chain-and-chord ladders (it left 1 at 100 boxes,
+/// 3 at 200, 108 at 400 and 293 at 500). The crossings are above organic import's from about 300 boxes (the frame's own are):
+/// reported, not gated (`benchmarks/results/simulate-20261222-straight.md`).
+#[test]
+fn rest_with_straight_routing_leaves_no_line_through_a_node_on_the_ladders() {
+    for n in [100, 200, 400, 500] {
+        let (before, after) = rest_on_ladder(n, true);
+        eprintln!("n {n} straight: (crossings, bends) {before:?} -> {after:?}");
     }
 }
 
 #[test]
-fn rest_is_refused_for_straight_routing_and_changes_nothing() {
+fn rest_with_straight_routing_handles_cycles_loops_and_parallel_edges() {
+    let mut view = graph();
+    view["defaultRouting"] = json!("straight");
     let mut s = EngineSession::new();
-    ok(s.run_value(
-        &json!({"op": "import", "graph": ladder(30, true), "limit": 100, "scene": false}),
-    ));
+    ok(s.run_value(&json!({"op": "import", "graph": view, "limit": 100, "scene": false})));
     let id = cool(&mut s);
-    let kept = export(&mut s);
-    let answer = rest(&mut s, &id);
-    refused(answer, "straightRouting");
-    // Nothing is applied: the view and its layout version are as they were, and the simulation is still open.
-    assert_eq!(export(&mut s).to_string(), kept.to_string());
-    ok(s.run_value(&json!({"op": "simulate", "action": "stop", "id": id})));
+    ok(rest(&mut s, &id));
+    gates(&export(&mut s));
+}
+
+#[test]
+fn rest_with_straight_routing_is_the_same_for_any_thread_count() {
+    let run = |threads: u64| {
+        let mut view = ladder(60, true);
+        view["defaultRouting"] = json!("straight");
+        let mut s = EngineSession::new();
+        ok(s.run_value(&json!({"op": "import", "graph": view, "limit": 100, "scene": false})));
+        let id = cool(&mut s);
+        ok(s.run_value(
+            &json!({"op": "simulate", "action": "rest", "id": id, "scene": false, "threads": threads}),
+        ));
+        export(&mut s).to_string()
+    };
+    assert_eq!(run(1), run(4));
 }

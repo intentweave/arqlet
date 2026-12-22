@@ -901,6 +901,45 @@ fn force_refine_with(
     FORCE_TICKS
 }
 
+/// A push of the edges below this (layout units) in every box is at rest: what is left the repair resolves.
+const CLEAR_REST: f64 = 0.5;
+/// The ticks `clear_lines` takes at most.
+const CLEAR_TICKS: usize = 1000;
+
+/// Pushes the nodes off the straight edges between the centres, as the last ticks of `force_refine` do, but with no spring, no
+/// repulsion and no pull: the shape of the drawing stays, only a box a line crosses is moved off it (the ends of the line the
+/// other way) and the boxes keep the gap (the collision). Stops when no line crosses a box and returns the ticks taken; `None`
+/// when the ticks ran out first.
+pub(crate) fn clear_lines(
+    x: &mut [(f64, f64)],
+    edges: &[(usize, usize)],
+    extent: &[(f64, f64)],
+    fixed: &[bool],
+) -> Option<usize> {
+    if x.len() < 3 {
+        return Some(0);
+    }
+    let max_extent = extent.iter().map(|(w, h)| w.max(*h)).fold(0., f64::max);
+    let mut v = vec![(0f64, 0f64); x.len()];
+    for tick in 0..CLEAR_TICKS {
+        v.fill((0., 0.));
+        edge_push(x, &mut v, edges, &[], extent, fixed, max_extent);
+        if v.iter()
+            .all(|d| d.0.abs() < CLEAR_REST && d.1.abs() < CLEAR_REST)
+        {
+            return Some(tick);
+        }
+        crate::forces::collide_force(x, &mut v, extent, fixed, GAP, COLLIDE_STRENGTH, max_extent);
+        for (i, d) in v.iter().enumerate() {
+            if !fixed[i] {
+                x[i].0 += d.0;
+                x[i].1 += d.1;
+            }
+        }
+    }
+    None
+}
+
 /// The last ticks of the force refinement, in which a node whose box (with half the gap) a straight edge crosses is pushed off
 /// that edge, and the edge's ends the other way.
 const EDGE_TICKS: usize = 150;
