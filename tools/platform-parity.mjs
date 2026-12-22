@@ -350,6 +350,21 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
     patch: {nodes: [leaf('extra', 'm')], edges: [link('e12', 'b', 'extra')]}}]);
   requests.push(['configure layerHints refused', {op: 'configure', snapshot: laid, expectedRevision: laid.revision, expectedLayoutVersion: laid.layoutVersion, options: {layerHints: {m: 'first'}}}]);
 }
+// Call graphs (#1003, provisional): `markBackEdges` marks the routes that run against the flow (a recursion, a cycle's back edge,
+// a self-call) in the scene; the same synthetic call graph left to right and top to bottom, with parallel calls and counts.
+{
+  const names = ['main', 'parse', 'lex', 'expr', 'term', 'factor', 'eval', 'lookup', 'report', 'fmt'];
+  const calls = [['main', 'parse', 1], ['main', 'eval', 1], ['main', 'report', 1], ['parse', 'lex', 40], ['parse', 'expr', 12], ['parse', 'parse', 3],
+    ['expr', 'term', 30], ['term', 'factor', 55], ['factor', 'expr', 9], ['eval', 'lookup', 70], ['eval', 'lookup', 5], ['eval', 'eval', 8],
+    ['eval', 'fmt', 2], ['report', 'fmt', 14], ['lex', 'fmt', 1], ['report', 'main', 1]];
+  const callGraph = defaultDirection => ({defaultDirection, nodes: names.map(id => ({id, kind: 'function', label: id})),
+    edges: calls.map(([source, target, weight], i) => ({id: `c${i}`, kind: 'calls', source, target, weight}))});
+  for (const direction of ['lr', 'tb']) {
+    requests.push([`import markBackEdges ${direction}`, {op: 'import', graph: callGraph(direction), limit: 100, options: {markBackEdges: true}}]);
+  }
+  const marked = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: callGraph('lr'), limit: 100, options: {markBackEdges: true}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['scene markBackEdges', {op: 'scene', snapshot: marked}]);
+}
 // One label per bundle of parallel edges, and labels switched on without moving the drawing (#1040, provisional): parallel edges
 // of two kinds, the opposite direction, a cycle and self-loops.
 {

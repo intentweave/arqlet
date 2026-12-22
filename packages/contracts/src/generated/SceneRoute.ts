@@ -25,6 +25,11 @@ kinds?: { [key in string]: number },
  */
 backKinds?: { [key in string]: number },
 /**
+ * Provisional (#1003), with `options.markBackEdges`: the route runs against the flow of the area both ends lie in (its
+ * target's box lies before its source's along the flow axis), or is a self-loop. Omitted otherwise.
+ */
+back?: boolean,
+/**
  * True when the engine reported a structured conflict for this route.
  */
 invalid: boolean,

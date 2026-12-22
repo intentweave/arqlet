@@ -16,7 +16,7 @@ export interface NodeStyle { fill?: string; stroke?: string; strokeWidth?: numbe
   /** Provisional: the size of the jitter in units, 0 to 10 (default 1; larger values and Infinity are 10, negative values and NaN 0, no wobble); a drawn point is at most `sketchBand(roughness)` (3 times that plus 0.26) from the true outline. */ roughness?: number;
   /** Provisional: hatching inside a sketched box or disc: `true` (strokes 7 apart) or the spacing. */ hatch?: boolean | number }
 /** What a rule sets on an edge (route). `width` and `opacity` replace the weight-based defaults; `arrow: 'none'` draws no arrowhead. */
-export interface EdgeStyle { stroke?: string; arrow?: string; width?: number; opacity?: number; dash?: string;
+export interface EdgeStyle { stroke?: string; arrow?: string; width?: number; /** Provisional (#1003): `'weight'` sets `width` from the route's weight (and `backWeight`) on a logarithmic scale, 1.6 for one to at most 9, unless `width` is set. */ widthBy?: 'weight'; opacity?: number; dash?: string;
   /** Provisional (#1000): `'sketch'` draws the route twice (once when dashed), its ends and arrowhead where the route's are. */ strokeStyle?: 'sketch' | 'plain';
   /** Provisional: the size of the jitter in units, 0 to 10 (default 1; larger values and Infinity are 10, negative values and NaN 0, no wobble); a drawn point stays within `sketchBand(roughness)` of the route. */ roughness?: number }
 /**
@@ -64,8 +64,8 @@ export function createStyle(sheet?: StyleSheet | ResolvedStyle | null): Resolved
 export function themeFromCss(element: Element, view?: Window): Partial<StyleTheme>;
 /** Built-in sheets: `default`, `byKind` (routes and leaf outlines by kind), `metro` (buses as metro lines, stations,
  * interchanges; light), `light` (needs a light background), `sketch` (provisional, #1000: hand-drawn strokes, deterministic per
- * element; light), `ruleDependencies` (provisional, #1008: rules, business objects with fields, `reads` and `writes` edges; see `findingsOverlay`), `causeEffect` (provisional, #1006: causes, gates, effects, `flow`, `negated` and `constraint` edges; see cause-effect.js). */
-export const STYLE_PRESETS: Readonly<Record<'default' | 'byKind' | 'metro' | 'light' | 'sketch' | 'ruleDependencies' | 'causeEffect', StyleSheet>>;
+ * element; light), `callGraph` (provisional, #1003: functions as pills, width by call count, back edges dashed), `ruleDependencies` (provisional, #1008: rules, business objects with fields, `reads` and `writes` edges; see `findingsOverlay`), `causeEffect` (provisional, #1006: causes, gates, effects, `flow`, `negated` and `constraint` edges; see cause-effect.js). */
+export const STYLE_PRESETS: Readonly<Record<'default' | 'byKind' | 'metro' | 'light' | 'sketch' | 'callGraph' | 'ruleDependencies' | 'causeEffect', StyleSheet>>;
 
 /** Provisional (#771): the outline of a `triangle` (by `apex`, default `right`) or `polygon` node (`points` in unit space over the
  * box) as absolute points; `null` for any other node. */
