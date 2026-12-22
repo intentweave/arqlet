@@ -12,17 +12,20 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 pub(super) fn route_node_conflicts(snapshot: &Snapshot) -> Vec<(String, String)> {
     let graph = &snapshot.graph;
     let rects = absolute_all(graph, &snapshot.boxes);
-    let shapes: BTreeMap<&str, arqlet_model::NodeShape> = graph
-        .nodes
-        .iter()
-        .map(|n| (n.id.as_str(), n.shape))
-        .collect();
-    // The same outline test as the router: a circle is hit by its disc only.
+    let nodes: BTreeMap<&str, &arqlet_model::Node> =
+        graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    // The same outline test as the router: a circle is hit by its disc only, a triangle or polygon by its corners (a route that
+    // ends on the outline of a diamond lies inside its box).
     let outlines: Vec<(&String, arqlet_model::outline::Outline)> = rects
         .iter()
         .map(|(id, rect)| {
-            let shape = shapes.get(id.as_str()).copied().unwrap_or_default();
-            (id, arqlet_model::outline::Outline::of(shape, rect))
+            let node = nodes.get(id.as_str());
+            let corners = node.and_then(|n| n.unit_outline());
+            let shape = node.map(|n| n.shape).unwrap_or_default();
+            (
+                id,
+                arqlet_model::outline::Outline::of_corners(shape, corners.as_deref(), rect),
+            )
         })
         .collect();
     // The first edge of every id, as a search of the edges finds it.
