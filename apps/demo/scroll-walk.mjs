@@ -243,6 +243,43 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     }
   }
 
+  // --- The organic beat of `strategies` (#1107, #1110): the groups are soft hulls under the edges and boxes, every member lies inside its hull (the corners of its box,
+  // by the browser's own hit test), no frame is drawn there, and the edges are curves (the sampled curve has diagonal segments, the orthogonal routes of the other beats have none).
+  try {
+    await load('strategies'); await until(async () => (await beatOf('strategies')) === '0' && !(await busy('strategies')), `${label}: strategies b0`, 90000);
+    const drawn = () => evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#strategies svg.drawing:not([hidden])'); if (!s) return null;
+      const diagonal = [...s.querySelectorAll('polyline[data-route-id]')].filter(l => l.getAttribute('points').trim().split(/\\s+/).map(p => p.split(',').map(Number)).some((p, i, all) => i && Math.abs(p[0] - all[i - 1][0]) > 0.5 && Math.abs(p[1] - all[i - 1][1]) > 0.5)).length;
+      const hulls = [...s.querySelectorAll('path.bubble-hull')];
+      const layer = s.querySelector('g.bubble-hulls');
+      const members = hulls.map(h => (h.dataset.members || '').split(' ').filter(Boolean));
+      const missed = [];
+      hulls.forEach((h, k) => { for (const id of members[k]) { const r = s.querySelector('g[data-node-id="' + CSS.escape(id) + '"] rect'); if (!r) { missed.push(id + ' (no box)'); continue; }
+        const b = r.getBBox(); for (const [x, y] of [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]]) if (!h.isPointInFill(new DOMPoint(x, y))) { missed.push(h.dataset.hullId + ':' + id); break; } } });
+      const first = [...s.children].find(c => !['defs', 'title', 'desc'].includes(c.localName));
+      const frames = [...s.querySelectorAll('[data-container-id]:not(text):not(.lw-header)')].filter(f => f.getAttribute('stroke') !== 'none').length;
+      return {routes: s.querySelectorAll('polyline[data-route-id]').length, diagonal, hulls: hulls.length, missed, under: layer === first, frames,
+        outside: hulls.reduce((a, h) => a + Number(h.dataset.outside), 0), strays: hulls.reduce((a, h) => a + Number(h.dataset.strays), 0), summary: document.querySelector('#strategies .summary').textContent};
+    })())`).then(JSON.parse);
+    const layered = await drawn();
+    check(layered && layered.hulls === 0 && layered.frames >= 6 && layered.diagonal === 0, `strategies b0: layered keeps its frames and orthogonal routes (${layered?.frames} frames, ${layered?.diagonal} routes with a diagonal)`);
+    await goBeat('strategies', 1); await sleep(400);
+    const organic = await drawn();
+    check(organic.hulls >= 6 && organic.frames === 0 && organic.under, `strategies b1: ${organic.hulls} hulls replace the frames, under the edges and boxes (${organic.frames} frames drawn)`);
+    check(organic.missed.length === 0 && organic.outside === 0, `strategies b1: every member box lies inside its hull (${organic.missed.slice(0, 4).join(', ') || 'none missed'})`);
+    check(organic.strays <= 3, `strategies b1: boxes of other groups inside a hull are few (${organic.strays})`);
+    check(organic.diagonal >= organic.routes * 0.4, `strategies b1: the edges are curves (${organic.diagonal} of ${organic.routes} routes have a diagonal segment)`);
+    check(/soft hull/.test(organic.summary), 'strategies b1: the summary says what the hulls are');
+    await goBeat('strategies', 2); await sleep(400);
+    const octi = await drawn();
+    check(octi.hulls === 0 && octi.frames >= 6, `strategies b2: octilinear keeps its frames (${octi.frames})`);
+    await shot('strategies-octilinear');
+    await goBeat('strategies', 1); await sleep(400);
+    await shot('strategies-organic');
+  } catch (error) {
+    fail(`${label}, strategies hulls: ${error.message}`);
+  }
+
   // --- The requests of each section, counted at the worker, on a fresh load of each.
   try {
     // import: one import and one scene across b0 to b2.

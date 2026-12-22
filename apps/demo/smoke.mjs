@@ -79,6 +79,19 @@ for (const step of tour.steps) {
     assert.notEqual(sig(organic), sig(layered)); assert.notEqual(sig(octilinear), sig(layered)); assert.notEqual(sig(octilinear), sig(organic));
     // The requests differ only in the strategy: the graph of the second is the dataset with a free direction and the strategy set.
     assert.equal(step.requests[2].graph.with.defaultStrategy, 'organic'); assert.equal(step.requests[4].graph.with.defaultStrategy, 'octilinear');
+    // The organic drawing has curved edges (#1110) and soft group hulls (#1107): the edges are valid and none is orthogonal, and every leaf of a group lies inside its hull.
+    assert.equal(step.requests[2].graph.with.defaultRouting, 'curve');
+    assert.ok(organic.scene.routes.every(r => !r.invalid), 'the curved routes are valid');
+    assert.ok(organic.scene.routes.some(r => r.points.some((p, i, all) => i && Math.abs(p.x - all[i - 1].x) > 0.5 && Math.abs(p.y - all[i - 1].y) > 0.5)), 'the organic routes are curves');
+    const {bubbleHulls} = await import(pathToFileURL(join(dist, 'vendor', 'viewer', 'bubble-hulls.js')));
+    const nodes = new Map(organic.scene.nodes.map(n => [n.id, n]));
+    const leaves = id => organic.scene.nodes.filter(n => n.parentId === id).flatMap(n => (n.container ? leaves(n.id) : [n.id]));
+    const containers = organic.scene.nodes.filter(n => n.container);
+    const hulls = bubbleHulls({boxes: organic.scene.nodes.filter(n => !n.container).map(n => ({id: n.id, ...n.bounds})),
+      groups: containers.map(c => ({id: c.id, members: leaves(c.id)})), guides: organic.scene.routes.map(r => ({source: r.source, target: r.target, points: r.points}))});
+    assert.equal(hulls.length, containers.length); assert.ok(nodes.size > 0);
+    for (const h of hulls) assert.deepEqual(h.outside, [], `${h.id}: every member inside its hull`);
+    assert.ok(hulls.reduce((a, h) => a + h.nonMembers.length, 0) <= 3, 'boxes of other groups inside a hull are few');
   }
   if (step.id === 'drill-down') {
     // Folded, every group is one box (six); opened, Orders shows its own children and the others stay folded; nothing is lost on the way.

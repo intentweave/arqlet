@@ -131,6 +131,7 @@
             "$ref": "graph",
             "with": {
               "defaultDirection": "auto",
+              "defaultRouting": "curve",
               "defaultStrategy": "organic"
             },
             "omit": [
@@ -167,7 +168,10 @@
         }
       ],
       "view": {
-        "type": "scene"
+        "type": "scene",
+        "hulls": [
+          3
+        ]
       },
       "checks": [
         {
@@ -218,7 +222,7 @@
           }
         },
         {
-          "caption": "Organic: the same graph placed by forces. Related boxes sit near each other; the groups stay boxes.",
+          "caption": "Organic: the same graph placed by forces, with curved edges. Related boxes sit near each other; each group is a soft hull joined by narrow necks along its edges, not a box.",
           "show": {
             "scene": 3
           },
