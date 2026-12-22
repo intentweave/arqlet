@@ -59,10 +59,36 @@
     "note": "Synthetic, not a real code base: a generated graph with the shape of a code index."
   },
   {
+    "id": "arqlet-object",
+    "title": "A small software system (the shared object)",
+    "origin": "hand-authored",
+    "use": "the hero image at the top and the sections import, strategies, edit, query and drill-down, one graph that changes through them",
+    "source": "hand-authored (apps/demo/data/arqlet-object.json)",
+    "licence": "MIT OR Apache-2.0 (this repository)",
+    "committed": "apps/demo/data/arqlet-object.json",
+    "file": "arqlet-object.json",
+    "sha256": "214d34506b401978bc518631522c39d6cb474979dd9356f22efedb2beb82d766",
+    "nodes": 49,
+    "edges": 74,
+    "note": "Invented and generic, not a real system: six groups (Edge, Orders, Catalog, Customers, Billing, Platform), Orders with two sub-groups and Billing with one, services, modules, stores and queues. It has cycles (one runs from Orders through Billing and the event bus back to Orders), a self-loop (the scheduler retries itself) and parallel edges (two events from the order service to the bus).",
+    "nodeKinds": {
+      "group": 9,
+      "module": 17,
+      "queue": 2,
+      "service": 10,
+      "store": 11
+    },
+    "edgeKinds": {
+      "call": 50,
+      "data": 17,
+      "event": 7
+    }
+  },
+  {
     "id": "wikidata-physicists",
     "title": "Physicists in Sommerfeld's academic family (Wikidata extract)",
     "origin": "public data",
-    "use": "the explorer at the top of the page",
+    "use": "the explorer (the metro map that was the hero image of the page is gone, #1089)",
     "source": "Wikidata (https://www.wikidata.org/), fetched by apps/demo/fetch-wikidata.mjs through the public SPARQL endpoint, retrieved 2026-12-13. People: everyone with the ancestor Arnold Sommerfeld (Q77078) through P184 (doctoral advisor) and more than 25 Wikipedia pages. Relations: P184 doctoral advisor, P737 influenced by, P108 employer, P69 educated at, P166 award received, P101 field of work, P800 notable work, P61 discoverer or inventor. Institutions and fields shared by at least 2 people and awards shared by at least 4 are kept; works and discoveries at most 2 per person. The SPARQL query texts are in apps/demo/data/wikidata-queries.sparql (made by the script).",
     "licence": "CC0 1.0 (Wikidata structured data)",
     "committed": "apps/demo/data/wikidata-physicists.json",

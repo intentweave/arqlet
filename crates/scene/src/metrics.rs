@@ -16,6 +16,13 @@ pub const METRICS_VERSION: u32 = 3;
 pub const HUG_MARGIN: f64 = 12.;
 /// Default distance between tracks; closer parallel routes are a near-parallel conflict.
 pub const DEFAULT_TRACK_SPACING: f64 = 6.;
+/// Ports of two routes on one node side closer than this are crowded (#1072).
+pub const PORT_GAP: f64 = 10.;
+/// Parallel segments of different routes closer than `RUN_GAP` over at least `RUN_LENGTH` are a near-parallel run (#1072).
+pub const RUN_GAP: f64 = 8.;
+pub const RUN_LENGTH: f64 = 40.;
+/// A step between the last two parallel segments of a route shorter than this is a jog in front of its port (#1072).
+pub const JOG_LENGTH: f64 = 12.;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +154,16 @@ pub struct Metrics {
     pub shared_endpoint_crossing_pairs: usize,
     /// A segment endpoint lying on another edge's segment without crossing it.
     pub touches: usize,
+    /// Pairs of ports (route ends, distinct positions) on one node side closer than `PORT_GAP` (#1072).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub close_port_pairs: usize,
+    /// Pairs of parallel segments of different routes, not on one line, closer than `RUN_GAP` over at least `RUN_LENGTH`
+    /// (#1072). Unlike `near_parallel_pairs`, this counts segment pairs, with its own gap and length.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub near_parallel_runs: usize,
+    /// Route ends where a step shorter than `JOG_LENGTH` joins two parallel segments right in front of the port (#1072).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub port_jogs: usize,
     /// Direction changes after removing repeated and collinear points.
     pub bends: usize,
     pub bends_max: usize,
@@ -154,6 +171,12 @@ pub struct Metrics {
     pub length: f64,
     pub length_mean: f64,
     pub length_max: f64,
+}
+
+/// The three counts of #1072 are omitted when zero, so a stored metric record from before them (a sealed reference) is read
+/// and written back unchanged.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Measures a drawing. Pure and deterministic; an invalid drawing is an error, never a score.
@@ -374,6 +397,9 @@ fn measure_variants_inner<const EXHAUSTIVE: bool, const COUNT: bool, const LEGAC
     m.crossing_pairs = crossing_pairs.len();
     m.shared_endpoint_crossing_pairs = shared_endpoint_crossing_pairs.len();
     m.near_parallel_pairs = near_pairs.len();
+    m.close_port_pairs = close_port_pairs(drawing, &routes, &rects);
+    m.near_parallel_runs = near_parallel_runs(drawing, &routes);
+    m.port_jogs = routes.iter().map(port_jogs).sum();
 
     let bend_counts: Vec<f64> = routes.iter().map(|r| r.bends as f64).collect();
     let lengths: Vec<f64> = routes.iter().map(|r| r.length).collect();
@@ -1080,6 +1106,110 @@ fn near_parallel_overlap(a: &Point, b: &Point, c: &Point, d: &Point, spacing: f6
     (tc.max(td).min(len) - tc.min(td).max(0.)).max(0.)
 }
 
+/// The side of a rectangle the point lies on (0 left, 1 right, 2 top, 3 bottom) and the coordinate along it.
+fn side_of(p: &Point, r: &Rect) -> Option<(u8, f64)> {
+    let on = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    if on(p.x, r.x0) && p.y > r.y0 - 1e-6 && p.y < r.y1 + 1e-6 {
+        Some((0, p.y))
+    } else if on(p.x, r.x1) && p.y > r.y0 - 1e-6 && p.y < r.y1 + 1e-6 {
+        Some((1, p.y))
+    } else if on(p.y, r.y0) && p.x > r.x0 - 1e-6 && p.x < r.x1 + 1e-6 {
+        Some((2, p.x))
+    } else if on(p.y, r.y1) && p.x > r.x0 - 1e-6 && p.x < r.x1 + 1e-6 {
+        Some((3, p.x))
+    } else {
+        None
+    }
+}
+
+/// Pairs of route ends of different routes on one side of one node, at distinct positions closer than `PORT_GAP`.
+/// Two ends naming the same explicit port or bundle are one port.
+fn close_port_pairs(drawing: &Drawing, routes: &[Route], rects: &[(&DrawNode, Rect)]) -> usize {
+    let rect_of_id: BTreeMap<&str, &Rect> = rects.iter().map(|(n, r)| (n.id.as_str(), r)).collect();
+    // (node, side) -> (position along the side, route index, port, bundle)
+    let mut sides: BTreeMap<(&str, u8), Vec<(f64, usize, Option<&str>, Option<&str>)>> =
+        BTreeMap::new();
+    for (i, route) in routes.iter().enumerate() {
+        let ends = route.ends();
+        let nodes = [route.edge.source.as_str(), route.edge.target.as_str()];
+        // `ends` holds the first and the last point of a route with at least one segment.
+        for (end, node) in ends.iter().zip(nodes) {
+            if let Some((side, at)) = rect_of_id.get(node).and_then(|r| side_of(&end.point, r)) {
+                sides
+                    .entry((node, side))
+                    .or_default()
+                    .push((at, i, end.port, end.bundle));
+            }
+        }
+    }
+    let mut count = 0;
+    for ends in sides.values() {
+        for (k, a) in ends.iter().enumerate() {
+            for b in &ends[k + 1..] {
+                let gap = (a.0 - b.0).abs();
+                let same = (a.2.is_some() && a.2 == b.2) || (a.3.is_some() && a.3 == b.3);
+                if a.1 != b.1
+                    && gap > EPS
+                    && gap < PORT_GAP
+                    && !same
+                    && !same_bus(drawing, &routes[a.1].edge.id, &routes[b.1].edge.id)
+                {
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Pairs of parallel segments of different routes (not of one bus) closer than `RUN_GAP`, not on one line, that run side by
+/// side over at least `RUN_LENGTH`.
+fn near_parallel_runs(drawing: &Drawing, routes: &[Route]) -> usize {
+    let index = PairIndex::new(routes);
+    let mut work = PairWork::default();
+    let mut candidates = Vec::new();
+    let mut count = 0;
+    for (i, p) in routes.iter().enumerate() {
+        candidates.clear();
+        index.query::<false>(i, p.bounds, reach(RUN_GAP), &mut candidates, &mut work);
+        for &j in &candidates {
+            let q = &routes[j];
+            if same_bus(drawing, &p.edge.id, &q.edge.id) {
+                continue;
+            }
+            for (a, b) in &p.segs {
+                for (c, d) in &q.segs {
+                    if near_parallel_overlap(a, b, c, d, RUN_GAP) >= RUN_LENGTH {
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
+/// The jogs in front of the two ends of a route: three segments at the end, the middle one shorter than `JOG_LENGTH` and
+/// perpendicular to its two parallel neighbours. A route of exactly three segments has one jog, seen from both ends.
+fn port_jogs(route: &Route) -> usize {
+    let jog = |s: &[(Point, Point)]| {
+        let dir = |(a, b): &(Point, Point)| (b.x - a.x, b.y - a.y);
+        let ((x0, y0), (x1, y1), (x2, y2)) = (dir(&s[0]), dir(&s[1]), dir(&s[2]));
+        let l = (x1 * x1 + y1 * y1).sqrt();
+        let len = |x: f64, y: f64| (x * x + y * y).sqrt();
+        let parallel = (x0 * y2 - y0 * x2).abs() < 1e-6 * (len(x0, y0) * len(x2, y2)).max(1.);
+        let perpendicular = (x0 * x1 + y0 * y1).abs() < 1e-6 * (len(x0, y0) * l).max(1.);
+        l < JOG_LENGTH && parallel && perpendicular
+    };
+    let n = route.segs.len();
+    if n < 3 {
+        return 0;
+    }
+    let first = jog(&route.segs[..3]);
+    let last = n > 3 && jog(&route.segs[n - 3..]);
+    first as usize + last as usize
+}
+
 /// One edge with its derived data. The polyline is normalized first: repeated and forward-collinear points are
 /// removed, so inserting a redundant point never changes a stub or a measurement.
 struct Route<'a> {
@@ -1491,6 +1621,35 @@ mod tests {
             self.nodes = named(ids);
             self
         }
+    }
+
+    #[test]
+    fn crowded_ports_near_parallel_runs_and_jogs_are_counted() {
+        let m = measure(&drawing(
+            vec![
+                node_sized("a", 0., 0., 100.),
+                node_sized("d", 25., 300., 10.),
+                node_sized("e", 31., 300., 10.),
+                node_sized("f", 60., 300., 10.),
+            ],
+            vec![
+                edge("e1", "a", "d", vec![p(30., 100.), p(30., 300.)]),
+                edge("e2", "a", "e", vec![p(36., 100.), p(36., 300.)]),
+                edge(
+                    "e3",
+                    "a",
+                    "f",
+                    vec![p(60., 100.), p(60., 150.), p(65., 150.), p(65., 300.)],
+                ),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            m.close_port_pairs, 1,
+            "e1 and e2 start 6 apart at the bottom of a"
+        );
+        assert_eq!(m.near_parallel_runs, 1, "e1 and e2 run 6 apart over 200");
+        assert_eq!(m.port_jogs, 1, "e3 steps 5 units in front of f");
     }
 
     #[test]

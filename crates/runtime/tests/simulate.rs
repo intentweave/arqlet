@@ -143,8 +143,8 @@ fn a_pin_and_a_reheat_input_hold_the_node_and_set_alpha_and_a_release_lets_it_go
     let mut s = session();
     let first = start(&mut s);
     let id = first["id"].clone();
-    for _ in 0..4 {
-        ok(step(&mut s, &id, 100));
+    for _ in 0..32 {
+        ok(step(&mut s, &id, 10));
     }
     let cooled = ok(step(&mut s, &id, 1));
     assert_eq!(cooled["state"], "cooled");
@@ -174,8 +174,8 @@ fn a_pin_and_a_reheat_input_hold_the_node_and_set_alpha_and_a_release_lets_it_go
         "inputs": [{"release": "n05"}]}),
     ));
     assert_ne!(column(&released, "x")[k], 1000.5);
-    for _ in 0..10 {
-        ok(step(&mut s, &id, 60));
+    for _ in 0..60 {
+        ok(step(&mut s, &id, 10));
     }
     assert_eq!(ok(step(&mut s, &id, 1))["state"], "cooled");
 }
@@ -197,8 +197,8 @@ fn a_node_pinned_before_start_never_moves_and_the_simulation_leaves_the_snapshot
         .collect();
     let k = ids.iter().position(|i| *i == "n05").unwrap();
     let home = (column(&first, "x")[k], column(&first, "y")[k]);
-    for _ in 0..8 {
-        let frame = ok(step(&mut s, &id, 25));
+    for _ in 0..20 {
+        let frame = ok(step(&mut s, &id, 10));
         assert_eq!((column(&frame, "x")[k], column(&frame, "y")[k]), home);
     }
     let moved = ok(step(&mut s, &id, 1));
@@ -454,15 +454,157 @@ fn invalid_options_and_dimensions_are_refused_naming_them() {
     refused(s.run_value(&json!({"op": "simulate"})), "badRequest");
 }
 
+/// Cools a simulation to rest and returns its id.
+fn cool(s: &mut EngineSession) -> Value {
+    let id = start(s)["id"].clone();
+    for _ in 0..40 {
+        if ok(step(s, &id, 10))["state"] == "cooled" {
+            return id;
+        }
+    }
+    panic!("does not cool");
+}
+
+fn rest(s: &mut EngineSession, id: &Value) -> Value {
+    s.run_value(&json!({"op": "simulate", "action": "rest", "id": id, "scene": false}))
+}
+
+/// The hard gates of a drawing (ADR 0060, section 5): complete, valid geometry, 0 line-node hits, no overlaps, and the edges
+/// in their logical direction; the measured numbers come back for the report.
+fn gates(snapshot: &Value) -> (usize, usize) {
+    let snapshot: arqlet_model::Snapshot = serde_json::from_value(snapshot.clone()).unwrap();
+    assert_eq!(snapshot.boxes.len(), N);
+    let metrics = arqlet_layout::published_metrics(&snapshot).unwrap();
+    assert_eq!(metrics.line_node_hits, 0, "{metrics:?}");
+    assert_eq!(metrics.sibling_overlaps, 0, "{metrics:?}");
+    assert!(
+        snapshot.routing_issues.is_empty(),
+        "{:?}",
+        snapshot.routing_issues
+    );
+    for edge in &snapshot.graph.edges {
+        let route = snapshot.routes.iter().find(|r| r.id == edge.id).unwrap();
+        let (first, last) = (route.points.first().unwrap(), route.points.last().unwrap());
+        let near = |p: &arqlet_model::Point, id: &str| {
+            let b = &snapshot.boxes[id];
+            p.x >= b.x - 1e-6
+                && p.x <= b.x + b.width + 1e-6
+                && p.y >= b.y - 1e-6
+                && p.y <= b.y + b.height + 1e-6
+        };
+        assert!(
+            near(first, &edge.source) && near(last, edge.target.as_deref().unwrap()),
+            "edge {} does not run from its source to its target",
+            edge.id
+        );
+    }
+    (metrics.crossings, metrics.bends)
+}
+
 #[test]
-fn rest_is_not_built_yet_and_a_stateless_dispatch_needs_a_session() {
+fn rest_answers_a_finished_layout_from_the_frames_positions() {
+    let mut s = session();
+    let before = export(&mut s);
+    let id = cool(&mut s);
+    let last = ok(step(&mut s, &id, 1));
+    let answer = ok(rest(&mut s, &id));
+    assert_eq!(answer["op"], "simulate");
+    assert_eq!(answer["action"], "rest");
+    assert_eq!(answer["revision"], before["revision"]);
+    assert_eq!(
+        answer["layoutVersion"].as_u64().unwrap(),
+        before["layoutVersion"].as_u64().unwrap() + 1
+    );
+    let report = &answer["rest"];
+    assert_eq!(report["step"], last["step"]);
+    assert!(report["farthestMove"].as_f64().unwrap().is_finite());
+    let after = export(&mut s);
+    assert_eq!(after["layoutVersion"], answer["layoutVersion"]);
+    gates(&after);
+    // The finish keeps the simulation's places (the report says how far it moved a box, the drawing's own shift taken off).
+    assert!(report["farthestMove"].as_f64().unwrap() < 200., "{report}");
+    assert!(report["shift"].is_array() && report["passes"].as_u64().unwrap() >= 1);
+    // The view's own options are as they were (the finish ran with `organicWarmStart` for its own run only).
+    assert_eq!(after["options"].get("pins"), before["options"].get("pins"));
+    // The simulation ended with the new layout version.
+    refused(step(&mut s, &id, 1), "unknownSimulation");
+    // A new start continues from the finished boxes.
+    assert_eq!(start(&mut s)["layoutVersion"], answer["layoutVersion"]);
+}
+
+#[test]
+fn rest_is_the_same_for_any_thread_count_and_meets_the_gates_of_organic_import() {
+    let run = |threads: u64| {
+        let mut s = session();
+        let id = start(&mut s)["id"].clone();
+        for _ in 0..40 {
+            ok(s.run_value(&json!({"op": "simulate", "action": "step", "id": id, "steps": 10, "threads": threads})));
+        }
+        ok(s.run_value(&json!({"op": "simulate", "action": "rest", "id": id, "threads": threads, "scene": false})));
+        export(&mut s)
+    };
+    let (one, four) = (run(1), run(4));
+    assert_eq!(one.to_string(), four.to_string());
+    let (crossings, bends) = gates(&one);
+    // The numbers the issue asks to measure, against organic import of the same graph (reported, not gated: the results file
+    // `benchmarks/results/` has the comparison over the page's views).
+    let organic = gates(&export(&mut session()));
+    eprintln!(
+        "rest: crossings {crossings}, bends {bends}; organic import: crossings {}, bends {}",
+        organic.0, organic.1
+    );
+}
+
+#[test]
+fn rest_is_refused_stale_or_unknown_or_without_an_organic_area_and_keeps_the_session() {
+    let mut s = session();
+    let id = cool(&mut s);
+    refused(
+        s.run_value(&json!({"op": "simulate", "action": "rest", "id": 99})),
+        "unknownSimulation",
+    );
+    refused(
+        s.run_value(
+            &json!({"op": "simulate", "action": "rest", "id": id, "expectedLayoutVersion": 7}),
+        ),
+        "stale",
+    );
+    // A refusal leaves the simulation running and the view as it was.
+    let kept = export(&mut s);
+    assert_eq!(ok(step(&mut s, &id, 1))["op"], "simulate");
+    assert_eq!(export(&mut s).to_string(), kept.to_string());
+    // A patch ends the simulation: rest is then stale, nothing is applied.
+    ok(s.run_value(&json!({"op": "patch", "patch": {"nodes": [{"id": "extra", "kind": "fn", "label": "extra"}]}})));
+    refused(rest(&mut s, &id), "stale");
+    // A view without an organic area has no organic finish.
+    let mut layered = EngineSession::new();
+    let mut g = graph();
+    g["defaultStrategy"] = json!("none");
+    ok(layered.run_value(&json!({"op": "import", "graph": g, "limit": 100, "scene": false})));
+    let id = start(&mut layered)["id"].clone();
+    refused(rest(&mut layered, &id), "notOrganic");
+}
+
+#[test]
+fn a_pin_given_before_start_survives_the_rest() {
+    let mut s = session();
+    let at = export(&mut s)["boxes"]["n05"].clone();
+    ok(s.run_value(&json!({"op": "pin", "nodeId": "n05", "position": {"x": at["x"].as_f64().unwrap() + 40., "y": at["y"]}, "scene": false})));
+    let pinned = export(&mut s);
+    let id = cool(&mut s);
+    ok(rest(&mut s, &id));
+    let after = export(&mut s);
+    assert_eq!(after["options"]["pins"], pinned["options"]["pins"]);
+    let (b, p) = (&after["boxes"]["n05"], &pinned["boxes"]["n05"]);
+    assert!((b["x"].as_f64().unwrap() - p["x"].as_f64().unwrap()).abs() < 1e-6);
+    assert!((b["y"].as_f64().unwrap() - p["y"].as_f64().unwrap()).abs() < 1e-6);
+}
+
+#[test]
+fn a_stateless_dispatch_needs_a_session() {
     let mut s = session();
     let first = start(&mut s);
-    let rest = refused(
-        s.run_value(&json!({"op": "simulate", "action": "rest", "id": first["id"]})),
-        "notYet",
-    );
-    assert!(rest["message"].as_str().unwrap().contains("rest"));
+    let _ = first;
     let stateless =
         arqlet_runtime::dispatch(&json!({"op": "simulate", "action": "start"}).to_string());
     let answer: Value = serde_json::from_str(&stateless).unwrap();
@@ -496,8 +638,8 @@ fn a_disconnected_view_is_held_by_the_pull_and_loops_and_parallel_edges_work() {
     };
     let start_extent = extent(&first);
     let mut frame = first.clone();
-    for _ in 0..6 {
-        frame = ok(step(&mut s, &first["id"], 100));
+    for _ in 0..60 {
+        frame = ok(step(&mut s, &first["id"], 10));
     }
     assert!(column(&frame, "x")
         .iter()
@@ -508,4 +650,74 @@ fn a_disconnected_view_is_held_by_the_pull_and_loops_and_parallel_edges_work() {
         "{} from {start_extent}",
         extent(&frame)
     );
+}
+
+/// A connected organic graph of `n` nodes (a chain and a chord from every fifth node, the shape of the benchmark ladders), with
+/// the straight routing style or the default one.
+fn ladder(n: usize, straight: bool) -> Value {
+    let nodes: Vec<Value> = (0..n)
+        .map(|i| json!({"id": format!("o{i:03}"), "kind": "symbol", "label": format!("node {i}")}))
+        .collect();
+    let mut pairs: Vec<(usize, usize)> = (0..n - 1).map(|i| (i, i + 1)).collect();
+    pairs.extend((0..n - 2).step_by(5).map(|i| (i, i + 2 + (i * 7) % 8)));
+    let edges: Vec<Value> = pairs
+        .iter()
+        .enumerate()
+        .map(|(k, (a, b))| {
+            let b = (*b).min(n - 1);
+            json!({"id": format!("e{k}"), "kind": "calls", "source": format!("o{a:03}"), "target": format!("o{b:03}")})
+        })
+        .collect();
+    let mut g = json!({"nodes": nodes, "edges": edges, "defaultStrategy": "organic"});
+    if straight {
+        g["defaultRouting"] = json!("straight");
+    }
+    g
+}
+
+#[test]
+fn rest_meets_the_hard_gates_of_organic_import_on_views_of_100_and_200_boxes() {
+    // Straight routing is refused (`straightRouting`, #1086); the ladders measured with it are a finding in the results file.
+    for n in [100, 200] {
+        let mut s = EngineSession::new();
+        ok(s.run_value(
+            &json!({"op": "import", "graph": ladder(n, false), "limit": 1000, "scene": false}),
+        ));
+        let organic: arqlet_model::Snapshot = serde_json::from_value(export(&mut s)).unwrap();
+        let before = arqlet_layout::published_metrics(&organic).unwrap();
+        let id = cool(&mut s);
+        ok(rest(&mut s, &id));
+        let snapshot: arqlet_model::Snapshot = serde_json::from_value(export(&mut s)).unwrap();
+        let after = arqlet_layout::published_metrics(&snapshot).unwrap();
+        assert_eq!(snapshot.boxes.len(), n);
+        assert_eq!(snapshot.routes.len(), organic.routes.len());
+        // The hard gates: no overlap, and no line through a node as in the organic import of the same view.
+        assert_eq!(after.sibling_overlaps, 0, "n {n}");
+        assert_eq!(
+            after.line_node_hits, 0,
+            "n {n}: {:?}",
+            snapshot.routing_issues
+        );
+        assert_eq!(before.sibling_overlaps, 0);
+        // Crossings and bends (the DEFAULT_OBJECTIVES order) are measured and reported, not gated.
+        eprintln!(
+            "n {n}: crossings {} -> {}, bends {} -> {}",
+            before.crossings, after.crossings, before.bends, after.bends
+        );
+    }
+}
+
+#[test]
+fn rest_is_refused_for_straight_routing_and_changes_nothing() {
+    let mut s = EngineSession::new();
+    ok(s.run_value(
+        &json!({"op": "import", "graph": ladder(30, true), "limit": 100, "scene": false}),
+    ));
+    let id = cool(&mut s);
+    let kept = export(&mut s);
+    let answer = rest(&mut s, &id);
+    refused(answer, "straightRouting");
+    // Nothing is applied: the view and its layout version are as they were, and the simulation is still open.
+    assert_eq!(export(&mut s).to_string(), kept.to_string());
+    ok(s.run_value(&json!({"op": "simulate", "action": "stop", "id": id})));
 }

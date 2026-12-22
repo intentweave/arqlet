@@ -4,6 +4,9 @@
 import {runOne, closure, checkStep} from './tour.js';
 import {cameraAt, cameraMoved, boundsOf, fitAspect, viewBoxOf} from './scroll.js';
 import {drawScene, drawOverview, drawScope, el} from './views.js';
+import {glideAt, glidePairs} from './glide.js';
+import {renderSvg} from './vendor/viewer/svg.js';
+import {sceneTransition} from './vendor/viewer/scene-transition.js';
 
 const GITHUB = 'https://github.com/intentweave/arqlet/blob/main/';
 
@@ -36,7 +39,7 @@ export function buildSection(step, index, record) {
  * The runtime of one section. `engine` = {run, openSession}; `graph()` gives the dataset (fetched once); `reduced()` says whether motion is reduced.
  * Returns `{id, element, beats, onBeat, onPosition, warm, release}`: the scroll controller's callbacks.
  */
-export function createStory({step, record, graph, engine, reduced, built}) {
+export function createStory({step, record, graph, engine, reduced, built, look}) {
   const {section, beats, svg: firstSvg} = built;
   const stage = section.querySelector('.stage');
   const summary = section.querySelector('.summary');
@@ -111,14 +114,14 @@ export function createStory({step, record, graph, engine, reduced, built}) {
     if (show.scene !== undefined && step.view.type === 'scene') {
       const hitsAnswer = show.highlight === undefined ? null : answers[show.highlight];
       result = drawScene(svg, sceneOf(show.scene), {title, nodeCount: record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
-        refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision,
+        refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: look.sheetOf(step.id),
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : [],
         query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
     } else if (show.overview !== undefined) {
       result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, request: step.requests[show.overview]});
     } else {
       const open = show.scope;
-      result = drawScope(svg, sceneOf(open), answers[open], {title, anchor: step.requests[0].scope.anchors[0], before: open > 0 ? sceneOf(open - 1) : undefined});
+      result = drawScope(svg, sceneOf(open), answers[open], {title, anchor: step.requests[0].scope.anchors[0], before: open > 0 ? sceneOf(open - 1) : undefined, sheet: look.sheetOf(step.id)});
     }
     svg.classList.add('drawing');
     svg.dataset.drawing = key;
@@ -132,7 +135,7 @@ export function createStory({step, record, graph, engine, reduced, built}) {
     const next = drawing(show);
     const was = shown;
     // An SVG element has no `hidden` property: the attribute is set, and demo.css hides it.
-    for (const d of drawings.values()) d.svg.toggleAttribute('hidden', d !== next);
+    for (const d of drawings.values()) d.svg.toggleAttribute('hidden', d !== next || gliding);
     if (was && was !== next && !reduced()) { next.svg.classList.remove('swap'); void next.svg.getBoundingClientRect(); next.svg.classList.add('swap'); }
     shown = next;
     summary.textContent = next.summary;
@@ -173,11 +176,55 @@ export function createStory({step, record, graph, engine, reduced, built}) {
     const frames = step.beats.map((_, b) => keyframes[b] ?? keyframes[b - 1] ?? keyframes[beat]);
     if (!frames[beat]) return;
     const box = cameraAt(frames.map(f => f ?? frames[beat]), position, {reduced: reduced()});
+    const visible = glide(position);
     if (cameraMoved(applied, box)) {
       applied = box;
-      shown.svg.setAttribute('viewBox', viewBoxOf(box));
+      visible.setAttribute('viewBox', viewBoxOf(box));
       stage.dataset.camera = viewBoxOf(box);
     }
+  }
+
+  // --- Transitions: between two beats whose drawings are two scenes of one graph (ADR 0047, 9.8; glide.js says where the page is) -------
+  const pairs = new Set(glidePairs(step.beats));
+  let frameSvg = null;       // the svg that shows the intermediate scenes; hidden while the page is at rest
+  let gliding = false;
+  let framed = null;         // the key of the frame on show: a position that gives the same frame draws nothing
+  const transitions = new Map();
+  const sceneOfShow = show => sceneOf(show.scene ?? show.scope);
+  function transitionOf(from) {
+    if (!transitions.has(from)) {
+      // No alignment: the two answers are drawn in their own coordinates, as the camera's keyframes are (a layout moves its boxes, not its origin).
+      transitions.set(from, sceneTransition(sceneOfShow(showOf(from)), sceneOfShow(showOf(from + 1)), {align: 'none', routes: 'orthogonal'}));
+    }
+    return transitions.get(from);
+  }
+  function endGlide() {
+    if (!gliding) return;
+    gliding = false; framed = null; applied = null;
+    frameSvg?.setAttribute('hidden', '');
+    if (shown) shown.svg.removeAttribute('hidden');
+  }
+  /** The svg that shows the drawing now (and gets the camera): the frame while a transition is on, else the drawing at rest. */
+  function glide(position) {
+    const g = pairs.size && shown ? glideAt(position, beat, {last: step.beats.length - 1, reduced: reduced()}) : null;
+    if (!g || !pairs.has(g.from) || !have(showOf(g.from)) || !have(showOf(g.to))) { endGlide(); return shown.svg; }
+    if (!frameSvg) {
+      frameSvg = firstSvg.cloneNode(false);
+      frameSvg.replaceChildren(); frameSvg.removeAttribute('viewBox');
+      frameSvg.setAttribute('class', 'drawing transition'); frameSvg.setAttribute('aria-hidden', 'true'); frameSvg.removeAttribute('tabindex'); frameSvg.removeAttribute('role');
+      frameSvg.dataset.drawing = 'transition';
+      view.append(frameSvg);
+    }
+    if (!gliding) { gliding = true; applied = null; for (const d of drawings.values()) d.svg.setAttribute('hidden', ''); frameSvg.removeAttribute('hidden'); }
+    const key = `${g.from}:${g.t}:${look.sheetNameOf(step.id)}`;
+    if (key !== framed) {
+      framed = key;
+      frameSvg.dataset.glide = `${g.from}>${g.to}@${g.t.toFixed(3)}`;
+      // `keyed`: only the elements whose markup changed are replaced.
+      renderSvg(frameSvg, transitionOf(g.from).at(g.t), {document, style: look.sheetOf(step.id), keyed: true});
+      frameSvg.removeAttribute('width'); frameSvg.removeAttribute('height');
+    }
+    return frameSvg;
   }
 
   // --- The scroll controller's callbacks ---------------------------------------------------------------------------------------
@@ -266,6 +313,7 @@ export function createStory({step, record, graph, engine, reduced, built}) {
     if (!shown) return;
     // The theme changes the drawing's colours: the drawings are made again from the answers held (no request).
     const current = shown.svg.dataset.drawing;
+    transitions.clear(); endGlide();
     for (const d of drawings.values()) if (d.svg !== firstSvg) d.svg.remove();
     drawings.clear(); shown = null; applied = null;
     if (beat >= 0) { swapTo(showOf(beat)); for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k); applyCamera(lastPosition); }

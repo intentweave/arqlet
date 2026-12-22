@@ -291,6 +291,8 @@ mod organic_warm_start;
 mod orientation;
 #[path = "overlaps.rs"]
 mod overlaps;
+#[path = "overlay_1078.rs"]
+mod overlay_1078;
 #[path = "overlay_add.rs"]
 mod overlay_add;
 #[path = "overlay_followups.rs"]
@@ -375,6 +377,8 @@ mod pin_search;
 mod pinned_overlap;
 #[path = "pins.rs"]
 mod pins;
+#[path = "port_tracks.rs"]
+mod port_tracks;
 #[path = "query.rs"]
 mod query;
 #[path = "query_continuation.rs"]

@@ -16,7 +16,12 @@ export function getPath(root, path) {
 function resolve(value, answers, graph) {
   if (Array.isArray(value)) return value.map(v => resolve(v, answers, graph));
   if (value && typeof value === 'object') {
-    if (typeof value.$ref === 'string') return value.$ref === 'graph' ? graph : getPath(answers, value.$ref);
+    // `{"$ref": "graph", "with": {...}, "omit": [...]}` is the dataset with some top-level keys set or left out (the options of one drawing of it).
+    if (typeof value.$ref === 'string') {
+      if (value.$ref !== 'graph') return getPath(answers, value.$ref);
+      const {$ref: _ref, with: set, omit} = value;
+      return set || omit ? Object.fromEntries(Object.entries({...graph, ...set}).filter(([k]) => !omit?.includes(k))) : graph;
+    }
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v, answers, graph)]));
   }
   return value;

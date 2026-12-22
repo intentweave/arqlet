@@ -5,6 +5,8 @@
 import {run, openSession} from './engine-host.js';
 import {createScrollController, cameraAt, boundsOf, fitAspect, cameraMoved, viewBoxOf} from './scroll.js';
 import {buildSection, createStory} from './story.js';
+import {makeLook} from './look.js';
+import {CANDIDATE_SHEETS, MONO_LIGHT, MONO_DARK} from './vendor/viewer/style.js';
 
 const $ = id => document.getElementById(id);
 const bytes = n => `${(n / 1e6).toFixed(1)} MB`;
@@ -30,25 +32,32 @@ $('module-size').textContent = `${bytes(meta.rawBytes)} raw, ${bytes(meta.gzipBy
 
 // --- The sections ---------------------------------------------------------------------------------------------------------
 const host = $('sections');
+// The look (look.js, ADR 0047 section 9.8): the sections alternate in tone down the page, each with a sheet of the viewer.
+const order = ['top', 'about', ...tour.steps.map(s => s.id), 'explorer'];
+const look = makeLook({order, sheets: {...CANDIDATE_SHEETS, monoLight: MONO_LIGHT, monoDark: MONO_DARK}});
 const stories = tour.steps.map((step, i) => {
   const record = datasets.find(d => d.id === step.dataset);
   const built = buildSection(step, i, record);
   host.append(built.section);
-  return createStory({step, record, graph: () => graphOf(record), engine: {run, openSession}, reduced, built});
+  return createStory({step, record, graph: () => graphOf(record), engine: {run, openSession}, reduced, built, look});
 });
 
-// Section 0: the metro map, a static drawing. Its camera goes from the whole map to one line (the first of the palette).
+// Section 0: the shared object, a static drawing (one per sheet; the css shows the one of the tone). Its camera goes from the whole
+// drawing to the group Orders.
 const top = (() => {
-  const section = $('top'), stage = section.querySelector('.stage'), svg = section.querySelector('svg');
+  const section = $('top'), stage = section.querySelector('.stage'), svgs = [...section.querySelectorAll('svg.hero-svg')];
   const beats = [...section.querySelectorAll('.beat')];
   let frames = null, applied = null, position = 0;
   const frame = () => {
+    const svg = svgs.find(s => s.getClientRects().length);
     if (frames || !svg) return frames;
     const vb = svg.viewBox.baseVal;
     const whole = {x: vb.x, y: vb.y, width: vb.width, height: vb.height};
-    const first = [...svg.querySelectorAll('[stroke="var(--hero-line-1)"]')].map(e => { try { const b = e.getBBox(); return {x: b.x, y: b.y, width: b.width, height: b.height}; } catch { return null; } }).filter(b => b && b.width + b.height > 0);
+    const orders = svg.querySelector('[data-container-id="orders"]');
+    let box = null;
+    try { const b = orders?.getBBox(); box = b && b.width + b.height > 0 ? {x: b.x, y: b.y, width: b.width, height: b.height} : null; } catch { /* not rendered yet */ }
     const aspect = svg.getBoundingClientRect().width / Math.max(1, svg.getBoundingClientRect().height) || 1.5;
-    const near = first.length ? fitAspect(boundsOf(first, 0.12, 10), aspect) : null;
+    const near = box ? fitAspect(boundsOf([box], 0.12, 10), aspect) : null;
     frames = [whole, near ?? whole];
     stage.dataset.camera = viewBoxOf(whole);
     return frames;
@@ -58,7 +67,7 @@ const top = (() => {
     const k = frame();
     if (!k) return;
     const box = cameraAt(k, p, {reduced: reduced()});
-    if (cameraMoved(applied, box)) { applied = box; svg.setAttribute('viewBox', viewBoxOf(box)); stage.dataset.camera = viewBoxOf(box); }
+    if (cameraMoved(applied, box)) { applied = box; for (const svg of svgs) svg.setAttribute('viewBox', viewBoxOf(box)); stage.dataset.camera = viewBoxOf(box); }
   };
   return {id: 'top', element: section, beats, onPosition, onBeat: b => { stage.dataset.beat = String(b); }, warm() {}, release() {}, get position() { return position; }};
 })();
@@ -66,10 +75,16 @@ const top = (() => {
 const all = [top, ...stories];
 const explorer = $('explorer');
 explorer.dataset.section = 'explorer';
+// Tones and colours on the sections; the header goes with the first section and the footer takes the tone after the last. They change
+// with the page's light/dark choice (which tone the first section has), without a request.
+const applyLook = () => look.apply({...Object.fromEntries(order.map(id => [id, $(id)])), header: document.querySelector('header'), footer: document.querySelector('footer')},
+  {header: ['top', false], footer: ['explorer', true]});
+applyLook();
+document.addEventListener('themechange', applyLook);
 
 // --- Skip list and beat buttons --------------------------------------------------------------------------------------------
 const list = $('section-list');
-const names = [['top', 'The map'], ...tour.steps.map(s => [s.id, s.title]), ['explorer', 'Explore Wikidata']];
+const names = [['top', 'The object'], ...tour.steps.map(s => [s.id, s.title]), ['explorer', 'Explore Wikidata']];
 for (const [id, name] of names) { const a = document.createElement('a'); a.href = `#${id}`; a.textContent = name; const li = document.createElement('li'); li.append(a); list.append(li); }
 const behavior = () => reduced() ? 'auto' : 'smooth';
 const headingOf = id => $(id)?.querySelector('h2');

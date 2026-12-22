@@ -4,10 +4,10 @@
     {
       "id": "import",
       "title": "Import and lay out",
-      "dataset": "state-tcp",
+      "dataset": "arqlet-object",
       "provisional": false,
-      "caption": "The graph is imported into a bounded nested view and laid out in your browser by the WebAssembly engine. It has cycles; every edge keeps its logical direction.",
-      "limits": "The layered layout works on a bounded view of the graph (here a limit of 40 nodes; this graph has fewer).",
+      "caption": "One small software system, invented for this page, is imported into a bounded nested view and laid out in your browser by the WebAssembly engine. It has cycles; every edge keeps its logical direction.",
+      "limits": "The layered layout works on a bounded view of the graph (here a limit of 100 nodes; this graph has fewer).",
       "doc": "docs/specification.md",
       "requests": [
         {
@@ -15,7 +15,14 @@
           "graph": {
             "$ref": "graph"
           },
-          "limit": 40
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
         },
         {
           "op": "scene",
@@ -34,16 +41,16 @@
         },
         {
           "at": "1.scene.nodes.length",
-          "min": 11
+          "min": 49
         },
         {
           "at": "1.scene.routes.length",
-          "min": 19
+          "min": 74
         }
       ],
       "beats": [
         {
-          "caption": "The graph of a TCP connection is imported into a bounded nested view and laid out in your browser by the WebAssembly engine. It has cycles, and every edge keeps its logical direction.",
+          "caption": "A software system, made up for this page: groups of services, modules, stores and queues, nested two levels deep. The engine laid it out in your browser, and the rest of the page changes this one graph.",
           "show": {
             "scene": 1
           },
@@ -56,7 +63,7 @@
           }
         },
         {
-          "caption": "A cycle: a connection that is closed can listen or connect, and both lead back to closed. The engine draws it without reversing any edge in the data.",
+          "caption": "A cycle: an item is picked, packed, shipped and returned, and a return leads back to picking. The engine draws it without reversing any edge in the data.",
           "show": {
             "scene": 1
           },
@@ -66,14 +73,15 @@
           ],
           "camera": {
             "nodes": [
-              "CLOSED",
-              "LISTEN",
-              "SYN_SENT"
+              "pick",
+              "pack",
+              "ship",
+              "returns"
             ]
           }
         },
         {
-          "caption": "One back edge and its arrowhead. The edge runs from the state that waits to the closed state, as in the data; the drawing routes it back up the page and does not flip it.",
+          "caption": "One back edge and its arrowhead. The edge runs from returns to picking, as in the data; the drawing routes it back and does not flip it.",
           "show": {
             "scene": 1
           },
@@ -83,8 +91,8 @@
           ],
           "camera": {
             "edge": [
-              "TIME_WAIT",
-              "CLOSED"
+              "returns",
+              "pick"
             ]
           }
         }
@@ -96,13 +104,13 @@
       "fragment": "import"
     },
     {
-      "id": "edit",
-      "title": "Edit with a stable layout",
-      "dataset": "cloud-architecture",
-      "provisional": false,
-      "caption": "One node is added below app-a. Only the part that changed is laid out again; the rest keeps its place. A second edit on the old revision is refused instead of being applied silently.",
-      "limits": "Stable means unchanged boxes keep their position; the count of boxes that kept it is read from the two drawings.",
-      "doc": "docs/adr/0012-local-edits.md",
+      "id": "strategies",
+      "title": "One graph, three drawings",
+      "dataset": "arqlet-object",
+      "provisional": true,
+      "caption": "The same graph, drawn three ways: layered (ranks, as before), organic (a force placement) and octilinear (groups placed on a metro-style lattice). Each is a separate layout of the same data.",
+      "limits": "The engine does not keep places between strategies: each drawing is its own layout, and the page glides the boxes from one to the next. Organic and octilinear are provisional.",
+      "doc": "docs/configuration.md",
       "requests": [
         {
           "op": "import",
@@ -118,6 +126,177 @@
           }
         },
         {
+          "op": "import",
+          "graph": {
+            "$ref": "graph",
+            "with": {
+              "defaultDirection": "auto",
+              "defaultStrategy": "organic"
+            },
+            "omit": [
+              "containerDirections"
+            ]
+          },
+          "limit": 100
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph",
+            "with": {
+              "defaultDirection": "auto",
+              "defaultStrategy": "octilinear"
+            },
+            "omit": [
+              "containerDirections"
+            ]
+          },
+          "limit": 100
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "4.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "scene"
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "4.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 49
+        },
+        {
+          "at": "3.scene.nodes.length",
+          "min": 49
+        },
+        {
+          "at": "5.scene.nodes.length",
+          "min": 49
+        },
+        {
+          "at": "5.scene.routes.length",
+          "min": 74
+        }
+      ],
+      "beats": [
+        {
+          "caption": "Layered: the drawing of the section before, in ranks from left to right.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2,
+            3
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Organic: the same graph placed by forces. Related boxes sit near each other; the groups stay boxes.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "prefetch": [
+            4,
+            5
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Octilinear: the groups are placed on a lattice of horizontal, vertical and 45-degree directions, as stations on a metro map. On a nested graph like this one the links are still routed at right angles, and the groups sit far apart; both are open work.",
+          "show": {
+            "scene": 5
+          },
+          "needs": [
+            4,
+            5
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Back to layered. Same graph, three drawings: the data did not change, only the strategy.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "strategies"
+    },
+    {
+      "id": "edit",
+      "title": "Edit with a stable layout",
+      "dataset": "arqlet-object",
+      "provisional": false,
+      "caption": "One node is added below the order service. Only the part that changed is laid out again; the rest keeps its place. A second edit on the old revision is refused instead of being applied silently.",
+      "limits": "Stable means unchanged boxes keep their position; the count of boxes that kept it is read from the two drawings.",
+      "doc": "docs/adr/0012-local-edits.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
           "op": "add",
           "snapshot": {
             "$ref": "0.snapshot"
@@ -125,7 +304,7 @@
           "expectedRevision": {
             "$ref": "0.snapshot.revision"
           },
-          "sourceId": "app-a",
+          "sourceId": "order-svc",
           "label": "New service"
         },
         {
@@ -142,7 +321,7 @@
           "expectedRevision": {
             "$ref": "0.snapshot.revision"
           },
-          "sourceId": "app-a",
+          "sourceId": "order-svc",
           "label": "Stale edit"
         }
       ],
@@ -164,7 +343,7 @@
         },
         {
           "at": "3.scene.nodes.length",
-          "min": 35
+          "min": 50
         },
         {
           "at": "4.ok",
@@ -173,7 +352,7 @@
       ],
       "beats": [
         {
-          "caption": "A cloud architecture: regions, zones and subnets nested several levels deep, with services inside. The camera rests on app-a.",
+          "caption": "The same system again. The camera rests on the order service.",
           "show": {
             "scene": 1
           },
@@ -181,14 +360,18 @@
             0,
             1
           ],
+          "prefetch": [
+            2,
+            3
+          ],
           "camera": {
             "nodes": [
-              "app-a"
+              "order-svc"
             ]
           }
         },
         {
-          "caption": "One node is added below app-a. Only the part that changed is laid out again; the boxes that were on screen keep their place, and the page counts how many did.",
+          "caption": "One node is added below the order service. Only the part that changed is laid out again; the boxes that were on screen keep their place, and the page counts how many did.",
           "show": {
             "scene": 3,
             "before": 1
@@ -199,7 +382,7 @@
           ],
           "camera": {
             "nodes": [
-              "app-a"
+              "order-svc"
             ],
             "added": true
           }
@@ -216,7 +399,7 @@
           ],
           "camera": {
             "nodes": [
-              "app-a"
+              "order-svc"
             ],
             "added": true
           }
@@ -229,12 +412,258 @@
       "fragment": "edit"
     },
     {
+      "id": "query",
+      "title": "Ask a question",
+      "dataset": "arqlet-object",
+      "provisional": true,
+      "caption": "A read-only Cypher query runs on the same graph; the nodes it names are highlighted in the drawing.",
+      "limits": "Read-only, within the executor's limits; there are no writes. Provisional.",
+      "doc": "docs/adr/0021-cypher-query-layer.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "query",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          },
+          "query": "MATCH (a)-[r]->(b) WHERE a.id = 'order-svc' RETURN a, r, b",
+          "view": true
+        }
+      ],
+      "view": {
+        "type": "scene"
+      },
+      "checks": [
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "2.rowCount",
+          "min": 1
+        },
+        {
+          "at": "2.nodes.length",
+          "min": 2
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The same system, drawn as a line drawing. A read-only Cypher query will run on this graph.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The query names everything the order service points to. The nodes it returns are highlighted and the camera fits them; the rows are in the text below.",
+          "show": {
+            "scene": 1,
+            "highlight": 2
+          },
+          "needs": [
+            0,
+            1,
+            2
+          ],
+          "camera": {
+            "hits": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "query"
+    },
+    {
+      "id": "drill-down",
+      "title": "Collapse and open",
+      "dataset": "arqlet-object",
+      "provisional": false,
+      "caption": "The groups fold into boxes, and one of them is opened again to show what is inside. Only what a container hides is laid out again.",
+      "limits": "A collapsed group shows its edges to the others, drawn between the boxes; opening it lays out that part again. The last beat hands over to a larger graph.",
+      "doc": "docs/adr/0037-local-toggle-default.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "toggle",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "0.snapshot.revision"
+          },
+          "expectedLayoutVersion": {
+            "$ref": "0.snapshot.layoutVersion"
+          },
+          "containers": "all",
+          "to": "collapsed"
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        },
+        {
+          "op": "toggle",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "2.snapshot.revision"
+          },
+          "expectedLayoutVersion": {
+            "$ref": "2.snapshot.layoutVersion"
+          },
+          "nodeId": "orders"
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "4.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "scene"
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "3.scene.nodes.length",
+          "equals": 6
+        },
+        {
+          "at": "4.ok",
+          "equals": true
+        },
+        {
+          "at": "5.scene.nodes.length",
+          "min": 7
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The whole system again, every group open.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2,
+            4,
+            5
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Every group is folded into one box, except Orders, which is opened again: its service, its store and its two sub-groups (still folded) appear inside its box, and the edges between the boxes stay.",
+          "show": {
+            "scene": 5
+          },
+          "needs": [
+            2,
+            4,
+            5
+          ],
+          "camera": {
+            "nodes": [
+              "orders"
+            ]
+          },
+          "prefetch": [
+            3
+          ]
+        },
+        {
+          "caption": "Everything folded. The next graph is larger than this one: the page cuts to it here, and does not pretend that its boxes are these.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "all": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "drill-down"
+    },
+    {
       "id": "lenses",
       "title": "Lenses on one graph",
       "dataset": "code-index-3000",
       "provisional": true,
-      "caption": "The same generated graph through two lenses: the containment lens (the hierarchy as it is, a disc per container), and the same hierarchy with large containers divided into communities. Both show a bounded cut of the graph, not all of it.",
-      "limits": "Each lens shows at most 150 nodes (the node budget of this page); the rest is counted, not drawn. Provisional and opt-in.",
+      "caption": "The same generated graph through two lenses: the containment lens (the hierarchy as it is, a disc per container), and the same hierarchy with large containers divided into communities. Then a smaller budget, and one container opened. Each shows a bounded cut of the graph, not all of it.",
+      "limits": "Each lens shows at most 150 nodes (the node budget of this page); the last beat uses a budget of 40 and says so. The rest is counted, not drawn. Provisional and opt-in.",
       "doc": "docs/adr/0034-overview-lenses.md",
       "requests": [
         {
@@ -243,7 +672,8 @@
             "$ref": "graph"
           },
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150
         },
@@ -255,9 +685,35 @@
           "options": {
             "containment": {
               "split": 20
-            }
+            },
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true,
+            "edgeRoutes": "detour"
+          },
+          "nodeBudget": 40
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true,
+            "edgeRoutes": "detour"
+          },
+          "nodeBudget": 40,
+          "expand": [
+            "f0"
+          ]
         }
       ],
       "view": {
@@ -283,6 +739,34 @@
         {
           "at": "1.overview.stats.communities",
           "min": 1
+        },
+        {
+          "at": "0.overview.routes.routing",
+          "equals": "detour"
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "2.overview.cut.shown",
+          "equals": 40
+        },
+        {
+          "at": "2.overview.cut.collapsed.length",
+          "min": 1
+        },
+        {
+          "at": "3.ok",
+          "equals": true
+        },
+        {
+          "at": "3.overview.cut.shown",
+          "equals": 39
+        },
+        {
+          "at": "3.overview.ids.length",
+          "equals": 39
         }
       ],
       "beats": [
@@ -314,108 +798,27 @@
               "f0"
             ]
           }
-        }
-      ],
-      "warm": [
-        0
-      ],
-      "fragment": "lenses"
-    },
-    {
-      "id": "drill-down",
-      "title": "Overview and drill-down",
-      "dataset": "code-index-3000",
-      "provisional": true,
-      "caption": "A bounded overview of the whole graph as discs in the containment hierarchy. Open a container (a disc with a count) to see what is inside; the budget stays the same, so something else closes.",
-      "limits": "Node budget 40 on this page. The overview is provisional.",
-      "doc": "docs/adr/0018-cluster-overview.md",
-      "requests": [
-        {
-          "op": "overview",
-          "graph": {
-            "$ref": "graph"
-          },
-          "options": {
-            "containment": true
-          },
-          "nodeBudget": 40
         },
         {
-          "op": "overview",
-          "graph": {
-            "$ref": "graph"
-          },
-          "options": {
-            "containment": true
-          },
-          "nodeBudget": 40,
-          "expand": [
-            "f0"
-          ]
-        }
-      ],
-      "view": {
-        "type": "overview"
-      },
-      "checks": [
-        {
-          "at": "0.ok",
-          "equals": true
-        },
-        {
-          "at": "0.overview.cut.shown",
-          "equals": 40
-        },
-        {
-          "at": "0.overview.cut.collapsed.length",
-          "min": 1
-        },
-        {
-          "at": "1.ok",
-          "equals": true
-        },
-        {
-          "at": "1.overview.cut.shown",
-          "equals": 39
-        },
-        {
-          "at": "1.overview.ids.length",
-          "equals": 39
-        }
-      ],
-      "beats": [
-        {
-          "caption": "A bounded overview of the whole graph as discs in the containment hierarchy. The budget is small, so most containers are shut and show a count.",
+          "caption": "A smaller budget: the same hierarchy as a bounded overview, most containers shut and counted. Open one, and the camera goes into f0: the engine opens it and, as the budget stays the same, something else closes.",
           "show": {
-            "overview": 0
+            "overview": 2
           },
           "needs": [
-            0
+            2
           ],
-          "camera": {
-            "all": true
-          }
-        },
-        {
-          "caption": "Open a container: the camera goes into f0 and the engine opens it. The budget stays the same, so something else closes.",
-          "show": {
-            "overview": 0
-          },
+          "prefetch": [
+            3
+          ],
           "switch": {
             "at": 0.5,
             "show": {
-              "overview": 1
+              "overview": 3
             },
             "needs": [
-              1
+              3
             ]
           },
-          "needs": [
-            0
-          ],
-          "prefetch": [
-            1
-          ],
           "camera": {
             "nodes": [
               "f0"
@@ -426,94 +829,7 @@
       "warm": [
         0
       ],
-      "fragment": "drill-down"
-    },
-    {
-      "id": "query",
-      "title": "Ask a question",
-      "dataset": "state-tcp",
-      "provisional": true,
-      "caption": "A read-only Cypher query runs on the same graph; the nodes it names are highlighted in the drawing.",
-      "limits": "Read-only, within the executor's limits; there are no writes. Provisional.",
-      "doc": "docs/adr/0021-cypher-query-layer.md",
-      "requests": [
-        {
-          "op": "import",
-          "graph": {
-            "$ref": "graph"
-          },
-          "limit": 40
-        },
-        {
-          "op": "scene",
-          "snapshot": {
-            "$ref": "0.snapshot"
-          }
-        },
-        {
-          "op": "query",
-          "snapshot": {
-            "$ref": "0.snapshot"
-          },
-          "query": "MATCH (a)-[r]->(b) WHERE a.id = 'ESTABLISHED' RETURN a, r, b",
-          "view": true
-        }
-      ],
-      "view": {
-        "type": "scene"
-      },
-      "checks": [
-        {
-          "at": "2.ok",
-          "equals": true
-        },
-        {
-          "at": "2.rowCount",
-          "min": 1
-        },
-        {
-          "at": "2.nodes.length",
-          "min": 2
-        }
-      ],
-      "beats": [
-        {
-          "caption": "The same state machine, laid out. A read-only Cypher query will run on this graph.",
-          "show": {
-            "scene": 1
-          },
-          "needs": [
-            0,
-            1
-          ],
-          "prefetch": [
-            2
-          ],
-          "camera": {
-            "all": true
-          }
-        },
-        {
-          "caption": "The query names the transitions out of ESTABLISHED. The nodes it returns are highlighted and the camera fits them; the rows are in the text below.",
-          "show": {
-            "scene": 1,
-            "highlight": 2
-          },
-          "needs": [
-            0,
-            1,
-            2
-          ],
-          "camera": {
-            "hits": true
-          }
-        }
-      ],
-      "warm": [
-        0,
-        1
-      ],
-      "fragment": "query"
+      "fragment": "lenses"
     },
     {
       "id": "lens-expression",
@@ -531,7 +847,8 @@
             "$ref": "graph"
           },
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150,
           "lenses": {
@@ -566,7 +883,8 @@
         {
           "op": "overview",
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150,
           "lenses": {
@@ -736,7 +1054,10 @@
             "nodes": [
               "CLOSED"
             ]
-          }
+          },
+          "prefetch": [
+            1
+          ]
         },
         {
           "caption": "One open end is opened. New members appear and the earlier ones stay where they were; the camera fits the grown scope.",

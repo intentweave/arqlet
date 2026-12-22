@@ -661,6 +661,43 @@ Built in the order of decision 5: the explorer, then the scroll controller, then
 - **Checks:** `smoke.mjs` (each beat's indices and named nodes, the scope's stubs and members), `scroll-walk.mjs` and `explorer-walk.mjs` in the browser walk,
   a normal pass in both themes and a pass with `prefers-reduced-motion` emulated.
 
+### 9.10 Visual language as built (#1058, provisional)
+
+What 9.8 asked and what the page does now; the differences are deliberate and are open for the owner (below).
+
+- **Page** (`demo.css`, `look.js`). One scrolling page with very large type (one line per section, a gradient rule under it), a hairline grid (the edges
+  of the stage and of the captions) with "+" markers where they meet the rule above the stage, system fonts only, a 2 px focus ring in the ink. Every
+  section, the header and the footer have `data-tone`; the tones alternate down the page and the visitor's light/dark choice decides which tone the first
+  has (decision 4). The sheet's colours (`--bg`, `--text`, `--canvas`, the surface gradient, the heading rule) are set on the section by `look.js` from the
+  sheet's page tokens, so page and drawing share one palette; `color-scheme` follows the tone, so the explorer's `light-dark()` colours follow it too.
+- **Sheet by section.** Light tone: `signal` (`signalBold` for `edit` and `partial`, which show many boxes small), `monoLight` for `query`. Dark tone: `volt`
+  (`voltBold` for `edit`), `tide` for `lenses`, `drill-down`, `lens-expression`, `partial` and the explorer, `monoDark` for `query`. The monochrome sheets
+  run as a line drawing with `highlight` set from the query's rows and `dimOpacity` 0.5 (dimmed ink keeps 3:1, tested in `look.test.mjs`); the hit is a
+  heavy stroke in the ink, not a hue. `clay` is not used. The overview sections (discs) keep the viewer's cluster colours on the section's surface.
+- **Transitions** (`glide.js`, `story.js`). `glideAt(position, settledBeat)` is a pure function that says which pair of beats the page is between and the
+  eased `t` over the second part of a beat (the same window as the camera). The frame is `sceneTransition(from, to, {align: "none"}).at(t)` drawn by
+  `renderSvg` with `keyed: true` into a second svg (`class="drawing transition"`, `data-glide="0>1@0.866"`, hidden at rest). Applied to the pairs of beats
+  that show two scenes of one answer chain: `edit` (revision 0 to 1) and `partial` (scope before and after the expansion). `align: "none"` because the camera's
+  keyframes are in each answer's own coordinates; the glide is therefore consistent at both ends, but a layout that moves its origin slides. With reduced
+  motion `glideAt` is always null: the drawing is the one of the settled beat. To have both ends, `edit` and `partial` prefetch the second beat's request
+  while beat 0 is on screen (the rule of 9.3, one beat ahead); the box or the members are drawn at beat 1 only. Between unrelated graphs there is no
+  morph: the stage cuts, as 9.8 item 1 says.
+- **Viewer side change.** The frames of `sceneTransition` were ordered by depth, which gave containers other colours in a multicolour sheet than the
+  drawing at rest had; they now keep the order of `from` (test in `scene-transition.test.mjs`).
+- **Wiring.** `edgeRoutes: "detour"` (#1042) in the `lenses`, `drill-down` and `lens-expression` requests; `drawOverview` draws the engine's route per edge
+  and falls back to the straight line (checked in `smoke.mjs`: `routes.routing`). `bundleLabels: true` (#1040) beside `edgeLabels` in the explorer.
+  Not wired: labels without moving the boxes (`configure` with `keepBoxes`, a session operation; the explorer filters statelessly).
+- **Checks.** `look.test.mjs` (tone alternation, a sheet in both tones, contrast of every sheet's ink and of the muted text, the dim level),
+  `glide.test.mjs`, and in the browser walk: tones alternate, the sheet of each tone, text at 4.5:1 on every surface, the transition state halfway between
+  two beats (the frame, the camera and the position agree, no engine request), and no intermediate scene with reduced motion.
+- **The shared object (#1089, built).** `arqlet-object` (`apps/demo/data/arqlet-object.json`, hand-authored: 49 nodes, 74 edges, six groups, Orders with two sub-groups and Billing with one, a feedback cycle Orders to Billing to the event bus and back, a self-loop on the scheduler, a pair of parallel events; record in `datasets.json`) is the data of `import`, the new `strategies`, `edit`, `query` and `drill-down`, in that page order (`query` before `drill-down`, so that the object ends folded and the hand-over is the last beat of its last section; 9.8's table had them the other way). `strategies` sends three `import` requests of the same graph (the layered one, then with `defaultStrategy` organic and octilinear and a free direction; the tour's `{"$ref": "graph", "with", "omit"}`) and has four beats, ending on layered again so that `edit` starts from the drawing the visitor left; the boxes glide, routes stay orthogonal in motion (#1090). `drill-down` is no longer the overview of the code index: it is the object's scene, with `toggle` of all containers collapsed and then `toggle` of `orders` (`start` without carry), three beats (whole, Orders open and the rest folded, everything folded with the caption saying the next graph is larger), and the page cuts to the disc overview of `lenses` (code index, as 9.8 says; no morph). `lenses`, `lens-expression` and `partial` keep their datasets. Each section still imports for itself (the layered answer is not kept across sections; a request per section, 49 nodes). The sheets: `drill-down` is signal or volt like the other object sections; `query` keeps the monochrome pair. Not built: the three small cards of `strategies`, an organic drawing that keeps places (the engine does not, #749).
+- **The hero is the object; the overview with `expand` is back (#1089, owner answers of 2026-12-22, built).** (1) `top` shows `arqlet-object`: `hero.mjs` lays it out at build time (an `import` with `limit` 100 and a `scene` through the built module) and draws it with the viewer's `renderSvg`. **Layered, not the metro style.** The metro style (`octilinear`, `octilinearRefine`, buses as lines) draws the object's buses as lines, and the object has none: it has groups nested two levels deep, which the metro sheet would draw as plain frames with unlabelled routes; the octilinear drawing of the object already is a beat of `strategies`. The sheets are the page's own: `signal` and `volt` (the sheets of `top` in the light and the dark tone), so the build makes two SVGs from one scene (same boxes and routes, colours only; their ids carry the sheet's name) and `demo.css` shows the one of the section's `data-sheet`. The camera goes from the whole drawing to the group Orders (`data-container-id="orders"`). The Wikidata metro map is gone from the page; its extract stays, as the data of the explorer. `smoke.mjs` counts the leaves and routes of both drawings against the object and checks that they share no id; the walk checks the drawing of the tone, its routes and boxes, and the zoom to Orders and back. (2) The code-index overview with `expand` (node budget 40, the group `f0` opened) is a third beat of `lenses` (requests 2 and 3, the second beat's cut at 0.5 as before PR #1096; checks: 40 shown with a closed container, 39 shown after the expansion). (3) Approved as built: `query` before `drill-down`, the strategies in sequence and not as cards, the monochrome pairing of `query`, each section importing the object for itself.
+- **Not built:** label visibility by
+  scale (`labels.minSize`; the camera zooms, and the scale is not known when a drawing is made), posters in both tones, a test under `forced-colors`.
+- **Open for the owner.** (1) Straight edges while moving look busy on the 34-node edit drawing (long diagonals); fading them or `routes: "interpolate"`
+  where both routes have as many points are options. (2) The tone assignment (header and top light, then alternating) and the sheet per section.
+  (3) Whether the big type should carry the gradient itself (the rule under it does now). (4) The object section: built (#1089).
+
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources
