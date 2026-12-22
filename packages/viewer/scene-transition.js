@@ -135,7 +135,9 @@ export function sceneTransition(from, to, options = {}) {
 
   const frame = u => {
     const nodes = [];
-    const ids = [...toNode.keys(), ...from.nodes.filter(n => !toNode.has(n.id)).map(n => n.id)];
+    // The order of `from` first, then the entering nodes in the order of `to`: the order decides the colour a container takes in a multicolour
+    // sheet (first appearance), so a frame keeps the colours of the drawing it comes from and no container changes colour on the way.
+    const ids = [...from.nodes.map(n => n.id), ...to.nodes.filter(n => !fromNode.has(n.id)).map(n => n.id)];
     for (const id of ids) {
       const a = fromNode.get(id), b = toNode.get(id);
       const base = a && b ? (u < 0.5 ? a : b) : (b ?? a);
@@ -150,7 +152,10 @@ export function sceneTransition(from, to, options = {}) {
       return depth.get(n.id);
     };
     nodes.forEach(depthOf);
-    const ordered = nodes.map((n, i) => [n, i]).sort((x, y) => depth.get(x[0].id) - depth.get(y[0].id) || x[1] - y[1]).map(x => x[0]);
+    // Parents are drawn before their children: the order above has that unless a node changed its parent, then the depth decides.
+    const at = new Map(nodes.map((n, i) => [n.id, i]));
+    const parentFirst = nodes.every(n => n.parentId == null || !at.has(n.parentId) || at.get(n.parentId) < at.get(n.id));
+    const ordered = parentFirst ? nodes : nodes.map((n, i) => [n, i]).sort((x, y) => depth.get(x[0].id) - depth.get(y[0].id) || x[1] - y[1]).map(x => x[0]);
 
     const routes = [];
     const routeIds = [...toRoute.keys(), ...from.routes.filter(r => !toRoute.has(r.id)).map(r => r.id)];
