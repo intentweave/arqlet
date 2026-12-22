@@ -131,6 +131,7 @@
             "$ref": "graph",
             "with": {
               "defaultDirection": "auto",
+              "defaultRouting": "curve",
               "defaultStrategy": "organic"
             },
             "omit": [
@@ -167,7 +168,14 @@
         }
       ],
       "view": {
-        "type": "scene"
+        "type": "scene",
+        "hulls": [
+          3
+        ],
+        "notes": {
+          "1": "Layered: every group is a frame around its members, and the edges run at right angles between ranks.",
+          "5": "Octilinear: every group is a frame, placed on a lattice of horizontal, vertical and 45-degree directions; the edges are still routed at right angles."
+        }
       },
       "checks": [
         {
@@ -218,7 +226,7 @@
           }
         },
         {
-          "caption": "Organic: the same graph placed by forces. Related boxes sit near each other; the groups stay boxes.",
+          "caption": "Organic: the same graph placed by forces, with curved edges. Related boxes sit near each other; each group is a soft hull joined by narrow necks along its edges, not a box.",
           "show": {
             "scene": 3
           },
