@@ -159,6 +159,37 @@ borderOrderByPeers?: boolean,
  */
 uncrossTracks?: boolean,
 /**
+ * Provisional (#1072): after the routes of single pass are built, a route that takes a short step (a jog) between the
+ * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
+ * port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
+ * neighbours of at least the smaller of its old gap and 10 units; the moved segment must stay clear of other routes and
+ * nodes. Omitted when off, so the default output does not change.
+ */
+alignPorts?: boolean,
+/**
+ * Provisional (#1072): after the routes of single pass are built, two ports on one side of a node whose routes cross
+ * each other (the order of the ports is against the directions the routes arrive from) exchange their places, with the
+ * first segment of each route, when that leaves fewer crossings and no more line-node hits, shared lines, near-node
+ * segments, near-parallel runs or bends. Runs before `alignPorts`. Omitted when off, so the default output does not change.
+ */
+orderPortsByApproach?: boolean,
+/**
+ * Provisional (#1072): after the routes of single pass are built, ports on one side of a node that are closer than
+ * 10 units are moved apart (each with the first segment of its route), when the side has room, the order of the ports
+ * stays and the moved route has no more crossings, line-node hits, shared lines, near-node segments, near-parallel runs
+ * or bends. Runs after `orderPortsByApproach` and before `alignPorts`. Omitted when off, so the default output does not
+ * change.
+ */
+spreadPorts?: boolean,
+/**
+ * Provisional (#1072): after the routes of single pass are built, a track (an inner segment of an orthogonal route)
+ * that runs side by side with a track of another route closer than 8 units over at least 40 units is moved away from
+ * it, to 8 units, when that leaves no more crossings, line-node hits, shared lines or near-node segments, fewer
+ * near-parallel runs (measured with a track distance of 8) and no more bends; the stubs at the ports keep at least
+ * 12 units or their length. Runs after `alignPorts`. Omitted when off, so the default output does not change.
+ */
+separateTracks?: boolean,
+/**
  * Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
  * arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
  * largest first, instead of all sharing the ranks of one long drawing. Orders the components in blocks as

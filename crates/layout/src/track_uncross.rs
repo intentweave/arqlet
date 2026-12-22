@@ -30,7 +30,7 @@ fn cross(a: &Point, b: &Point, c: &Point, d: &Point) -> bool {
         && ((d3 > EPS && d4 < -EPS) || (d3 < -EPS && d4 > EPS))
 }
 
-fn crossings(p: &[Point], q: &[Point]) -> usize {
+pub(crate) fn crossings(p: &[Point], q: &[Point]) -> usize {
     let mut n = 0;
     for a in p.windows(2) {
         for b in q.windows(2) {
@@ -56,7 +56,7 @@ fn bbox(p: &[Point]) -> (f64, f64, f64, f64) {
 
 /// Per segment: `Some(true)` for a horizontal one, `Some(false)` for a vertical one; `None` when the route is not orthogonal
 /// or has a segment without length.
-fn orientations(p: &[Point]) -> Option<Vec<bool>> {
+pub(crate) fn orientations(p: &[Point]) -> Option<Vec<bool>> {
     p.windows(2)
         .map(|w| {
             let (dx, dy) = ((w[0].x - w[1].x).abs(), (w[0].y - w[1].y).abs());
@@ -70,7 +70,7 @@ fn orientations(p: &[Point]) -> Option<Vec<bool>> {
 }
 
 /// The coordinate across segment `i` (the `y` of a horizontal one, the `x` of a vertical one).
-fn across(p: &[Point], i: usize, horizontal: bool) -> f64 {
+pub(crate) fn across(p: &[Point], i: usize, horizontal: bool) -> f64 {
     if horizontal {
         p[i].y
     } else {
@@ -78,7 +78,7 @@ fn across(p: &[Point], i: usize, horizontal: bool) -> f64 {
     }
 }
 
-fn set_across(p: &mut [Point], i: usize, horizontal: bool, value: f64) {
+pub(crate) fn set_across(p: &mut [Point], i: usize, horizontal: bool, value: f64) {
     for q in &mut p[i..i + 2] {
         if horizontal {
             q.y = value;
@@ -89,7 +89,7 @@ fn set_across(p: &mut [Point], i: usize, horizontal: bool, value: f64) {
 }
 
 /// The route without repeated and collinear points.
-fn simplified(p: Vec<Point>) -> Vec<Point> {
+pub(crate) fn simplified(p: Vec<Point>) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::with_capacity(p.len());
     for q in p {
         if out
@@ -113,7 +113,7 @@ fn simplified(p: Vec<Point>) -> Vec<Point> {
 }
 
 /// Whether the first and the last segment of `new` keep the direction they had in `old`: a port stub never turns back.
-fn keeps_stubs(old: &[Point], new: &[Point]) -> bool {
+pub(crate) fn keeps_stubs(old: &[Point], new: &[Point]) -> bool {
     let same = |a: &Point, b: &Point, c: &Point, d: &Point| {
         (b.x - a.x) * (d.x - c.x) >= -EPS && (b.y - a.y) * (d.y - c.y) >= -EPS && {
             // The same axis and the same sign.
@@ -128,7 +128,7 @@ fn keeps_stubs(old: &[Point], new: &[Point]) -> bool {
 
 /// The conflicts of a route against everything, in the order of the objectives: hits, shared lines, near-node segments,
 /// crossings, near-parallel runs, bends.
-fn conflicts(drawing: &Drawing, id: &str) -> Option<[usize; 6]> {
+pub(crate) fn conflicts(drawing: &Drawing, id: &str) -> Option<[usize; 6]> {
     let c = route_conflicts(drawing, id).ok()?;
     Some([
         c.line_node_hits.len() + c.container_traversals.len(),
@@ -240,7 +240,7 @@ pub(crate) fn uncross_tracks(snapshot: &mut Snapshot) -> usize {
 }
 
 /// The snapshot with the routes of `drawing` that differ from its own.
-fn with_points(snapshot: &Snapshot, drawing: &Drawing) -> Snapshot {
+pub(crate) fn with_points(snapshot: &Snapshot, drawing: &Drawing) -> Snapshot {
     let by_id: BTreeMap<&str, &DrawEdge> =
         drawing.edges.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut out = snapshot.clone();
