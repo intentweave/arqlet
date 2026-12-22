@@ -379,6 +379,7 @@ fn detour(
     holding: &BTreeSet<&str>,
     grid: &crate::box_grid::BoxGrid,
     outlines: &[Option<Outline>],
+    octilinear: bool,
 ) -> Option<Vec<Point>> {
     let route = snapshot
         .routes
@@ -408,17 +409,114 @@ fn detour(
                     )
             })
     });
-    let clear = points.windows(2).all(|w| {
-        grid.near_segment(w[0].x, w[0].y, w[1].x, w[1].y, 1.)
+    let clear_of = |a: &Point, b: &Point| {
+        grid.near_segment(a.x, a.y, b.x, b.y, 1.)
             .into_iter()
             .all(|k| {
                 holding.contains(grid.ids[k as usize])
-                    || outlines[k as usize].as_ref().is_none_or(|outline| {
-                        !outline.segment_enters(w[0].x, w[0].y, w[1].x, w[1].y, 0.)
-                    })
+                    || outlines[k as usize]
+                        .as_ref()
+                        .is_none_or(|outline| !outline.segment_enters(a.x, a.y, b.x, b.y, 0.))
             })
-    });
-    clear.then_some(points)
+    };
+    let clear = points.windows(2).all(|w| clear_of(&w[0], &w[1]));
+    if !clear {
+        return None;
+    }
+    if !octilinear {
+        return Some(points);
+    }
+    // Provisional (#1088): in an octilinear area the detour has no slanted segment: the pulled route's slants are made 45 degree
+    // segments where that keeps it clear of the nodes, else the route the detour started from (axis-parallel) stays.
+    octilinearize(&points, &clear_of).or_else(|| {
+        route
+            .points
+            .windows(2)
+            .all(|w| clear_of(&w[0], &w[1]))
+            .then(|| route.points.clone())
+    })
+}
+
+/// Whether the segment from `a` to `b` is neither horizontal nor vertical nor at 45 degrees (within the metrics' tolerance).
+fn slanted(a: &Point, b: &Point) -> bool {
+    let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+    dx.min(dy) > arqlet_scene::metrics::SLANT_TOLERANCE
+        && (dx - dy).abs() > arqlet_scene::metrics::SLANT_TOLERANCE
+}
+
+/// Provisional (#1088): `points` without a slanted segment. Each slanted segment is made a 45 degree one by sliding its end
+/// along the axis-parallel segment next to it (no new bend), else by a bend of its own (a 45 degree and an axis-parallel
+/// part, either first). `None` when `clear_of` refuses every choice for some segment.
+fn octilinearize(
+    points: &[Point],
+    clear_of: &dyn Fn(&Point, &Point) -> bool,
+) -> Option<Vec<Point>> {
+    let mut path = points.to_vec();
+    // Every pass removes one slanted segment and adds none.
+    for _ in 0..4 * points.len() {
+        let Some(i) = (0..path.len() - 1).find(|&i| slanted(&path[i], &path[i + 1])) else {
+            return Some(path);
+        };
+        let (a, b) = (path[i].clone(), path[i + 1].clone());
+        let (sx, sy) = ((b.x - a.x).signum(), (b.y - a.y).signum());
+        let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        // The point on the vertical (`vertical`) or horizontal line through `along` at 45 degrees from `from`, towards `to`.
+        let slide = |from: &Point, to: &Point, along: &Point, vertical: bool| -> Point {
+            if vertical {
+                let d = (along.x - from.x).abs();
+                Point {
+                    x: along.x,
+                    y: from.y + (to.y - from.y).signum() * d,
+                }
+            } else {
+                let d = (along.y - from.y).abs();
+                Point {
+                    x: from.x + (to.x - from.x).signum() * d,
+                    y: along.y,
+                }
+            }
+        };
+        let axis = |p: &Point, q: &Point| (p.x - q.x).abs() < 1e-9 || (p.y - q.y).abs() < 1e-9;
+        // The route goes on the same way along the neighbour: the slid point stays before its far end.
+        let before = |p: &Point, q: &Point, far: &Point| {
+            (far.x - q.x) * (far.x - p.x) >= 0. && (far.y - q.y) * (far.y - p.y) >= 0.
+        };
+        let mut done = None;
+        if i + 2 < path.len() && axis(&b, &path[i + 2]) {
+            let c = path[i + 2].clone();
+            let vertical = (b.x - c.x).abs() < 1e-9;
+            let moved = slide(&a, &b, &b, vertical);
+            if before(&moved, &b, &c) && clear_of(&a, &moved) && clear_of(&moved, &c) {
+                path[i + 1] = moved;
+                done = Some(());
+            }
+        }
+        if done.is_none() && i >= 1 && axis(&a, &path[i - 1]) {
+            let c = path[i - 1].clone();
+            let vertical = (a.x - c.x).abs() < 1e-9;
+            let moved = slide(&b, &a, &a, vertical);
+            if before(&moved, &a, &c) && clear_of(&moved, &b) && clear_of(&c, &moved) {
+                path[i] = moved;
+                done = Some(());
+            }
+        }
+        if done.is_none() {
+            let m = dx.min(dy);
+            let diagonal_first = Point {
+                x: a.x + sx * m,
+                y: a.y + sy * m,
+            };
+            let axis_first = Point {
+                x: b.x - sx * m,
+                y: b.y - sy * m,
+            };
+            let bend = [diagonal_first, axis_first]
+                .into_iter()
+                .find(|c| clear_of(&a, c) && clear_of(c, &b))?;
+            path.insert(i + 1, bend);
+        }
+    }
+    None
 }
 
 pub fn apply_straight_edges(
@@ -499,6 +597,12 @@ pub fn apply_straight_edges(
                     e.id
                 ));
             }
+            // Provisional (#1088): an edge between two children of one octilinear area is drawn without slanted segments.
+            let octilinear = parent_of.get(e.source.as_str()) == parent_of.get(target)
+                && matches!(
+                    graph.area_mode(parent_of.get(target).copied().flatten()),
+                    Ok(Mode::Octilinear)
+                );
             let position =
                 |source: bool| port_of.get(&(e.id.as_str(), source)).map(|p| (*p).clone());
             let (Some(start), Some(end)) = (position(true), position(false)) else {
@@ -530,6 +634,7 @@ pub fn apply_straight_edges(
                     &holding,
                     &grid,
                     &outline_at,
+                    octilinear,
                 )
             })
             .flatten();
@@ -897,5 +1002,36 @@ mod contour_port_tests {
             result.routing_issues
         );
         assert!(crate::compute(&graph, None, &BTreeSet::new(), &LayoutOptions::default()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod octilinear_detour_tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Point {
+        Point { x, y }
+    }
+
+    #[test]
+    fn a_slanted_segment_slides_its_end_along_the_axis_segment_next_to_it() {
+        // (0,0) -> (400,300) then straight up to (400,-200): the corner moves up to (400,-400+0)... 45 degrees reaches y = -400.
+        let path =
+            octilinearize(&[p(0., 400.), p(400., 300.), p(400., -200.)], &|_, _| true).unwrap();
+        assert_eq!(path.len(), 3, "no new bend: {path:?}");
+        assert!(path.windows(2).all(|w| !slanted(&w[0], &w[1])), "{path:?}");
+        assert_eq!(path[1], p(400., 0.));
+    }
+
+    #[test]
+    fn a_slanted_segment_with_no_axis_neighbour_gets_a_bend_of_its_own() {
+        let path = octilinearize(&[p(0., 0.), p(400., 300.)], &|_, _| true).unwrap();
+        assert_eq!(path.len(), 3);
+        assert!(path.windows(2).all(|w| !slanted(&w[0], &w[1])), "{path:?}");
+    }
+
+    #[test]
+    fn nothing_is_chosen_that_the_clearance_refuses() {
+        assert!(octilinearize(&[p(0., 0.), p(400., 300.)], &|_, _| false).is_none());
     }
 }
