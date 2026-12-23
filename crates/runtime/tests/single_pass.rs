@@ -166,11 +166,6 @@ fn run(request: Value) -> Value {
 }
 
 fn import(graph: &Graph, options: Value) -> Value {
-    // The drawing before the port passes (`spreadPorts` and `keepPortsOffCorners`, on by default since 0.21).
-    let mut options = options;
-    for key in ["spreadPorts", "keepPortsOffCorners"] {
-        options[key] = json!(false);
-    }
     let reply = run(json!({"op": "import", "graph": graph, "limit": 1000, "options": options}));
     assert_eq!(reply["ok"], true, "{reply}");
     reply["snapshot"].clone()
@@ -861,8 +856,13 @@ fn rounded_orthogonal_routing_is_drawn_by_single_pass_on_the_same_routes() {
     rounded["defaultRouting"] = json!("roundedOrthogonal");
     rounded["containerRouting"] = json!({"q": ["orthogonal", "roundedOrthogonal"]});
     let rounded: Graph = serde_json::from_value(rounded).unwrap();
+    // The baseline sets the routing to `orthogonal`: the port passes (`spreadPorts`, `keepPortsOffCorners`) skip a drawing
+    // with a routing style (the scene pulls it taut), so only the baseline would have its ports moved otherwise.
+    let mut baseline = serde_json::to_value(nested()).unwrap();
+    baseline["defaultRouting"] = json!("orthogonal");
+    let baseline: Graph = serde_json::from_value(baseline).unwrap();
     let plain = import(
-        &nested(),
+        &baseline,
         json!({"abstractRouting": true, "singlePass": true}),
     );
     let explicit = import(
