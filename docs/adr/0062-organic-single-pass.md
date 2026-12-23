@@ -1,7 +1,7 @@
 # ADR 0062: Organic and bus views, single pass: what the measurement leaves to plan
 
 Date: 2026-12-23.
-Status: proposed. Provisional; nothing here is built or changes an answer. Every option name is a sketch.
+Status: accepted (owner, 2026-12-23) as the plan; provisional, nothing here is built or changes an answer, and the default stays with the gates (the check of `organicMethod: auto` as the default comes first). Every option name is a sketch.
 Issue [#398](https://github.com/intentweave/arqlet/issues/398). Follows [ADR 0056](0056-organic-single-pass.md) (options A to D, `organicMethod: constructive` and `auto`, the owner's decisions of 2026-12-19), which this ADR does not repeat; relates to [ADR 0016](0016-single-pass-default-gate.md) (the gate), [ADR 0020](0020-single-pass-for-every-area.md) (the C1 outcome on planned corridors) and [ADR 0055](0055-lens-with-chosen-rendering.md) section 9 (organic and pack as one family; placement per level by stress).
 
 ## 1. Context: the measurement
@@ -16,7 +16,7 @@ Record: [organic-bus-phases-398-20261223.md](../../benchmarks/results/organic-bu
 
 So the issue's premise (space planned before placement, no repair rounds) is right for organic dense input and is already met there by `auto`; it is not needed for bus bars; and for the ordinary views the repair is a quality step (bends) that costs most of the import.
 
-## 2. Decision (proposed)
+## 2. Decision
 
 1. **Plan the space from the size of the groups, not from link demand.** The coarse level of ADR 0056 option D (groups on grid rectangles, packed) is the plan; this ADR adds the channel width between neighbouring rectangles from the count of links between the two groups (the 1.5-gap channel of the pack and bends record lowered bends 26,266 to 24,794 on the five dense imports). A corridor plan from the demand of single edges is not built: [ADR 0020 C1](0020-single-pass-for-every-area.md) measured that planned demand does not predict the routes that cross boxes (437 of 461 had a free way the router did not search).
 2. **Stress inside each group's rectangle, the rectangle as a hard bound** (ADR 0056 answer 9: D's groups are the coarse level; ADR 0055 section 9: placement per level by stress). Overlap freedom inside a group then holds by projection onto the bound, not by a global separation pass. This is for correctness and for incremental use (a group is an independent job, `parallel_map`, merged in fixed order), not for speed: separation is 1 to 11 %.
