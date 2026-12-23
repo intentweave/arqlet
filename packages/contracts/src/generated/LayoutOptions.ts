@@ -175,6 +175,13 @@ borderOrderByPeers?: boolean,
  */
 uncrossTracks?: boolean,
 /**
+ * Provisional (#1136): a node whose ports are declared with a side and an offset (`ports` of the graph, bound by
+ * `edgePorts`) has them in a fixed order, so the crossing reduction orders the neighbouring layer by the positions of
+ * those ports along the node's side (the sweep takes the declared offset as the place of the neighbour's end at the
+ * node), not by the place of the node. Omitted when off, so the default output does not change.
+ */
+orderByFixedPorts?: boolean,
+/**
  * Provisional (#1072): after the routes of single pass are built, a route that takes a short step (a jog) between the
  * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
  * port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
