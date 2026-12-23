@@ -1,0 +1,37 @@
+// Import graph and size budgets of the viewer's entries (#1131). The package has no root entry; every host imports a
+// subpath, so the check is per entry: the optional style modules must stay out of the static closure of the renderers.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {closureOf, sizeOf, entries} from './size-report.mjs';
+
+const OPTIONAL = ['bubble-hulls.js', 'bundle.js', 'liquid.js', 'findings.js', 'cause-effect.js', 'hover-path.js'];
+// Entries that may import an optional module: cause-effect uses findings (its own subpath).
+const MAY = {'cause-effect.js': ['findings.js', 'cause-effect.js']};
+
+test('optional style modules are reachable only through their own subpath', () => {
+  for (const e of entries()) {
+    const allowed = new Set([...(MAY[e] ?? []), ...(OPTIONAL.includes(e) ? [e] : [])]);
+    const leaked = closureOf(e).filter((f) => OPTIONAL.includes(f) && !allowed.has(f));
+    assert.deepEqual(leaked, [], `${e} imports ${leaked.join(', ')} statically`);
+  }
+});
+
+test('every optional module has a subpath export', () => {
+  for (const f of OPTIONAL) assert.ok(entries().includes(f), f);
+});
+
+// Budgets: raw and gzip of the sources (no minifier) of the entry and its static imports, a little above the numbers
+// of 0.21 development (benchmarks/results/viewer-size-1131-20261223.md). Raise them only with a reason.
+const BUDGET = {
+  'svg.js': [116_000, 39_000],
+  'react-flow.js': [41_000, 15_000],
+  'scene-view.js': [216_000, 69_000],
+  'zoom-viewer.js': [366_000, 114_000],
+};
+for (const [file, [raw, gzip]] of Object.entries(BUDGET)) {
+  test(`${file} stays within its size budget`, () => {
+    const s = sizeOf(closureOf(file));
+    assert.ok(s.raw <= raw, `${file}: ${s.raw} raw bytes over ${raw}`);
+    assert.ok(s.gzip <= gzip, `${file}: ${s.gzip} gzip bytes over ${gzip}`);
+  });
+}
