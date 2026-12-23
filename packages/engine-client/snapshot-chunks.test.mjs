@@ -11,9 +11,14 @@ import {createSourceCache} from './source-cache.js';
 import {loadEngine, nativeAvailable} from '../node/index.js';
 
 const wasm = [new URL('./arqlet.wasm', import.meta.url), new URL('../../target/wasm32-unknown-unknown/release/arqlet_wasm.wasm', import.meta.url)].find(u => existsSync(u));
-const skip = !wasm || !nativeAvailable();
-if (skip && process.env.CI) throw Error('needs the WASM engine and the native module');
-const engines = skip ? {} : {wasm: await createEngine(readFileSync(wasm)), native: await loadEngine({engine: 'native'})};
+// The WASM engine is required in CI; the native module is optional here (the engine-client tests run before it is built in CI),
+// and its cases run where it is present (`packages/node` tests run this file again once it is).
+if (!wasm && process.env.CI) throw Error('needs the WASM engine');
+const engines = {
+  ...(wasm ? {wasm: await createEngine(readFileSync(wasm))} : {}),
+  ...(wasm && nativeAvailable() ? {native: await loadEngine({engine: 'native'})} : {}),
+};
+const skip = !engines.wasm;
 
 const graph = {
   nodes: [
@@ -43,6 +48,7 @@ const rechunk = async function* (bytes, size) {
 
 for (const kind of ['wasm', 'native']) {
   const engine = engines[kind];
+  const skip = !engine;
 
   test(`${kind}: the chunks of a record are the bytes of the one-buffer record, for any chunk size`, {skip}, async () => {
     const session = await started(engine);
@@ -86,8 +92,9 @@ for (const kind of ['wasm', 'native']) {
     assert.equal(expected.how, 'snapshot');
     for (const size of [1, 4096, whole.length]) assert.deepEqual(await use(rechunk(whole, size)), expected, `chunks of ${size}`);
     assert.deepEqual(await use([whole.subarray(0, 100), whole.subarray(100)]), expected, 'a sync iterable');
-    // A record made in chunks on this engine loads on the other one.
+    // A record made in chunks on this engine loads on the other one (where both are present).
     const other = engines[kind === 'wasm' ? 'native' : 'wasm'];
+    if (!other) return;
     const made = await started(other);
     const record = await createSnapshotRecord(made, {revision: 1, limit: 100, binary: true, chunkBytes: 3000});
     assert.deepEqual(await use(record.binary), expected);
