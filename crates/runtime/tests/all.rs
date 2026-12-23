@@ -26,6 +26,8 @@ mod bulk_columns;
 mod bundled_edges;
 #[path = "bus_line.rs"]
 mod bus_line;
+#[path = "bus_taps_clear.rs"]
+mod bus_taps_clear;
 #[path = "cancel_overhead_bench.rs"]
 mod cancel_overhead_bench;
 #[path = "carry_bus.rs"]
