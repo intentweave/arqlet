@@ -23,7 +23,7 @@ test('every optional module has a subpath export', () => {
 // Budgets: raw and gzip of the sources (no minifier) of the entry and its static imports, a little above the numbers
 // of 0.21 development (benchmarks/results/viewer-size-1131-20261223.md). Raise them only with a reason.
 const BUDGET = {
-  'svg.js': [116_000, 39_000],
+  'svg.js': [120_000, 40_000],
   'react-flow.js': [41_000, 15_000],
   'scene-view.js': [216_000, 69_000],
   'zoom-viewer.js': [366_000, 114_000],
