@@ -44,6 +44,12 @@ pub(crate) fn draw_buses(
             ]
         })
         .collect();
+    // The nodes with their boxes, in a list: a candidate way only enters the nodes whose box it touches, and a list is cheaper to
+    // pass than the map.
+    let boxes: Vec<(&String, &Rect, [f64; 4])> = rects
+        .iter()
+        .map(|(id, r)| (id, r, [r.x, r.y, r.x + r.width, r.y + r.height]))
+        .collect();
     // A bus line (`Bus::taps`) is drawn as a bar, not on shared routes.
     for bus in buses
         .iter()
@@ -209,23 +215,82 @@ pub(crate) fn draw_buses(
             .filter(|r| r.bundle_of.is_none() && !member_ids.contains(r.id.as_str()))
             .map(|r| (r, extent(&r.points)))
             .collect();
+        // The crossings of a line with the edges outside the bus: the sum over its segments of those of one segment (a pair of
+        // segments crosses or not, whatever else the lines hold). The candidate ways of a bus share most of their segments (the
+        // rest of each member's route) and the guard measures the same ones again, so a segment is counted once.
+        let crossed_by: std::cell::RefCell<BTreeMap<[u64; 4], usize>> = Default::default();
+        let crossed = |p: &[Point]| -> usize {
+            let mut near: Option<Vec<&(&Route, [f64; 4])>> = None;
+            p.windows(2)
+                .map(|w| {
+                    let key = segment_key(w);
+                    if let Some(&n) = crossed_by.borrow().get(&key) {
+                        return n;
+                    }
+                    let near = near.get_or_insert_with(|| {
+                        let span = extent(p);
+                        outside.iter().filter(|(_, b)| touches(&span, b)).collect()
+                    });
+                    let span = extent(w);
+                    let n = near
+                        .iter()
+                        .filter(|(_, b)| touches(&span, b))
+                        .map(|(o, _)| crossings(w, &o.points))
+                        .sum();
+                    crossed_by.borrow_mut().insert(key, n);
+                    n
+                })
+                .sum()
+        };
         // Why a way for the edge `i` is not allowed: it would enter a node other than its ends (and the areas around them) or
-        // share a line with an edge outside the bus.
+        // share a line with an edge outside the bus. That is whether one of its segments does, so as for the crossings each
+        // segment is asked once (per member for the nodes: the ends of the edge are not entered).
+        let entered_by: std::cell::RefCell<BTreeMap<(usize, [u64; 4]), bool>> = Default::default();
+        // Per segment, the edges outside the bus that share a line with it (their place in `outside`).
+        let shared_by: std::cell::RefCell<BTreeMap<[u64; 4], Vec<usize>>> = Default::default();
         let verdict = |i: usize, points: &[Point]| -> Option<&'static str> {
             let (s_id, t_id) = end_of(i);
-            let candidate = Route::new(routes[i].id.clone(), points.to_vec());
-            let span = extent(points);
-            let enters = rects.iter().any(|(id, r)| {
-                id != s_id
-                    && Some(id.as_str()) != t_id
-                    && touches(&span, &[r.x, r.y, r.x + r.width, r.y + r.height])
-                    && !contains(r, &rects[s_id])
-                    && !t_id.is_some_and(|t| contains(r, &rects[t]))
-                    && arqlet_routing::hits(&candidate, r)
-            });
-            let shares = outside
-                .iter()
-                .any(|(o, b)| touches(&span, b) && arqlet_routing::shares_segment(&candidate, o));
+            let (mut enters, mut shares) = (false, false);
+            let whole = extent(points);
+            for w in points.windows(2) {
+                let key = segment_key(w);
+                let span = extent(w);
+                let known = entered_by.borrow().get(&(i, key)).copied();
+                enters = enters
+                    || known.unwrap_or_else(|| {
+                        let candidate = Route::new(routes[i].id.clone(), w.to_vec());
+                        let found = boxes.iter().any(|(id, r, b)| {
+                            touches(&span, b)
+                                && id.as_str() != s_id
+                                && Some(id.as_str()) != t_id
+                                && !contains(r, &rects[s_id])
+                                && !t_id.is_some_and(|t| contains(r, &rects[t]))
+                                && arqlet_routing::hits(&candidate, r)
+                        });
+                        entered_by.borrow_mut().insert((i, key), found);
+                        found
+                    });
+                if shares {
+                    continue;
+                }
+                if !shared_by.borrow().contains_key(&key) {
+                    let candidate = Route::new(routes[i].id.clone(), w.to_vec());
+                    let found: Vec<usize> = (0..outside.len())
+                        .filter(|&n| {
+                            touches(&span, &outside[n].1)
+                                && arqlet_routing::shares_segment_unbounded(
+                                    &candidate,
+                                    outside[n].0,
+                                )
+                        })
+                        .collect();
+                    shared_by.borrow_mut().insert(key, found);
+                }
+                // The test of the boxes of the whole way and the edge, as `shares_segment` makes it (it is strict).
+                shares = shared_by.borrow()[&key]
+                    .iter()
+                    .any(|&n| !apart(&whole, &outside[n].1));
+            }
             if enters {
                 Some("enter a node")
             } else if shares {
@@ -280,17 +345,7 @@ pub(crate) fn draw_buses(
                 .filter(|d| d.2.is_none())
                 .map(|d| &d.1)
                 .collect();
-            let crossings: usize = on_bus
-                .iter()
-                .map(|p| {
-                    let span = extent(p);
-                    outside
-                        .iter()
-                        .filter(|(_, b)| touches(&span, b))
-                        .map(|(o, _)| crossings(p, &o.points))
-                        .sum::<usize>()
-                })
-                .sum();
+            let crossings: usize = on_bus.iter().map(|p| crossed(p)).sum();
             let bends: usize = on_bus.iter().map(|p| p.len().saturating_sub(2)).sum();
             (std::cmp::Reverse(on_bus.len()), crossings, bends)
         };
@@ -455,15 +510,7 @@ pub(crate) fn draw_buses(
                     .iter()
                     .map(|p| tidy(p.to_vec()).len().saturating_sub(2))
                     .sum();
-                let mut crossed = 0;
-                for p in &drawn {
-                    let span = extent(p);
-                    crossed += outside
-                        .iter()
-                        .filter(|(_, b)| touches(&span, b))
-                        .map(|(o, _)| crossings(p, &o.points))
-                        .sum::<usize>();
-                }
+                let crossed: usize = drawn.iter().map(|p| crossed(p)).sum();
                 // A member that rides a lane farther out (#1018) runs out and back by up to two tracks each way: that is the
                 // price of sharing the line and stays; more is a detour.
                 let slack = merge.map_or(0., |track| 4. * track);
@@ -1134,8 +1181,23 @@ fn manhattan(p: &[Point]) -> f64 {
         .sum()
 }
 
+/// The identity of a segment of two points, for the answers a bus keeps per segment.
+fn segment_key(w: &[Point]) -> [u64; 4] {
+    [
+        w[0].x.to_bits(),
+        w[0].y.to_bits(),
+        w[1].x.to_bits(),
+        w[1].y.to_bits(),
+    ]
+}
+
 /// The proper crossings of two orthogonal polylines: a horizontal and a vertical segment that pass through each other's
 /// insides.
+/// Whether two boxes lie strictly apart (as the router's test of two routes' boxes).
+fn apart(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]
+}
+
 /// The box of a line, `[x0, y0, x1, y1]`.
 fn extent(p: &[Point]) -> [f64; 4] {
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
