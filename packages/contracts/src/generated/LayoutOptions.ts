@@ -90,6 +90,12 @@ labelPositions?: { [key in string]: Point },
  */
 nodeRows?: { [key in string]: Array<Row> },
 /**
+ * Provisional (#1150): the compartments of a node's rows (`Row::compartment`) that are folded, keyed by node id. A folded
+ * compartment shows one header row (`compartment:NAME`, labelled `NAME (n)`) in place of its rows; a row port bound to one
+ * of them sits on the header. Omitted when empty, so a request without it gives the same output as before.
+ */
+foldedCompartments?: { [key in string]: Array<string> },
+/**
  * Provisional (#772): text blocks of leaf nodes (parameters of a block), keyed by node id: the host's text of one or more
  * lines with the size it measured. The box of the node grows to hold the block under its title (`NODE_TEXT_TOP`), and
  * the scene lists the block as a label of kind `node` with its place inside the box. A node the graph lacks, a container

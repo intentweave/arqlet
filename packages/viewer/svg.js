@@ -47,7 +47,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix,highlight,labels,flow,reducedMotion}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onCompartment,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix,highlight,labels,flow,reducedMotion}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // Provisional (#1000): the hand-drawn look (sketch.js). A sketched box is one path holding both strokes, a sketched route one
@@ -405,6 +405,9 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
 // is the title, a rule separates it from the others.
 if(n.rows?.length){
   n.rows.forEach((row,i)=>{const b=row.bounds,t=element('text',{x:b.x+6,y:b.y+b.height/2+5,fill:i===0?own.text??T.text:T.row,'font-size':i===0?14:13,'font-weight':i===0?'600':'400',...(row.id?.startsWith('arqlet:property:')?{}:{'pointer-events':'none'})},row.label);if(row.id?.startsWith('arqlet:property:'))t.append(element('title',{},row.label));if(textAt(i===0?14:13))g.append(t);});
+  // Provisional (#1150): the first row of a compartment (or the header row of a folded one) carries a fold marker, `▾` open and
+  // `▸` folded; with `onCompartment(nodeId, compartment, folded, event)` a click on it asks the host to fold or unfold.
+  {const seen=new Set();for(const row of n.rows){if(!row.compartment||seen.has(row.compartment))continue;seen.add(row.compartment);const b=row.bounds,m=element('text',{x:b.x+b.width-14,y:b.y+b.height/2+5,'font-size':13,fill:T.row,class:'lw-compartment-marker','data-compartment-node':n.id,'data-compartment':row.compartment,'data-folded':row.folded?'true':'false','pointer-events':onCompartment?'all':'none',...(onCompartment?{style:'cursor:pointer',role:'button',tabindex:0,'aria-label':`${row.folded?'Unfold':'Fold'} ${row.compartment} of ${n.label}`}:{})},row.folded?'▸':'▾');if(onCompartment)m.onclick=e=>{e.stopPropagation();onCompartment(n.id,row.compartment,!!row.folded,e);};g.append(m);}}
   const t=n.rows[0].bounds;
   if(n.rows.length>1)g.append(element('line',{x1:r.x,y1:t.y+t.height+2,x2:r.x+r.width,y2:t.y+t.height+2,stroke:T.frameStroke,'pointer-events':'none'}));
 }

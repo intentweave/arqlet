@@ -5,7 +5,7 @@
 //! line-node hits, shared lines, near-node segments or bends, fewer near-parallel runs (measured with a track distance of
 //! `RUN_GAP`) and its segments before and after the track keep their direction and at least `STUB` or their old length.
 //! At most `BUDGET` moves are measured.
-use crate::track_uncross::{across, conflicts, crossings, orientations, set_across, with_points};
+use crate::track_uncross::{across, orientations, set_across, with_points, Measure};
 use arqlet_model::{Point, Snapshot};
 use arqlet_scene::geom::{dist, EPS};
 use arqlet_scene::metrics::{RUN_GAP, RUN_LENGTH};
@@ -44,17 +44,6 @@ fn keeps_neighbours(old: &[Point], new: &[Point], i: usize) -> bool {
     })
 }
 
-/// The crossing points of the route `mover` with every other route (the conflicts of the metric count partners, not points).
-fn crossing_points(drawing: &arqlet_scene::metrics::Drawing, mover: usize) -> usize {
-    drawing
-        .edges
-        .iter()
-        .enumerate()
-        .filter(|&(k, _)| k != mover)
-        .map(|(_, e)| crossings(&drawing.edges[mover].points, &e.points))
-        .sum()
-}
-
 /// Moves tracks apart as the module comment says. Returns the number of moves kept.
 pub(crate) fn separate_tracks(snapshot: &mut Snapshot) -> usize {
     // A drawing the scene pulls taut (a routing style) is not the routes as built.
@@ -65,6 +54,8 @@ pub(crate) fn separate_tracks(snapshot: &mut Snapshot) -> usize {
     drawing.track_spacing = RUN_GAP;
     // The quality gate counts the members of a bus like any other routes: so does this pass.
     drawing.buses.clear();
+    let base = drawing.clone();
+    let mut measure = Measure::new(&base);
     let boxes: Vec<(f64, f64, f64, f64)> = drawing
         .edges
         .iter()
@@ -126,14 +117,15 @@ pub(crate) fn separate_tracks(snapshot: &mut Snapshot) -> usize {
                         continue;
                     }
                     let id = drawing.edges[mover].id.clone();
-                    let Some(before) = conflicts(&drawing, &id) else {
+                    let Some(before) = measure.conflicts(&id) else {
                         continue;
                     };
                     measured += 1;
-                    let points_before = crossing_points(&drawing, mover);
+                    let points_before = measure.crossing_points(&drawing.edges, mover);
+                    measure.set(mover, &new);
                     drawing.edges[mover].points = new;
-                    let better = crossing_points(&drawing, mover) <= points_before
-                        && conflicts(&drawing, &id).is_some_and(|after| {
+                    let better = measure.crossing_points(&drawing.edges, mover) <= points_before
+                        && measure.conflicts(&id).is_some_and(|after| {
                             after[..4].iter().zip(&before[..4]).all(|(x, y)| x <= y)
                                 && after[4] < before[4]
                                 && after[5] <= before[5]
@@ -143,6 +135,7 @@ pub(crate) fn separate_tracks(snapshot: &mut Snapshot) -> usize {
                         progress = true;
                         break;
                     }
+                    measure.set(mover, &old);
                     drawing.edges[mover].points = old;
                     if measured >= BUDGET {
                         break;

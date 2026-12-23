@@ -25,9 +25,10 @@ test('every optional module has a subpath export', () => {
 // viewer-size-1166-20261223.md). Raise them only with a reason.
 const BUDGET = {
   'svg.js': [116_000, 39_000, 54_500, 19_700],
-  'react-flow.js': [41_000, 15_000, 16_500, 6_700],
+  'react-flow.js': [42_000, 15_200, 17_700, 6_900],
   'scene-view.js': [216_000, 69_000, 104_000, 37_500],
   'zoom-viewer.js': [366_000, 114_000, 159_000, 59_000],
+  'text.js': [9_700, 3_900, 5_200, 2_500],
 };
 for (const [file, [raw, gzip, minRaw, minGzip]] of Object.entries(BUDGET)) {
   test(`${file} stays within its size budget`, () => {

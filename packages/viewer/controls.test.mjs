@@ -104,3 +104,24 @@ test('a container gets one reset control per authored axis, and only then', () =
   renderSvg(plain, scene(), {document, sized: new Map([['p', ['width']]])});
   assert.equal(flatten(plain).some(e => e.attrs['data-reset-id'] !== undefined), false);
 });
+
+// Provisional (#1150): the fold marker of a compartment of a node's rows.
+test('a compartment shows one fold marker, folded or open, and a click reports it to the host', () => {
+  const bounds = (y) => ({x: 10, y, width: 140, height: 20});
+  const s = scene();
+  s.nodes = [{id: 'cls', label: 'cls', bounds: {x: 0, y: 0, width: 160, height: 120}, rows: [
+    {id: 'name', label: 'cls', bounds: bounds(10)},
+    {id: 'a1', label: 'a1', compartment: 'attributes', bounds: bounds(34)},
+    {id: 'a2', label: 'a2', compartment: 'attributes', bounds: bounds(58)},
+    {id: 'compartment:operations', label: 'operations (2)', compartment: 'operations', folded: true, bounds: bounds(82)},
+  ]}];
+  const markers = (svg) => flatten(svg).filter(e => e.attrs['data-compartment'] !== undefined);
+  const plain = new Element('svg');
+  renderSvg(plain, s, {document});
+  assert.deepEqual(markers(plain).map(e => [e.attrs['data-compartment'], e.attrs['data-folded'], e.textContent, e.attrs['pointer-events']]),
+    [['attributes', 'false', '▾', 'none'], ['operations', 'true', '▸', 'none']]);
+  const calls = [], svg = new Element('svg');
+  renderSvg(svg, s, {document, onCompartment: (...a) => calls.push(a.slice(0, 3))});
+  for (const m of markers(svg)) { const e = event(); m.onclick(e); assert.ok(e.stopped, 'a press does not reach the node'); }
+  assert.deepEqual(calls, [['cls', 'attributes', false], ['cls', 'operations', true]]);
+});
