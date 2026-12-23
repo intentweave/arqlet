@@ -118,7 +118,7 @@ run.kind;                                    // 'native' or 'wasm'
   the rest of the server needs (ADR 0024, item 3).
 - **Memory.** `sessionBytes` limits the sessions' estimated weight together: the least recently used idle session is
   dropped beyond it and answers `Unknown session` afterwards (a running one is never dropped, so the limit is soft while
-  several grow at once). `session.memory()` adds the module's live heap (`heapBytes`). Native memory goes back to the
+  several grow at once). `session.memory()` adds the module's live heap (`heapBytes`) and the write mode of the session (`writes`, #1081): after deferred writes a `copy` session (the default of `@arqlet/node`) holds the form of the copying path (the whole graph as chunks, the content's id tables, no patch cache), so its `parts` differ from those of `layout-command --sessions` or of a session opened with `writes: 'inPlace'`, which answer alike. Native memory goes back to the
   system allocator, so recycling is not needed to shrink, but `session.recycle(otherEngine)` still moves a session to a
   WASM engine and back.
 - **Not yet:** progressive publications (`refineProgressive` answers with its final result only), binaries for musl Linux and Intel macOS.
