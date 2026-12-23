@@ -154,6 +154,18 @@ fn shares_probe(a: &Probe, b: &Probe) -> bool {
     if apart(&a.bounds, &b.bounds) {
         return false;
     }
+    shares_pairs(a, b)
+}
+
+/// Provisional: `shares_segment` without the test of the two routes' bounding boxes, that is whether some segment of `a` shares
+/// a line with one of `b`. The test of the boxes is strict, so it can say "apart" for a segment whose own box lies a rounding
+/// error away from `b`'s, when the box of the whole route `a` does not: a caller that asks segment by segment applies it to
+/// the whole route itself.
+pub fn shares_segment_unbounded(a: &Route, b: &Route) -> bool {
+    shares_pairs(&probe(a), &probe(b))
+}
+
+fn shares_pairs(a: &Probe, b: &Probe) -> bool {
     let overlap =
         |a: f64, b: f64, c: f64, d: f64| a.max(b).min(c.max(d)) - a.min(b).max(c.min(d)) > EPS;
     a.points.windows(2).any(|x| {
@@ -3599,6 +3611,22 @@ mod tests {
             points: points.iter().map(|(x, y)| Point { x: *x, y: *y }).collect(),
         }
     }
+    #[test]
+    fn shares_segment_unbounded_is_shares_segment_without_the_test_of_the_boxes() {
+        // The box of the first segment alone lies a rounding error above the other route's box, so the strict test says apart;
+        // the box of the whole route does not (it goes down), and the route shares its first segment.
+        let low = 52392.704772625075;
+        let high = 52392.70477262508;
+        let other = r(&[(13055., 46071.), (13055., low), (1040., low)]);
+        let first = r(&[(4300., high), (1666., high)]);
+        let whole = r(&[(4300., high), (1666., high), (1666., high - 100.)]);
+        assert!(!shares_segment(&first, &other));
+        assert!(shares_segment_unbounded(&first, &other));
+        assert!(shares_segment(&whole, &other));
+        assert!(shares_segment_unbounded(&whole, &other));
+        assert!(!shares_segment_unbounded(&r(&[(0., 0.), (5., 0.)]), &other));
+    }
+
     #[test]
     fn corridor_search_avoids_staggered_obstacles_and_endpoint_bodies() {
         let a = Rect {
