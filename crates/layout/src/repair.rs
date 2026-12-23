@@ -1175,7 +1175,7 @@ impl RootDrawing<'_> {
             &boxes,
             self.options.port_placement,
             self.options.min_port_spacing,
-            &self.options.node_rows,
+            &self.options.rows_in_use(),
             self.options.row_port_order,
         );
         self.port_resolution_nanos.set(
@@ -1414,7 +1414,7 @@ impl RootDrawing<'_> {
                 boxes,
                 self.options.port_placement,
                 self.options.min_port_spacing,
-                &self.options.node_rows,
+                &self.options.rows_in_use(),
                 self.options.row_port_order,
                 Some(selected_nodes.as_slice()),
                 Some(ports_changed.as_slice()),
@@ -1570,7 +1570,7 @@ impl RootDrawing<'_> {
                 boxes,
                 self.options.port_placement,
                 self.options.min_port_spacing,
-                &self.options.node_rows,
+                &self.options.rows_in_use(),
                 self.options.row_port_order,
                 Some(selected_nodes.as_slice()),
                 Some(ports_changed.as_slice()),
