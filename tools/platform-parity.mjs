@@ -242,6 +242,11 @@ const mesh = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/e
 requests.push(['import over the grid bound, sparse repair', {...mesh, options: {...mesh.options, sparseRepairGrid: true}}]);
 // A bus view whose first routing leaves conflicts, so the second routing pass and its overlap resolution run (#212, #229).
 requests.push(['import with the second routing pass', JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), '60', '12', 'organic', 'lines', '60', '250'], {maxBuffer: 1 << 30}).toString())]);
+// Bus taps and bars past boxes (#220): drawn as bars, as lines, and a view whose tap search goes over its first grid bound.
+for (const [name, args] of [['bus bars past boxes', ['100', '30', 'organic', 'bar', '60', '250', '11']], ['bus lines past boxes', ['100', '30', 'organic', 'lines', '60', '250', '11']],
+  ['bus bars, tap search over the grid bound', ['200', '60', 'organic', 'bar', '120', '500', '7']]]) {
+  requests.push(['import ' + name, JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), ...args], {maxBuffer: 1 << 30}).toString())]);
+}
 // An incremental patch (#257, `incrementalPatch`): a few nodes and edges into one container of an organic view, with and
 // without buses; the local path and its checks must give the same answer natively and in WASM.
 for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus lines', 40, 6, 'lines'], ['bus bars', 40, 6, 'bar']]) {
