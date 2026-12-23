@@ -14,7 +14,15 @@ export interface StoredSnapshot {
    * rejected as `engineVersion` or `invalid`. With `pending: true` the file was made with the first layout pending, so it carries no
    * drawing: the loaded session lays out on first use.
    */
-  binary?: Uint8Array;
+  binary?: Uint8Array | AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+  /**
+   * Provisional (#1133): with `chunkBytes`, `createSnapshotRecord` gives `binary` as an async iterable of chunks (read once) and here the
+   * file's length. `loadSnapshot` may give such an iterable too: the engine reads it as it comes, never as a whole; a stream that is
+   * cut or wrong is rejected as `invalid` and the session is not loaded.
+   */
+  size?: number;
+  /** Provisional (#1133): ends a streamed `binary` that is not read to its end (frees the engine's export). */
+  close?(): void;
   /** The session's content as `content()` gave it (loaded properties, their revision and marks); left out where empty. */
   content?: {contentRevision: number; nodes: Record<string, Record<string, unknown>>; edges: Record<string, Record<string, unknown>>; loaded?: unknown};
   /** The change log's number of the session (`content()`), so the restored session continues it. */
@@ -31,5 +39,5 @@ export interface StoredSnapshot {
 /** Provisional (#305): the record of a resident session imported from `revision`. */
 export function createSnapshotRecord(
   session: Session,
-  init: {revision: number | string; options?: Record<string, unknown>; limit?: number; digest?: boolean; binary?: boolean; pending?: boolean},
+  init: {revision: number | string; options?: Record<string, unknown>; limit?: number; digest?: boolean; binary?: boolean; pending?: boolean; chunkBytes?: number},
 ): Promise<StoredSnapshot>;

@@ -329,6 +329,21 @@ const framedCall = handle => {
   return name ? handle[name].bind(handle) : null;
 };
 
+// The chunks of an iterable joined into one buffer (a streamed record where a whole file is needed).
+const gather = async chunks => {
+  const parts = [];
+  let size = 0;
+  for await (const chunk of chunks) {
+    if (!(chunk instanceof Uint8Array)) throw TypeError('a chunk of the stream is not a Uint8Array');
+    parts.push(chunk);
+    size += chunk.length;
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) { out.set(part, at); at += part.length; }
+  return out;
+};
+
 export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption, writes: writesOption, maxBytes: maxBytesOption} = {}) {
   if (maxBytesOption !== undefined && !(Number.isSafeInteger(maxBytesOption) && maxBytesOption >= 1)) throw Error('maxBytes must be a whole number of at least 1');
   if (writesOption !== undefined && writesOption !== 'copy' && writesOption !== 'inPlace') throw Error('writes must be "copy" or "inPlace"');
@@ -587,6 +602,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     let file;
     const send = async (h, init) => {
       if (!framed) return h.run(request, init);
+      if (bytes !== undefined && !(bytes instanceof Uint8Array)) return loadStream(h, request, bytes);
       const call = framedCall(h);
       if (!call) return {ok: false, error: 'The engine has no framed call (runFramed or framed): a binary snapshot needs one'};
       const framedAnswer = await call(request, bytes);
@@ -636,6 +652,24 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     snapshot = {revision: state.revision, layoutVersion: state.layoutVersion, collapsedIds: state.collapsedIds};
     onChange?.(snapshot);
     return rest;
+  };
+  // Provisional (#1133): a `load` of a snapshot file that is fed as it is read (an iterable of `Uint8Array`), through the engine
+  // session's `loadChunks`: the file is never held whole. A chunk the engine refuses ends the load (the session is as it was) and
+  // its refusal is the answer; so is a stream that ends too soon.
+  const loadStream = async (h, request, chunks) => {
+    if (typeof h.loadChunks !== 'function') return {ok: false, error: 'The engine has no streamed load (loadChunks): load the file as one buffer'};
+    const loading = h.loadChunks(request);
+    try {
+      for await (const chunk of chunks) {
+        if (!(chunk instanceof Uint8Array)) { loading.abort(); return {ok: false, error: 'badBinary: a chunk of the stream is not a Uint8Array'}; }
+        const fed = await loading.feed(chunk);
+        if (!fed.ok) return fed;
+      }
+      return await loading.finish();
+    } catch (error) {
+      loading.abort();
+      throw error;
+    }
   };
   // The engine call: with a resident session, the request goes to it and its answer is turned into the shape of an
   // answer with a snapshot (the state), its scene remembered for that state.
@@ -1691,9 +1725,21 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * drawing; `layoutPending: true` and the source graph's `digest` say so): the session that loads it lays out on its first use.
      * Any other pending layout is made first, as for `exportSnapshot`. A resident session on an engine with a framed call only.
      */
-    async exportBinary({layout, content = true, lenses, overviews} = {}) {
+    async exportBinary({layout, content = true, lenses, overviews, chunkBytes} = {}) {
       if (!resident) return {ok: false, error: 'exportBinary needs a resident session'};
       await queue;
+      if (chunkBytes !== undefined) {
+        if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1) throw TypeError('chunkBytes is a whole number of at least 1');
+        // Provisional (#1133): the file as chunks, read from the engine one at a time (it is never held whole). Not recovered: a
+        // session the engine lost answers as it does.
+        const handle = await opened;
+        if (typeof handle.exportChunks !== 'function') return {ok: false, error: 'The engine has no streamed export (exportChunks): export the file as one buffer'};
+        const request = {op: 'export', format: 'binary', ...(content ? {content: true} : {}), ...(layout ? {layout} : {}), ...(lenses ? {lenses} : {}), ...(overviews ? {overviews} : {})};
+        const {answer, chunks, close} = await handle.exportChunks(request, {chunkBytes});
+        const {bytes: _bytes, ...rest} = adopt(answer);
+        if (!rest.ok || !chunks) return {...rest, ok: false, error: rest.error ?? 'The engine gave no chunks'};
+        return {...rest, chunks: (async function* () { yield* chunks; })(), close};
+      }
       return adopt(await engineRun({op: 'export', format: 'binary', ...(content ? {content: true} : {}), ...(layout ? {layout} : {}), ...(lenses ? {lenses} : {}), ...(overviews ? {overviews} : {})}));
     },
 
@@ -1701,8 +1747,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * Provisional (#827): starts the session on a snapshot file (what `exportBinary` gave): as `restore` for the whole snapshot of a
      * JSON export, but the file's content and change-log number come with it (`sequence` overrides). With `recovery` the file is kept in memory as the base of a recovery (until a checkpoint replaces it). A resident session on an engine with a framed call only.
      */
-    restoreBinary(file, {sequence} = {}) {
-      if (!resident) return Promise.resolve({ok: false, error: 'restoreBinary needs a resident session'});
+    async restoreBinary(file, {sequence} = {}) {
+      if (!resident) return {ok: false, error: 'restoreBinary needs a resident session'};
+      // Provisional (#1133): `file` may be an iterable of `Uint8Array` chunks (sync or async), fed to the engine as they come. With
+      // `recovery` the base of a recovery is the whole file, so the chunks are gathered into one first.
+      if (!(file instanceof Uint8Array) && recovers) file = await gather(file);
       generation++;
       queue = indexInit;
       kept = [];

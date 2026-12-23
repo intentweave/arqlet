@@ -29,6 +29,7 @@ const BUDGET = {
   'scene-view.js': [221_000, 70_500, 108_000, 39_000],
   'zoom-viewer.js': [366_000, 114_000, 159_000, 59_000],
   'text.js': [11_200, 4_500, 5_600, 2_700],
+  'overview-svg.js': [172_000, 55_500, 58_500, 23_800],
 };
 for (const [file, [raw, gzip, minRaw, minGzip]] of Object.entries(BUDGET)) {
   test(`${file} stays within its size budget`, () => {
