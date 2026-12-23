@@ -70,7 +70,7 @@ test('the loader resolves the platform package', {skip: skipNative}, () => {
     writeFileSync(join(pkg, 'package.json'), JSON.stringify({name: `@arqlet/node-${platformKey()}`, version: '0.0.0'}));
     copyFileSync(local, join(pkg, 'arqlet.node'));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-    copyFileSync(join(import.meta.dirname, 'index.js'), join(dir, 'index.js'));
+    for (const f of ['index.js', 'engine-version.js']) copyFileSync(join(import.meta.dirname, f), join(dir, f));
     const env = {...process.env};
     delete env.ARQLET_NODE_ADDON;
     const out = execFileSync(process.execPath, ['--input-type=module', '-e',
