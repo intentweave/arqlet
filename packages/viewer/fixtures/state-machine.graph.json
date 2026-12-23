@@ -410,6 +410,10 @@
    },
    "delivered": {
     "entry": "sendReceipt"
+   },
+   "processing": {
+    "entry": "startBatch",
+    "exit": "closeBatch"
    }
   },
   "transitions": {

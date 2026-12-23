@@ -1,7 +1,7 @@
 // Provisional (#1007, part a): state machines (statecharts) with SysML v2 names (`state`, owned entry, do and exit actions,
 // transitions with trigger, guard and effect; initial and final nodes, fork, join, decision and merge). The engine sees an
 // ordinary graph: states are leaves or containers, regions are lane containers (`swimlanes`), pseudostates are small nodes with a
-// shape, entry/do/exit are the rows of a leaf state, a transition's text is its edge label. This module only derives the options
+// shape, entry/do/exit are the rows of a state (a composite state shows them under its title), a transition's text is its edge label. This module only derives the options
 // (sizes, rows, labels, lanes, `markBackEdges`) from the graph and a model of the texts; ADR 0061 (notation profiles) will
 // express the same data as the profile `state-machine`. Nothing is evaluated: no state is executed, no coverage is computed.
 
@@ -54,8 +54,8 @@ export function stateRows(actions = {}, measure = textBox) {
 
 /**
  * The options of a state machine for `graph` and its `model`: `{states: {id: {entry?, do?, exit?}}, transitions: {id: {trigger?, guard?, effect?}}}`.
- * Pseudostates get their size, a state with actions its rows (its name as the first row `title`, then entry, do, exit; a leaf only: the engine takes rows of leaves), a plain leaf state its
- * size from its name, a transition its label; an initial node is put in the first layer and a final one in the last (`layerHints`); `region` containers are the lanes (`swimlanes`) and `markBackEdges` marks the transitions
+ * Pseudostates get their size, a state with actions its rows (a leaf: its name as the first row `title`, then entry, do, exit; a container: entry, do, exit under its title), a plain leaf state its
+ * size from its name, a transition its label; an initial node is put in the first layer and a final one in the last (`layerHints`); `region` containers are the lanes (`swimlanes`), `labelRoom` widens a channel for the labels of its transitions and `markBackEdges` marks the transitions
  * against the flow. `measure(text)` gives `{width, height}` of a text (default: a character-width estimate; a host measures its font).
  * Returns the options object a host sends with the import; the graph is not changed.
  */
@@ -65,8 +65,9 @@ export function stateMachineOptions(graph, model = {}, {measure = textBox, direc
   for (const n of graph.nodes) {
     const p = pseudostate(n.kind, {direction});
     if (p) { nodeSizes[n.id] = p.size; if (n.kind === 'initial') layerHints[n.id] = 'first'; else if (n.kind === 'final') layerHints[n.id] = 'last'; continue; }
-    if (n.kind !== 'state' || containers.has(n.id)) continue;
+    if (n.kind !== 'state') continue;
     const rows = stateRows(model.states?.[n.id], measure), t = measure(n.label);
+    if (containers.has(n.id)) { if (rows.length) nodeRows[n.id] = rows; continue; }
     if (rows.length) nodeRows[n.id] = [{id: 'title', label: n.label, width: Math.max(80, t.width + 20), height: Math.max(40, t.height)}, ...rows];
     else nodeSizes[n.id] = {width: Math.max(80, t.width + 20), height: 40};
   }
@@ -75,5 +76,5 @@ export function stateMachineOptions(graph, model = {}, {measure = textBox, direc
     if (text) edgeLabels[e.id] = {text, ...measure(text)};
   }
   const regions = graph.nodes.some(n => n.kind === 'region');
-  return {markBackEdges: true, layerHints, ...(regions ? {swimlanes: {kinds: ['region']}} : {}), nodeSizes, nodeRows, edgeLabels};
+  return {markBackEdges: true, labelRoom: true, layerHints, ...(regions ? {swimlanes: {kinds: ['region']}} : {}), nodeSizes, nodeRows, edgeLabels};
 }

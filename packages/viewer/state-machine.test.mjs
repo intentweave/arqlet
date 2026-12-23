@@ -19,6 +19,7 @@ const draw = (s, style) => { const svg = new El('svg'); renderSvg(svg, s, {docum
 test('the options are derived from the graph and the model, and the stored options are those', () => {
   assert.deepEqual(stateMachineOptions(graph, model), stored);
   assert.equal(stored.markBackEdges, true);
+  assert.equal(stored.labelRoom, true);
   assert.deepEqual(stored.swimlanes, {kinds: ['region']});
   assert.equal(stored.layerHints['order.init'], 'first');
   assert.equal(stored.layerHints['order.final'], 'last');
@@ -48,8 +49,9 @@ test('a transition text is trigger [guard] / effect; the rows are entry, do, exi
   assert.equal(transitionLabel({}), '');
   assert.deepEqual(stateRows({exit: 'z', entry: 'x'}).map(r => r.label), ['entry / x', 'exit / z']);
   assert.deepEqual(stateRows({}), []);
-  // A composite state has no rows (the engine takes rows of leaves): its actions are not turned into rows.
-  assert.deepEqual(Object.keys(stored.nodeRows).filter(id => graph.nodes.some(n => n.parentId === id)), []);
+  // A composite state has its rows too (#1161): the engine draws them under its title; its size is its children's.
+  assert.deepEqual(stored.nodeRows.processing.map(r => r.label), ['entry / startBatch', 'exit / closeBatch']);
+  assert.equal(stored.nodeSizes.processing, undefined);
   // A leaf state with actions keeps its name: its first row is the title (the node's label), then entry, do, exit.
   for (const [id, actions] of Object.entries(model.states ?? {})) {
     const n = graph.nodes.find(x => x.id === id);

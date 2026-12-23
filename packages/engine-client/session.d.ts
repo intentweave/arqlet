@@ -1598,15 +1598,20 @@ export interface Session {
    * Provisional (#827): the snapshot as a binary file (ADR 0046) with the session's content and change log's number: `file` is a
    * `Uint8Array`. `layout: 'pending'` leaves a pending first layout pending (no drawing in the file; `layoutPending: true`, and `digest`
    * of the source graph): the session that loads it lays out on first use. Another pending layout is made first (`laidOut: true`).
-   * `content: false` leaves the content out. A resident session on an engine with a framed call (`runFramed` of a WASM session, `framed` of a native one) only.
+   * `content: false` leaves the content out. Provisional (#1133): with `chunkBytes` the file comes as `chunks` (an async iterable of
+   * `Uint8Array`s of at most that many bytes, read once) with its `size`, not as `file`: the engine writes one section at a time and the
+   * file is never held whole; `close()` ends a stream that is not read to its end (no recovery: a lost session answers as it is). A resident session on an engine with a framed call (`runFramed` of a WASM session, `framed` of a native one) only.
    */
-  exportBinary(init?: {layout?: 'pending'; content?: boolean; lenses?: Record<string, LensDefinition>; overviews?: Record<string, OverviewPlaces>}): Promise<{ok: boolean; error?: string; file?: Uint8Array; layoutPending?: true; digest?: string; laidOut?: true}>;
+  exportBinary(init?: {layout?: 'pending'; content?: boolean; lenses?: Record<string, LensDefinition>; overviews?: Record<string, OverviewPlaces>; chunkBytes?: number}): Promise<{ok: boolean; error?: string; file?: Uint8Array; chunks?: AsyncIterable<Uint8Array>; size?: number; close?(): void; layoutPending?: true; digest?: string; laidOut?: true}>;
   /**
    * Provisional (#827): starts a resident session on a binary snapshot file (what `exportBinary` gave), as `restore` does for the JSON
    * snapshot; the file's content and change log's number come with it. A file with its layout pending answers `layoutPending` and the
    * source graph's `digest`. With `recovery` the file is kept in memory as the base of a recovery until a checkpoint replaces it.
+   * Provisional (#1133): `file` may be an iterable of chunks (what `exportBinary({chunkBytes})` gave), fed to the engine as they come; a
+   * stream that is cut or wrong is refused with the engine's message (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`) and
+   * the session is not loaded half. With `recovery` the chunks are gathered into one buffer first.
    */
-  restoreBinary(file: Uint8Array, init?: {sequence?: number}): Promise<SessionResult & {digest?: string; stored?: StoredImport}>;
+  restoreBinary(file: Uint8Array | AsyncIterable<Uint8Array> | Iterable<Uint8Array>, init?: {sequence?: number}): Promise<SessionResult & {digest?: string; stored?: StoredImport}>;
   /** Whether the snapshot stays in the engine. */
   readonly resident: boolean;
   /**

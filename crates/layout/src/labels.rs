@@ -8,8 +8,23 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
         && b.y < a.y + a.height + 4.
 }
 /// The edge–node conflicts of the drawn routes, as (edge, node) in route order: a route that runs through a node other than
-/// its own ends. The diagnostics and the port search use this same test; it does not place labels.
+/// its own ends. The port and track searches use this test, which judges a triangle or polygon by its box (what they were
+/// tuned with: a stricter test changes their choices); the diagnostics use `route_outline_conflicts`. It does not place labels.
 pub(super) fn route_node_conflicts(snapshot: &Snapshot) -> Vec<(String, String)> {
+    route_conflicts_by(snapshot, false)
+}
+
+/// The same edge–node conflicts, with a triangle or polygon judged by its outline (#1161): a route that ends on the corner of a
+/// diamond or touches its box beside the outline is no route through it. The scene's diagnostics report this list.
+pub(super) fn route_outline_conflicts(snapshot: &Snapshot) -> Vec<(String, String)> {
+    route_conflicts_by(snapshot, true)
+}
+
+fn xy(route: &Route) -> Vec<(f64, f64)> {
+    route.points.iter().map(|p| (p.x, p.y)).collect()
+}
+
+fn route_conflicts_by(snapshot: &Snapshot, corners: bool) -> Vec<(String, String)> {
     let graph = &snapshot.graph;
     let rects = absolute_all(graph, &snapshot.boxes);
     let shapes: BTreeMap<&str, arqlet_model::NodeShape> = graph
@@ -18,11 +33,21 @@ pub(super) fn route_node_conflicts(snapshot: &Snapshot) -> Vec<(String, String)>
         .map(|n| (n.id.as_str(), n.shape))
         .collect();
     // The same outline test as the router: a circle is hit by its disc only.
+    let unit: BTreeMap<&str, Vec<(f64, f64)>> = graph
+        .nodes
+        .iter()
+        .filter(|_| corners)
+        .filter_map(|n| Some((n.id.as_str(), n.unit_outline()?)))
+        .collect();
     let outlines: Vec<(&String, arqlet_model::outline::Outline)> = rects
         .iter()
         .map(|(id, rect)| {
             let shape = shapes.get(id.as_str()).copied().unwrap_or_default();
-            (id, arqlet_model::outline::Outline::of(shape, rect))
+            let outline = match unit.get(id.as_str()) {
+                Some(c) => arqlet_model::outline::Outline::of_corners(shape, Some(c), rect),
+                None => arqlet_model::outline::Outline::of(shape, rect),
+            };
+            (id, outline)
         })
         .collect();
     // The first edge of every id, as a search of the edges finds it.
@@ -57,7 +82,10 @@ pub(super) fn route_node_conflicts(snapshot: &Snapshot) -> Vec<(String, String)>
                 // has a name outside it: it is tested against the box.
                 let hit = match true_boxes.get(id.as_str()).filter(|_| own) {
                     Some(node) => arqlet_routing::hits(route, node),
-                    None => prepared.hits_outline(i, outline),
+                    None => {
+                        prepared.hits_outline(i, outline)
+                            || (corners && outline.polyline_runs_inside(&xy(route)))
+                    }
                 };
                 if hit && (!excluded(id) || own) {
                     found.push((route.id.clone(), (*id).clone()));
@@ -255,11 +283,25 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
         }
         occupied.push(r);
     }
+    // The conflicts that drive the repairs (`route_conflicts`) keep the box test of triangles and polygons; the routing issues
+    // name only those the outline confirms (#1161).
     let cf = route_node_conflicts(snapshot);
+    let by_outline: BTreeSet<(String, String)> = if snapshot
+        .graph
+        .nodes
+        .iter()
+        .any(|n| n.unit_outline().is_some())
+    {
+        route_outline_conflicts(snapshot).into_iter().collect()
+    } else {
+        cf.iter().cloned().collect()
+    };
     for (edge_id, node_id) in cf {
-        snapshot
-            .routing_issues
-            .push(format!("Edge {edge_id} passes through node {node_id}"));
+        if by_outline.contains(&(edge_id.clone(), node_id.clone())) {
+            snapshot
+                .routing_issues
+                .push(format!("Edge {edge_id} passes through node {node_id}"));
+        }
         snapshot
             .route_conflicts
             .push(RouteConflict { edge_id, node_id });

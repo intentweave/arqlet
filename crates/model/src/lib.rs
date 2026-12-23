@@ -2035,6 +2035,18 @@ pub fn node_text_top(rows: Option<&Vec<Row>>) -> f64 {
     }
 }
 
+/// Provisional (#1161): where the rows of a container start below the top of its box, under the title the viewer draws in the
+/// first 36 units. A container's children start `CONTAINER_ROWS_TOP + container_rows_height(rows)` plus the padding below it.
+pub const CONTAINER_ROWS_TOP: f64 = 36.;
+
+/// The height of a container's rows stacked: their heights and the gaps between them (a leaf adds its padding instead).
+pub fn container_rows_height(rows: &[Row]) -> f64 {
+    match rows.len() {
+        0 => 0.,
+        n => rows.iter().map(|r| r.height).sum::<f64>() + ROW_GAP * (n - 1) as f64,
+    }
+}
+
 /// Provisional (#1150): `rows` with each folded compartment replaced by its header row, which is the height of the compartment's
 /// first row and as wide as its widest. A row id that the header stands for is `row_id_in` the header's.
 pub fn fold_rows(rows: &[Row], folded: &BTreeSet<String>) -> Vec<Row> {
@@ -3795,6 +3807,11 @@ pub struct LayoutOptions {
     /// one on the leading side) is ranked as a back edge. Without it only the port sides and the box turn. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub orientation_back_edges: bool,
+    /// Provisional (#1161, off): a channel between two ranks is at least as wide as the widest label of the edges that run from one
+    /// rank to the next (the label's extent along the flow and the routing clearance on both sides), so that a transition text
+    /// wider than a short edge is placed in the channel and not omitted. Omitted when off, so default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub label_room: bool,
     /// Extra room, in layout units, for an edge that leaves a node and returns to it. Zero keeps the standard loop.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub self_loop_clearance: f64,
@@ -4958,6 +4975,7 @@ impl Default for LayoutOptions {
             node_orientation: BTreeMap::new(),
             node_names: BTreeMap::new(),
             orientation_back_edges: false,
+            label_room: false,
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
             row_port_order: RowPortOrder::Peer,
