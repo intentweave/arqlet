@@ -673,9 +673,17 @@ mod tests {
     fn auto_takes_dense_areas_of_a_hundred_children_and_no_others() {
         let links = |n: usize, m: usize| -> BTreeSet<(String, String)> {
             (0..m)
-                .map(|i| (format!("a{:04}", i % n), format!("b{:04}", i / n)))
+                .map(|i| {
+                    // Circulant offsets 1 and 37 (a ring with crossing chords): not planar, so that the planar test of `auto` does not apply.
+                    let offset = [1, 37, 13, 29][i / n % 4];
+                    (
+                        format!("a{:04}", i % n),
+                        format!("a{:04}", (i % n + offset) % n),
+                    )
+                })
                 .collect()
         };
+        assert!(!super::super::links_are_planar(&links(100, 150)));
         assert!(super::super::auto_dense(100, &links(100, 150)));
         assert!(!super::super::auto_dense(100, &links(100, 149)));
         assert!(!super::super::auto_dense(99, &links(99, 400)));
