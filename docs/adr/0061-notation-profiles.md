@@ -1,7 +1,7 @@
 # ADR 0061: Notation profiles: data that shipped with Arqlet, over generic building blocks
 
 Date: 2026-12-22.
-Status: proposed (owner decisions of 2026-12-22 are the base; every name and field is a sketch, provisional). Nothing is built.
+Status: accepted (2026-12-23; owner decisions of 2026-12-22 and 2026-12-23 are the base; every name and field is a sketch, provisional). Nothing is built.
 Issues: [#1150](https://github.com/intentweave/arqlet/issues/1150) (collapsible compartments), [#1151](https://github.com/intentweave/arqlet/issues/1151) (labels at edge ends), [#1152](https://github.com/intentweave/arqlet/issues/1152) (arrowheads and line styles), [#1153](https://github.com/intentweave/arqlet/issues/1153) (member as association), [#1154](https://github.com/intentweave/arqlet/issues/1154) (the profile format); all milestone 0.22.
 Relates to: [ADR 0011](0011-notations-as-adapters-and-label-constraints.md) (notations are adapters, rows, ports, labels), the style sheets of `packages/viewer/style.js` (`STYLE_PRESETS`: `callGraph`, `ruleDependencies`, `causeEffect`; #1003, #1006, #1008), [ADR 0055](0055-lens-with-chosen-rendering.md) (lenses), block diagrams (#769, #1136 to #1143), statecharts (#1007), swimlanes (#1115).
 
@@ -15,7 +15,7 @@ Not wanted: a UML mode, an AUTOSAR mode, a full modelling tool. The type diagram
 
 1. **The engine** knows generic building blocks only: nodes, rows (and compartments of rows), ports with side and order, containers, nets, edge kinds, directions, lenses, drill-down, labels. It never switches behaviour on a notation's name (ADR 0011). A feature that a profile needs is a generic feature with its own acceptance criteria, not a mode.
 2. **Notation profiles** are data, shipped by Arqlet in packages of their own (owner decision, 2026-12-22), like `STYLE_PRESETS` but wider (section 4). A host applies a profile and may override any part of it.
-3. **Extractors** per source (code, models) stay with the host, or are optional separate tools like `tools/intentweave-export`. They produce the graph (node kinds, edge kinds, rows) the profile talks about. They are never in the engine and never in a core crate.
+3. **Extractors** per source (code, models) stay with the host; Arqlet ships none (owner decision, 2026-12-23). They produce the graph (node kinds, edge kinds, rows) the profile talks about. They are never in the engine and never in a core crate. What Arqlet may ship instead are **format adapters**: readers of an existing diagram or graph format (for example Mermaid's text form) into the graph and a profile's kind vocabulary, optional and outside the core, as the ELK adapter (`crates/elk`) and `tools/intentweave-export` already are for their formats. An adapter reads a format that already describes a diagram; it does not analyse code or models.
 
 **Profiles are templates, not diagram types.** Arqlet has no diagram type of its own: a block diagram, for example, is layered placement with declared ports, containers and nets. A profile only combines building blocks; the format is public, so a host builds its own diagram types or styles from the same building blocks, and the profiles Arqlet ships are examples of that format, not a closed list. The test of the building blocks is that a host's own profile never needs an engine change. SysML v2 takes the same stance: it defines standard views (General, Interconnection, Action Flow, State Transition, Sequence, Geometry, Grid, Browser; Part 1, 9.2.20, Table 34) and allows user-defined views beyond them (8.2.3.26), and a view node has any number of textual or graphical compartments (8.2.3.1).
 
@@ -126,7 +126,7 @@ Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in it
 
 ## 7. What stays with the host
 
-- Extractors: parsing code or models, naming ids, writing kinds and rows.
+- Extractors: parsing code or models, naming ids, writing kinds and rows (format adapters for existing diagram formats are the exception, section 2).
 - The choice and the overrides of a profile, and the user interface for folding, lifting and drill-down.
 - Fonts and measuring of text (the viewer reports sizes, ADR 0011 decision 4).
 - Anything that evaluates (gate logic of cause-effect, execution of a state machine): outside the engine.
@@ -151,3 +151,4 @@ Each profile lists its kind vocabulary (node kinds, edge kinds, row kinds) in it
 8. Scheduler diagram: a time series needs a building block the engine lacks, placement along one axis by a host-given coordinate (time) with lanes on the other; data communication between calls then is edges between those placed nodes, as messages between lifelines in the SysML v2 sequence view. First version with lanes in call order, the time axis when a host needs it?
 9. Is the profile format enough for a host's own diagram types without engine changes? To be shown by one profile written outside Arqlet's packages (a test or an example).
 7. Decided (2026-12-22): state machine and dependency or call graph first (section 6).
+10. Decided (2026-12-23): no extractors shipped; format adapters (for example Mermaid) may be, each with its own issue and acceptance criteria.
