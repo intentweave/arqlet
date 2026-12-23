@@ -151,13 +151,13 @@ Until now `render.strategy` `organic` and `pack` answer with the overview (secti
 - **Refused on such a lens, naming the operation and the strategy:** `toggle` and `containers` (they open and shut groups of the layered pipeline), statelessly, on a snapshot of a scene lens and in a session; `start.carry` to or from a scene (places across strategies are #749's later step; a switch within one scene strategy without `start.carry` is a fresh drawing). `lanes` and bus lines with these strategies stay refused as in 3.4. Operations of a snapshot (`patch`, `refine`) are not routed through the lens view and are unchanged.
 - **Not claimed:** speed or quality beyond `benchmarks/results/lens-scene-726-20261219.md`. Provisional names: `as: "scene"`, `form: "scene"`, `method`.
 
-## 9. Amendment (2026-12-23, proposed, provisional): organic and pack as one strategy family
+## 9. Amendment (2026-12-23, accepted by the owner 2026-12-23, provisional; nothing is built): organic and pack as one strategy family
 
 From a discussion with the owner on 2026-12-23. This is a proposal; nothing in it is built, and nothing here changes what exists. Why this ADR and not a new one: the amendment is of the size of section 8 (a decision on the renderings of a lens, with steps and open questions), it changes what A2 decisions 4 and 7 of ADR 0049 say about `pack` and `organic`, and this ADR already holds the amendments of those decisions (section 7). A new ADR is for a new subject.
 
 **Context.** Today the lens renderings `pack` (alias `overview`) and `organic` are the overview's form: groups as packed discs, edges as counts, no routes (section 8 above and ADR 0049 A2 decision 7). `organic` there is the fallback of decision 7: the same disc packing with looser forces (`ORGANIC_CHARGE` 0.6, `ORGANIC_GRAVITY` 0.03 in `crates/runtime/src/lens_render.rs`), "until organic inside containers exists (#724)". Since then organic with a grouping exists as a layout (#724, #1146; the spec row "Organic drawing with a grouping": containers as organic areas, routes, built in part), and section 8 draws a lens with it as `as: "scene"`. So two drawings of "groups placed organically" exist, with different code, different outputs and different limits. Galaxy and orbit are styles of the overview's page only, although they are drawing styles, not layouts.
 
-### 9.1 Decision (proposed)
+### 9.1 Decision
 
 1. **One family, three axes.** Organic and pack are one strategy family: organic with a hierarchical grouping. The axes are:
    - **Grouping:** containment (default), communities, a lens grouping (ADR 0049 A2 decision 2), or a Cypher grouping (#753).
