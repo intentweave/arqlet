@@ -196,7 +196,7 @@ orderByFixedPorts?: boolean,
  * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
  * port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
  * neighbours of at least the smaller of its old gap and 10 units; the moved segment must stay clear of other routes and
- * nodes. Omitted when off, so the default output does not change.
+ * nodes. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
  */
 alignPorts?: boolean,
 /**

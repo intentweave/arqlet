@@ -8118,6 +8118,8 @@ mod tests {
             single_pass_auto: false,
             single_pass: false,
             abstract_routing: false,
+            // The port pass is on by default since 0.21; the tests of this module pin the drawing before it.
+            align_ports: false,
             ..LayoutOptions::default()
         }
     }
