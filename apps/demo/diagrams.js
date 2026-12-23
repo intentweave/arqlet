@@ -4,16 +4,23 @@
 import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {findingsOverlay} from './vendor/viewer/findings.js';
 import {constraintEdges, decisionTable} from './vendor/viewer/cause-effect.js';
+import {transitionLabel} from './vendor/viewer/state-machine.js';
 
 // The presets are drawn for a dark surface (dark fills); the sheet of a light section has dark text, so the nodes they fill keep a light text in both tones.
-const LIGHT_TEXT = '#f4f7fb';
+const LIGHT_TEXT = '#f4f7fb', MARK = '#6f8aa8';
 const TEXT_ON_FILL = {
   // A function that is async has a heavier, blue border (its row also says "async"); the call counts are the engine's edge labels, so the viewer's own count text goes.
   callGraph: [{selector: 'leaf[kind=asyncFunction]', style: {stroke: '#7aa7d9', strokeWidth: 3}}, {selector: 'leaf', style: {radius: 6}}, {selector: 'edge', style: {count: 'none'}}],
   ruleDependencies: [{selector: 'leaf[kind=rule]', style: {text: LIGHT_TEXT}}, {selector: 'leaf[kind=field]', style: {text: LIGHT_TEXT}}],
   causeEffect: [{selector: 'leaf[kind=cause]', style: {text: LIGHT_TEXT}}, {selector: 'leaf[kind=effect]', style: {text: LIGHT_TEXT}}],
+  // The text of a state and of a history node is light on their dark fills.
+  // The start and end marks and the bars are pale in the preset (for a dark surface): on a light sheet they would vanish, so they take a mid tone that shows on both.
+  stateMachine: [{selector: 'leaf[kind=initial]', style: {fill: MARK, stroke: MARK}}, {selector: 'leaf[kind=fork]', style: {fill: MARK, stroke: MARK}}, {selector: 'leaf[kind=join]', style: {fill: MARK, stroke: MARK}}, {selector: 'leaf[kind=final]', style: {stroke: MARK}},
+    {selector: 'leaf[kind=state]', style: {text: LIGHT_TEXT}}, {selector: 'leaf[kind=history]', style: {text: LIGHT_TEXT}}, {selector: 'leaf[kind=deepHistory]', style: {text: LIGHT_TEXT}}],
 };
-const withPreset = (sheet, preset) => ({...sheet, rules: [...(sheet.rules ?? []), ...STYLE_PRESETS[preset].rules, ...TEXT_ON_FILL[preset]]});
+// The rows of a state are drawn in the theme's row colour, which is dark on a light sheet; the boxes of the state machine are dark in both tones, so their rows are light.
+const ROW_ON_DARK = {stateMachine: '#c4d6e8'};
+const withPreset = (sheet, preset) => ({...sheet, ...(ROW_ON_DARK[preset] ? {theme: {...sheet.theme, row: ROW_ON_DARK[preset]}} : {}), rules: [...(sheet.rules ?? []), ...STYLE_PRESETS[preset].rules, ...TEXT_ON_FILL[preset]]});
 const label = (graph, id) => graph.nodes.find(n => n.id === id)?.label ?? id;
 const join = list => list.length < 3 ? list.join(' and ') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
 
@@ -61,10 +68,23 @@ const DECOR = {
       summary: `Preset causeEffect: ${dataset.constraints.length} constraint (${dataset.constraints.map(c => c.text).join('; ')}) as a dashed bracket, and a decision table of ${model.columns.length} combinations below the drawing.`,
       text: dataset.decisionTable.columns.map(c => `Combination ${c.id}: ${Object.entries(c.causes).map(([k, v]) => `${k} ${word(v)}`).join(', ')}; effects: ${Object.entries(c.effects).map(([k, v]) => `${k} ${v ? 'set' : 'not set'}`).join(', ')}.`)};
   },
+  // #1007 part a: a state machine (the options come from the viewer's state-machine.js); the preset draws the pseudostates, the rings and the back transitions.
+  stateMachine({scene, sheet, graph, dataset}) {
+    const model = dataset.stateMachine, node = Object.fromEntries(graph.nodes.map(n => [n.id, n]));
+    const name = id => { const n = node[id], p = node[n.parentId]; return n.label || (p ? `${n.kind} node of ${p.label}` : n.kind); };
+    const back = scene.routes.filter(r => r.back), regions = graph.nodes.filter(n => n.kind === 'region');
+    const states = graph.nodes.filter(n => n.kind === 'state' || n.kind === 'region' || !n.label);
+    const rows = id => ['entry', 'do', 'exit'].filter(k => model.states[id]?.[k]).map(k => `${k} / ${model.states[id][k]}`);
+    const transition = r => { const t = model.transitions[r.id], text = transitionLabel(t); return `${name(r.source)} to ${name(r.target)}${text ? `: ${text}` : ''}${r.back ? ' (against the flow)' : ''}`; };
+    return {scene, sheet: withPreset(sheet, 'stateMachine'), nodeCount: graph.nodes.length, preset: 'stateMachine',
+      summary: `Preset stateMachine: ${graph.nodes.filter(n => n.kind === 'state').length} states, ${regions.length} parallel regions (${regions.map(n => n.label).join(' and ')}), ${scene.routes.length} transitions of which ${back.length} run against the flow and are dashed (${back.map(r => `${name(r.source)} to ${name(r.target)}`).join('; ')}).`,
+      text: [...states.map(n => `${n.kind === 'region' ? 'Region' : n.kind === 'state' ? 'State' : 'Pseudostate'} ${name(n.id)}${n.parentId ? ` in ${node[n.parentId].label}` : ''}${rows(n.id).length ? `: ${rows(n.id).join(', ')}` : ''}.`),
+        `Transitions: ${scene.routes.map(r => transition(r)).join('; ')}.`]};
+  },
 };
 
 /** What a diagram type adds to one scene: `{scene, sheet, nodeCount, preset, summary, text, table?, tableLabel?}`; `ctx` = {scene, sheet, dataset, answers, show}. */
 export function decorate(name, ctx) {
-  const graph = ctx.dataset.graphs[{callGraph: 'calls', ruleDependencies: 'rules', causeEffect: 'cause-effect'}[name]];
+  const graph = ctx.dataset.graphs[{callGraph: 'calls', ruleDependencies: 'rules', causeEffect: 'cause-effect', stateMachine: 'state-machine'}[name]];
   return DECOR[name]({...ctx, graph});
 }

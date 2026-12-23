@@ -264,6 +264,26 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
   const sized = JSON.parse(execFileSync(native, {input: JSON.stringify(measured), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push(['scene of a box sized by text', {op: 'scene', snapshot: sized}]);
 }
+// Collapsible compartments (#1150, provisional): rows in compartments, a fold and an unfold through `measure`, and the scenes.
+{
+  const nd = id => ({id, kind: 'class', label: id});
+  const edge = (id, source, target) => ({id, kind: 'uses', source, target});
+  const graph = {nodes: ['cls', 'a', 'b', 'e'].map(nd), edges: [edge('e1', 'a', 'cls'), edge('e2', 'cls', 'b'), edge('e3', 'e', 'cls')],
+    ports: [{id: 'p1', nodeId: 'cls', side: 'left', offset: 0.5, row: 'a2'}, {id: 'p2', nodeId: 'cls', side: 'left', offset: 0.5, row: 'a3'}, {id: 'p3', nodeId: 'cls', side: 'right', offset: 0.5, row: 'o1'}],
+    edgePorts: [{edgeId: 'e1', sourcePort: null, targetPort: 'p1'}, {edgeId: 'e3', sourcePort: null, targetPort: 'p2'}, {edgeId: 'e2', sourcePort: 'p3', targetPort: null}]};
+  const row = (id, compartment) => ({id, label: id, width: 120, height: 20, ...(compartment ? {compartment} : {})});
+  const nodeRows = {cls: [row('name'), row('a1', 'attributes'), row('a2', 'attributes'), row('a3', 'attributes'), row('o1', 'operations'), row('o2', 'operations')]};
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const opened = run({op: 'import', graph, limit: 40, options: {nodeRows}}).snapshot;
+  const on = (snapshot, extra) => ({snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, ...extra});
+  requests.push(['import with compartments', {op: 'import', graph, limit: 40, options: {nodeRows}}],
+    ['import with a folded compartment', {op: 'import', graph, limit: 40, options: {nodeRows, foldedCompartments: {cls: ['attributes']}}}],
+    ['measure foldCompartments (fold)', {op: 'measure', ...on(opened, {foldCompartments: {cls: {attributes: true, operations: true}}})}]);
+  const folded = run({op: 'measure', ...on(opened, {foldCompartments: {cls: {attributes: true, operations: true}}})}).snapshot;
+  requests.push(['scene of a folded compartment', {op: 'scene', snapshot: folded}],
+    ['measure foldCompartments (unfold)', {op: 'measure', ...on(folded, {foldCompartments: {cls: {attributes: false, operations: false}}})}],
+    ['measure foldCompartments (unknown compartment refused)', {op: 'measure', ...on(opened, {foldCompartments: {cls: {nope: true}}})}]);
+}
 // A preview inside a collapsed container (#968, `appearance.containerPreview`): the scene of a collapsed view with the option, and a peek of it.
 {
   const nd = (id, parentId) => ({id, kind: 'k', label: id, ...(parentId ? {parentId} : {})});

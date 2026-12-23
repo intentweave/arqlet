@@ -38,6 +38,12 @@ export interface RenderSvgOptions {
   /** Collapse or expand; the click or key event is passed along (for example Shift on a `+N more` box). */
   onToggle?: (nodeId: string, event?: Event) => void;
   /**
+   * Provisional (#1150): a press on the fold marker of a compartment of a node's rows (`row.compartment`). `folded` is the state
+   * drawn; the host asks the engine to flip it (`measure` with `foldCompartments`). Without it the markers are drawn and take
+   * no pointer events.
+   */
+  onCompartment?: (nodeId: string, compartment: string, folded: boolean, event: Event) => void;
+  /**
    * Provisional (#448): a press on an open end of a scope session (`scene.openEnds`); without it open ends take no pointer
    * events. A host expands the scope there (`session.expandScope`).
    */
