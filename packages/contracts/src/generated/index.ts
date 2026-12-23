@@ -29,6 +29,7 @@ export * from './DetailsAnswer';
 export * from './Edge';
 export * from './EdgeChange';
 export * from './EdgeDetails';
+export * from './EdgeEndLabels';
 export * from './EdgePorts';
 export * from './EdgeRouting';
 export * from './EditReport';

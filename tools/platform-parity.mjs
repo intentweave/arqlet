@@ -472,6 +472,19 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
   requests.push(['import expectWrites', {op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}],
     ['add after import expectWrites', {op: 'add', snapshot: expecting, expectedRevision: expecting.revision, sourceId: 'a', label: 'w'}]);
 }
+// Labels at the ends of an edge (#1151, provisional): a small class diagram with a role and a multiplicity at both ends of every
+// association, two parallel associations and a self-loop; at one and four threads.
+{
+  const edge = (id, source, target) => ({id, kind: 'association', source, target});
+  const diagram = {nodes: ['Customer', 'Order', 'Item', 'Address'].map(id => ({id, kind: 'class', label: id})),
+    edges: [edge('places', 'Customer', 'Order'), edge('lines', 'Order', 'Item'), edge('gift', 'Order', 'Item'), edge('home', 'Customer', 'Address'),
+      edge('work', 'Customer', 'Address'), edge('parent', 'Item', 'Item')]};
+  const spec = text => ({text, width: 8 * Math.max(...text.split('\n').map(l => l.length)), height: 14 * text.split('\n').length});
+  const ends = Object.fromEntries(diagram.edges.map(e => [e.id, {source: spec(`${e.id}\n1`), target: spec(`${e.target.toLowerCase()}\n0..*`)}]));
+  for (const threads of [1, 4]) requests.push([`import edgeEndLabels t${threads}`, {op: 'import', graph: diagram, limit: 100, options: {edgeEndLabels: ends, threads}}]);
+  const labelled = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: diagram, limit: 100, options: {edgeEndLabels: ends}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['scene edgeEndLabels', {op: 'scene', snapshot: labelled}]);
+}
 // The root strategy switch of a layered snapshot to `octilinear` with the aspect option (#717), and a stale switch refused.
 {
   const layered = {...componentsGraph(9, 4), defaultStrategy: 'none'};

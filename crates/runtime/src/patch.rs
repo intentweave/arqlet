@@ -702,6 +702,7 @@ pub(crate) fn property_only_applies(snapshot: &Snapshot, patch: &GraphPatch) -> 
                 .keys()
                 .chain(o.port_labels.keys())
                 .any(|k| k == id || k.starts_with(&format!("{id}:")))
+            || o.edge_end_labels.contains_key(id)
     };
     if ids.iter().any(|id| sized(id)) {
         return false;

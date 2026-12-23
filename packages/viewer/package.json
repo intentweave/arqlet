@@ -201,6 +201,8 @@
     "style.d.ts",
     "sketch.js",
     "sketch.d.ts",
+    "arrowheads.js",
+    "arrowheads.d.ts",
     "measure.js",
     "measure.d.ts",
     "README.md",
