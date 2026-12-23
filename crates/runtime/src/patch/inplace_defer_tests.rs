@@ -1027,3 +1027,38 @@ fn mixed_groups_after_the_kept_table_equal_the_copying_twin() {
     with_kept_table(mixed_groups_in_place_equal_the_copying_twin_in_a_flat_session);
     with_kept_table(mixed_groups_in_place_equal_the_copying_twin_without_divided_containers);
 }
+
+/// Acceptance (#528): the plan of the additions is made before the removal and moved to the places after it, so that no check
+/// follows the edit. Early nodes and edges go; the additions name late nodes (parents, edge ends, a change) whose places shift, and
+/// new nodes whose places shift too: the answers are the copying path's, and the lists agree.
+#[test]
+fn mixed_groups_naming_nodes_after_a_removal_equal_the_copying_twin() {
+    for communities in [0, 40] {
+        let mut fast = session_with(communities);
+        let mut copy = session_with(communities);
+        let leaf = |id: &str, parent: &str| json!({"id": id, "kind": "fn", "label": id, "parentId": parent});
+        let edge = |id: &str, a: &str, b: &str| json!({"id": id, "kind": "calls", "source": a, "target": b});
+        let requests = [
+            defer(
+                json!({"removeNodes": ["p1d0f0s0", "p1d0f0s1", "p2d0f0"], "removeEdges": ["e0"],
+                "nodes": [leaf("a", "p10d1f0"), leaf("b", "a")],
+                "edges": [edge("ab", "a", "b"), edge("al", "p10d1f1s0", "b"), edge("ll", "p10d1f1s0", "p10d1f1s0")],
+                "changeNodes": [{"id": "p10d1f1s0", "label": "late"}]}),
+            ),
+            defer(
+                json!({"removeNodes": ["a"], "nodes": [leaf("c", "p10d1f0")],
+                "edges": [edge("cb", "c", "p10d1f1s0")]}),
+            ),
+        ];
+        for (step, request) in requests.iter().enumerate() {
+            let before = TAKEN.with(std::cell::Cell::get);
+            let a = fast.run_value(request);
+            let took = TAKEN.with(std::cell::Cell::get) - before;
+            assert_eq!(a, twin(&mut copy, request), "step {step}: {request}");
+            assert_eq!(took, usize::from(a["ok"] == true), "step {step}");
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        }
+        assert_eq!(state_with(&mut fast, 1), state_with(&mut copy, 1));
+    }
+}

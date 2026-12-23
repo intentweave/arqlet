@@ -762,14 +762,19 @@ impl Detached {
         threshold: usize,
         omitted_before: usize,
     ) -> Result<Done, Detached> {
-        let real = self.graph.nodes.len();
-        let edges_old = self.graph.edges.len();
-        let added = patch.nodes.len();
-        let real_new = real + added;
         self.ensure_cache();
         let Some(plan) = self.check(patch, threshold, None) else {
             return Err(self);
         };
+        Ok(self.apply_plan(patch, plan, omitted_before))
+    }
+
+    /// The edit of a patch that `check` accepted (`plan`, in the places of the structure as it is now): nothing refuses it.
+    fn apply_plan(mut self, patch: &GraphPatch, plan: Plan<'_>, omitted_before: usize) -> Done {
+        let real = self.graph.nodes.len();
+        let edges_old = self.graph.edges.len();
+        let added = patch.nodes.len();
+        let real_new = real + added;
         let Plan {
             parents,
             changed,
@@ -987,13 +992,13 @@ impl Detached {
         };
         undo.shell = std::mem::take(&mut self.shell);
         let (source, structure) = self.into_structure();
-        Ok(Done {
+        Done {
             source,
             structure,
             omitted,
             undo,
             delta,
-        })
+        }
     }
 
     /// Provisional (#528): a patch that removes and adds or changes, on a view without communities (none made: with `threshold`, the
@@ -1016,24 +1021,35 @@ impl Detached {
         let Some((gone, dropped)) = self.check_removal(patch, threshold) else {
             return Err(self);
         };
-        if self
-            .check(patch, threshold, Some((&gone, &dropped)))
-            .is_none()
-        {
+        // The plan of the additions, in the places before the removal; it is moved to the places after it, so that nothing is
+        // checked, and nothing can be refused, once the lists are edited.
+        let Some(plan) = self.check(patch, threshold, Some((&gone, &dropped))) else {
             return Err(self);
-        }
+        };
+        let after = |p: usize| {
+            if p < real {
+                p - gone.partition_point(|&g| g < p)
+            } else {
+                p - gone.len()
+            }
+        };
+        let plan = Plan {
+            parents: plan.parents.iter().map(|p| p.map(after)).collect(),
+            changed: plan.changed.iter().map(|&i| after(i)).collect(),
+            ends: plan
+                .ends
+                .iter()
+                .map(|&(a, b)| (a.map(after), b.map(after)))
+                .collect(),
+            children_add: plan
+                .children_add
+                .iter()
+                .map(|&(c, n)| (c.map(after), n))
+                .collect(),
+            ..plan
+        };
         let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
-        // What is left of the patch: the changes (of nodes that stay: the copying path refuses a change of one that goes) and the
-        // additions.
-        let rest = GraphPatch {
-            nodes: patch.nodes.clone(),
-            edges: patch.edges.clone(),
-            change_nodes: patch.change_nodes.clone(),
-            ..GraphPatch::default()
-        };
-        let Ok(done) = self.apply(&rest, threshold, omitted_before) else {
-            unreachable!("the additions were checked against the nodes and edges that stay");
-        };
+        let done = self.apply_plan(patch, plan, omitted_before);
         Ok(Mixed {
             done,
             nodes: gone,
