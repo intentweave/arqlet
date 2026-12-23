@@ -1,6 +1,7 @@
 import type {Scene, Snapshot} from '@arqlet/contracts';
 import type {Run} from './wasm-client.js';
 
+export {engineVersion} from './engine-version.js';
 export type {EngineRequest, EngineResponse, Run} from './wasm-client.js';
 
 /** URL of the engine shipped with this package (`arqlet.wasm` beside this module). */
