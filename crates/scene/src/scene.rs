@@ -605,7 +605,12 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             &mut positions,
             &mut BTreeSet::new(),
         )?;
-        let rows = node_rows(snapshot, &node.id, &bounds);
+        let rows = node_rows(
+            snapshot,
+            &node.id,
+            &bounds,
+            containers.contains(node.id.as_str()),
+        );
         nodes.push(SceneNode {
             node: node.clone(),
             bounds,
@@ -944,6 +949,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             route.points = p;
         }
     }
+    let conflicts = conflicts_of(snapshot, &nodes);
     Ok(Scene {
         schema_version: 1,
         revision: snapshot.revision,
@@ -955,7 +961,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         labels_omitted,
         crossings,
         show_ports: snapshot.options.appearance.show_ports,
-        conflicts: conflicts_of(snapshot),
+        conflicts,
         buses: snapshot
             .graph
             .effective_buses_with(snapshot.options.trunks)
@@ -2333,11 +2339,21 @@ mod tests {
 }
 
 /// The rows of a node, stacked from the top inside its padding (ADR 0011), as the model places them.
-fn node_rows(snapshot: &Snapshot, id: &str, bounds: &Rect) -> Vec<SceneRow> {
+fn node_rows(snapshot: &Snapshot, id: &str, bounds: &Rect, container: bool) -> Vec<SceneRow> {
     let Some(rows) = snapshot.options.node_rows.get(id) else {
         return Vec::new();
     };
-    arqlet_model::row_bounds(bounds, rows)
+    // A container's rows lie under its title (#1161); a leaf's start at the top.
+    let top = if container {
+        arqlet_model::CONTAINER_ROWS_TOP - arqlet_model::ROW_PADDING
+    } else {
+        0.
+    };
+    let shifted = Rect {
+        y: bounds.y + top,
+        ..bounds.clone()
+    };
+    arqlet_model::row_bounds(&shifted, rows)
         .into_iter()
         .zip(rows)
         .map(|((_, bounds), row)| SceneRow {
@@ -2350,18 +2366,47 @@ fn node_rows(snapshot: &Snapshot, id: &str, bounds: &Rect) -> Vec<SceneRow> {
 
 /// The conflicts of a snapshot as the scene reports them: the geometry issues, then the routes through nodes. Order follows the
 /// snapshot, so the same snapshot gives the same list.
-fn conflicts_of(snapshot: &Snapshot) -> Vec<SceneConflict> {
+///
+/// Provisional (#1161): a route listed against a triangle or polygon is kept only when it runs through the outline; the list the
+/// repairs read tests the box, so a route that ends on the corner of a diamond is in it, and no drawing shows it as a conflict.
+fn conflicts_of(snapshot: &Snapshot, nodes: &[SceneNode]) -> Vec<SceneConflict> {
+    let through_outline = |c: &&arqlet_model::RouteConflict| {
+        let corners = snapshot
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id == c.node_id)
+            .and_then(|n| Some((n.shape, n.unit_outline()?)));
+        let (Some((shape, corners)), Some(node), Some(route)) = (
+            corners,
+            nodes.iter().find(|n| n.node.id == c.node_id),
+            snapshot.routes.iter().find(|r| r.id == c.edge_id),
+        ) else {
+            return true;
+        };
+        let outline =
+            arqlet_model::outline::Outline::of_corners(shape, Some(&corners), &node.bounds);
+        let points: Vec<(f64, f64)> = route.points.iter().map(|p| (p.x, p.y)).collect();
+        points
+            .windows(2)
+            .any(|w| outline.segment_enters(w[0].0, w[0].1, w[1].0, w[1].1, 0.))
+            || outline.polyline_runs_inside(&points)
+    };
     let issues = snapshot.geometry_issues.iter().map(|issue| SceneConflict {
         kind: issue.kind.clone(),
         nodes: issue.node_ids.clone(),
         routes: Vec::new(),
         reason: issue.message.clone(),
     });
-    let routes = snapshot.route_conflicts.iter().map(|c| SceneConflict {
-        kind: "route-through-node".into(),
-        nodes: vec![c.node_id.clone()],
-        routes: vec![c.edge_id.clone()],
-        reason: format!("Edge {} passes through node {}", c.edge_id, c.node_id),
-    });
+    let routes = snapshot
+        .route_conflicts
+        .iter()
+        .filter(through_outline)
+        .map(|c| SceneConflict {
+            kind: "route-through-node".into(),
+            nodes: vec![c.node_id.clone()],
+            routes: vec![c.edge_id.clone()],
+            reason: format!("Edge {} passes through node {}", c.edge_id, c.node_id),
+        });
     issues.chain(routes).collect()
 }
