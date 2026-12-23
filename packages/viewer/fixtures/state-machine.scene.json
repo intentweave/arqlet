@@ -5,6 +5,48 @@
   "x": -30,
   "y": -30
  },
+ "conflicts": [
+  {
+   "kind": "route-through-node",
+   "nodes": [
+    "decide"
+   ],
+   "reason": "Edge t9 passes through node decide",
+   "routes": [
+    "t9"
+   ]
+  },
+  {
+   "kind": "route-through-node",
+   "nodes": [
+    "decide"
+   ],
+   "reason": "Edge t10 passes through node decide",
+   "routes": [
+    "t10"
+   ]
+  },
+  {
+   "kind": "route-through-node",
+   "nodes": [
+    "merge1"
+   ],
+   "reason": "Edge t26 passes through node merge1",
+   "routes": [
+    "t26"
+   ]
+  },
+  {
+   "kind": "route-through-node",
+   "nodes": [
+    "merge1"
+   ],
+   "reason": "Edge t27 passes through node merge1",
+   "routes": [
+    "t27"
+   ]
+  }
+ ],
  "crossings": [
   {
    "containerId": "processing",
@@ -1676,7 +1718,7 @@
   },
   {
    "id": "t9",
-   "invalid": false,
+   "invalid": true,
    "kind": "transition",
    "points": [
     {
@@ -1702,7 +1744,7 @@
   },
   {
    "id": "t10",
-   "invalid": false,
+   "invalid": true,
    "kind": "transition",
    "points": [
     {
@@ -2097,7 +2139,7 @@
   },
   {
    "id": "t26",
-   "invalid": false,
+   "invalid": true,
    "kind": "transition",
    "points": [
     {
@@ -2123,7 +2165,7 @@
   },
   {
    "id": "t27",
-   "invalid": false,
+   "invalid": true,
    "kind": "transition",
    "points": [
     {

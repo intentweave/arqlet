@@ -124,6 +124,14 @@ fn every_transition_is_drawn_in_its_logical_direction_without_hits_and_the_back_
         "MEASURE statechart: crossings {} bends {} bounds {:?}",
         m.crossings, m.bends, d.scene["bounds"]
     );
+    // The scene's route diagnostics test a diamond by its box (a limit, see the specification): they name only the decision and the
+    // merge, whose routes end on the outline inside the box; the published metrics test the outline and find none.
+    for c in d.scene["conflicts"].as_array().into_iter().flatten() {
+        assert!(
+            ["decide", "merge1"].contains(&c["nodes"][0].as_str().unwrap()),
+            "{c}"
+        );
+    }
     let routes = d.scene["routes"].as_array().unwrap();
     let mut drawn: BTreeSet<String> = BTreeSet::new();
     for r in routes {
