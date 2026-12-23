@@ -1,0 +1,1 @@
+- **Cause-effect: negated edges end in a circle (#1006, provisional).** `STYLE_PRESETS.causeEffect` gives the `negated` edge kind `arrowHead: 'circle'`, so the negation marker sits at the gate end in SVG and on the GPU path. Style only; the layout is unchanged.

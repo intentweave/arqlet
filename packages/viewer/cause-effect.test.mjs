@@ -7,6 +7,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {renderSvg} from './svg.js';
+import {sceneBuffers, TRIANGLE_STRIDE} from './scene-buffers.js';
+import {headTriangles} from './arrowheads.js';
 import {STYLE_PRESETS} from './style.js';
 import {findingsOverlay} from './findings.js';
 import {causeEffectOptions, constraintEdges, combinationOverlay, decisionTable, renderDecisionTable} from './cause-effect.js';
@@ -98,6 +100,24 @@ test('SVG: the constraint is dashed and has no arrowhead, the negated edge carri
   assert.ok(neg['marker-end'] && flow['marker-end'] && neg['marker-end'] !== flow['marker-end'], 'own arrowhead colour');
   const shapes = []; walk(svg, e => { if (e.tag === 'circle' || e.tag === 'ellipse') shapes.push(e); });
   assert.ok(shapes.length >= ids('gate').length, 'the gates are circles');
+});
+
+test('a negated edge ends in a circle at its gate end, in SVG and on the GPU path; flow edges keep the triangle', () => {
+  const svg = draw(scene, STYLE_PRESETS.causeEffect), lines = new Map(), markers = new Map();
+  walk(svg, e => {
+    if (e.tag === 'polyline' && e.attrs['data-route-id'] && e.attrs.class !== 'route-hit') lines.set(e.attrs['data-route-id'], e.attrs);
+    if (e.tag === 'marker') markers.set(e.attrs.id, e);
+  });
+  const head = id => markers.get(/url\(#(.+)\)/.exec(lines.get(id)['marker-end'])[1]).children[0].tag;
+  assert.equal(head('neg:C3:O1'), 'circle');
+  assert.equal(head('f:C1:A1'), 'path');
+  // GPU: each negated route's head is the circle's triangles instead of one.
+  const negated = scene.routes.filter(r => r.id.startsWith('neg:')).length, plain = JSON.parse(JSON.stringify(STYLE_PRESETS.causeEffect));
+  for (const r of plain.rules) delete r.style.arrowHead;
+  const count = style => sceneBuffers(scene, {style}).layers[2].triangles.length / TRIANGLE_STRIDE / 3;
+  const circle = headTriangles('circle', {x: 0, y: 0}, 1, 0).length;
+  assert.ok(negated >= 1);
+  assert.equal(count(STYLE_PRESETS.causeEffect) - count(plain), negated * (circle - 1));
 });
 
 const TABLE = {
