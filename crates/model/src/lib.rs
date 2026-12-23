@@ -2035,6 +2035,18 @@ pub fn node_text_top(rows: Option<&Vec<Row>>) -> f64 {
     }
 }
 
+/// Provisional (#1161): where the rows of a container start below the top of its box, under the title the viewer draws in the
+/// first 36 units. A container's children start `CONTAINER_ROWS_TOP + container_rows_height(rows)` plus the padding below it.
+pub const CONTAINER_ROWS_TOP: f64 = 36.;
+
+/// The height of a container's rows stacked: their heights and the gaps between them (a leaf adds its padding instead).
+pub fn container_rows_height(rows: &[Row]) -> f64 {
+    match rows.len() {
+        0 => 0.,
+        n => rows.iter().map(|r| r.height).sum::<f64>() + ROW_GAP * (n - 1) as f64,
+    }
+}
+
 /// Provisional (#1150): `rows` with each folded compartment replaced by its header row, which is the height of the compartment's
 /// first row and as wide as its widest. A row id that the header stands for is `row_id_in` the header's.
 pub fn fold_rows(rows: &[Row], folded: &BTreeSet<String>) -> Vec<Row> {
@@ -3795,6 +3807,11 @@ pub struct LayoutOptions {
     /// one on the leading side) is ranked as a back edge. Without it only the port sides and the box turn. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub orientation_back_edges: bool,
+    /// Provisional (#1161, off): a channel between two ranks is at least as wide as the widest label of the edges that run from one
+    /// rank to the next (the label's extent along the flow and the routing clearance on both sides), so that a transition text
+    /// wider than a short edge is placed in the channel and not omitted. Omitted when off, so default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub label_room: bool,
     /// Extra room, in layout units, for an edge that leaves a node and returns to it. Zero keeps the standard loop.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub self_loop_clearance: f64,
@@ -3867,9 +3884,9 @@ pub struct LayoutOptions {
     /// Provisional (#1072): after the routes of single pass are built, ports on one side of a node that are closer than
     /// 10 units are moved apart (each with the first segment of its route), when the side has room, the order of the ports
     /// stays and the moved route has no more crossings, line-node hits, shared lines, near-node segments, near-parallel runs
-    /// or bends. Runs after `orderPortsByApproach` and before `alignPorts`. Omitted when off, so the default output does not
-    /// change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// or bends. Runs after `orderPortsByApproach` and before `alignPorts`. On by default since 0.21 (a snapshot without the
+    /// field means on); written as `false` when turned off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub spread_ports: bool,
     /// Provisional (#1072): after the routes of single pass are built, a track (an inner segment of an orthogonal route)
     /// that runs side by side with a track of another route closer than 8 units over at least 40 units is moved away from
@@ -3901,8 +3918,9 @@ pub struct LayoutOptions {
     /// closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
     /// side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
     /// between two such ports moves with both ends and stays straight), when that adds no crossing point, line-node hit, shared
-    /// line, near-node segment, near-parallel run or bend. Omitted when off, so the default output does not change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// line, near-node segment, near-parallel run or bend. On by default since 0.21 (a snapshot without the field means on);
+    /// written as `false` when turned off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub keep_ports_off_corners: bool,
     /// Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
     /// arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
@@ -4943,6 +4961,7 @@ impl Default for LayoutOptions {
             node_orientation: BTreeMap::new(),
             node_names: BTreeMap::new(),
             orientation_back_edges: false,
+            label_room: false,
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
             row_port_order: RowPortOrder::Peer,
@@ -4958,11 +4977,11 @@ impl Default for LayoutOptions {
             order_by_fixed_ports: false,
             align_ports: true,
             order_ports_by_approach: false,
-            spread_ports: false,
+            spread_ports: true,
             separate_tracks: false,
             side_nodes_by_peers: false,
             swimlanes: None,
-            keep_ports_off_corners: false,
+            keep_ports_off_corners: true,
             pack_components: None,
             lens_scene: None,
             shared_border_ranks: true,

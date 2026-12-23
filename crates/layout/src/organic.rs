@@ -83,7 +83,9 @@ pub struct Stages {
 /// requests of `organic-stress-default-722-20261216/mkall.mjs` and on nothing else: the five dense inputs (1.9 to 10 links per
 /// child) and the three sparse imports with many components (advisor 161, workplace 95 and awards 34 components in 200
 /// children) are in; every other area of that corpus has fewer than 100 children or one or two components and 1.4 or fewer
-/// links per child, and stays with the stress (benchmarks/results/organic-pack-bends-398-20261219.md).
+/// links per child, and stays with the stress (benchmarks/results/organic-pack-bends-398-20261219.md). A dense area whose graph
+/// is planar stays with the stress too (`links_are_planar`; benchmarks/results/organic-auto-planar-20261223.md); the test
+/// does not apply to the many-components branch.
 pub(crate) const AUTO_MIN_NODES: usize = 100;
 pub(crate) const AUTO_LINKS_PER_NODE_PERCENT: u64 = 150;
 pub(crate) const AUTO_NODES_PER_COMPONENT: usize = 10;
@@ -100,7 +102,8 @@ pub(crate) fn auto_dense(n: usize, links: &BTreeSet<(String, String)>) -> bool {
         .collect::<BTreeSet<_>>()
         .len() as u64;
     if m * 100 >= n as u64 * AUTO_LINKS_PER_NODE_PERCENT {
-        return true;
+        // A planar area stays with the stress, which draws it with few crossings; the grid of communities does not (#398).
+        return !links_are_planar(links);
     }
     // The components: the nodes that appear in a link are joined by union-find; every other child is a component of its own.
     let mut index: BTreeMap<&str, usize> = BTreeMap::new();
@@ -133,6 +136,107 @@ pub(crate) fn auto_dense(n: usize, links: &BTreeSet<(String, String)>) -> bool {
     }
     let components = n.saturating_sub(merged);
     components * AUTO_NODES_PER_COMPONENT >= n
+}
+
+/// Whether the graph of the links is planar (provisional, #398): loops and parallel or reversed duplicates are ignored, the
+/// test runs per biconnected block with `arqlet_topology::planarity::embed` (quadratic, intended for the 100 to 500 children
+/// of an area), and a block over `3n - 6` links is refused without it. Deterministic; no randomness.
+pub(crate) fn links_are_planar(links: &BTreeSet<(String, String)>) -> bool {
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (a, b) in links {
+        for id in [a.as_str(), b.as_str()] {
+            let next = index.len();
+            index.entry(id).or_insert(next);
+        }
+    }
+    let n = index.len();
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (a, b) in links {
+        let (a, b) = (index[a.as_str()], index[b.as_str()]);
+        if a != b {
+            pairs.insert((a.min(b), a.max(b)));
+        }
+    }
+    if n >= 3 && pairs.len() > 3 * n - 6 {
+        return false;
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(a, b) in &pairs {
+        adj[a].push(b);
+        adj[b].push(a);
+    }
+    // Biconnected blocks (Tarjan, iterative); a block of at most four vertices is planar.
+    const UNSEEN: usize = usize::MAX;
+    let mut disc = vec![UNSEEN; n];
+    let mut low = vec![0usize; n];
+    let mut clock = 0usize;
+    let mut edge_stack: Vec<(usize, usize)> = Vec::new();
+    let mut blocks: Vec<Vec<(usize, usize)>> = Vec::new();
+    for root in 0..n {
+        if disc[root] != UNSEEN {
+            continue;
+        }
+        disc[root] = clock;
+        low[root] = clock;
+        clock += 1;
+        let mut call: Vec<(usize, usize, usize)> = vec![(root, 0, UNSEEN)];
+        while let Some(&(v, i, parent)) = call.last() {
+            if i < adj[v].len() {
+                call.last_mut().expect("non-empty").1 += 1;
+                let w = adj[v][i];
+                if w == parent {
+                    continue;
+                }
+                if disc[w] == UNSEEN {
+                    edge_stack.push((v, w));
+                    disc[w] = clock;
+                    low[w] = clock;
+                    clock += 1;
+                    call.push((w, 0, v));
+                } else if disc[w] < disc[v] {
+                    edge_stack.push((v, w));
+                    low[v] = low[v].min(disc[w]);
+                }
+            } else {
+                call.pop();
+                if let Some(&(p, _, _)) = call.last() {
+                    low[p] = low[p].min(low[v]);
+                    if low[v] >= disc[p] {
+                        let mut block = Vec::new();
+                        while let Some(e) = edge_stack.pop() {
+                            block.push(e);
+                            if e == (p, v) {
+                                break;
+                            }
+                        }
+                        blocks.push(block);
+                    }
+                }
+            }
+        }
+    }
+    for block in blocks {
+        let vertices: BTreeSet<usize> = block.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let k = vertices.len();
+        if k <= 4 {
+            continue;
+        }
+        if block.len() > 3 * k - 6 {
+            return false;
+        }
+        let local: BTreeMap<usize, usize> =
+            vertices.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+        let edges: Vec<(usize, usize)> =
+            block.iter().map(|&(a, b)| (local[&a], local[&b])).collect();
+        let planar = arqlet_topology::graph::Graph::from_edges(k, &edges)
+            .ok()
+            .and_then(|(g, _)| arqlet_topology::planarity::embed(&g).ok())
+            .is_some_and(|r| matches!(r, arqlet_topology::planarity::Planarity::Planar(_)));
+        if !planar {
+            return false;
+        }
+    }
+    true
 }
 
 /// Refuses an organic area above the node bound (`SPARSE_MAX_NODES` under `sparse`). Areas placed otherwise are not checked here.
@@ -2462,6 +2566,68 @@ mod tests {
             hybrid_arrange(&sparse, OrganicMethod::Auto, None, &none, 8.),
             hybrid_arrange(&sparse, OrganicMethod::None, None, &none, 8.)
         );
+    }
+
+    fn lattice(w: usize, h: usize) -> (Vec<String>, Vec<(usize, usize)>) {
+        let mut pairs = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if x + 1 < w {
+                    pairs.push((y * w + x, y * w + x + 1));
+                }
+                if y + 1 < h {
+                    pairs.push((y * w + x, (y + 1) * w + x));
+                }
+                if x + 1 < w && y + 1 < h && (x + y) % 3 == 0 {
+                    pairs.push((y * w + x, (y + 1) * w + x + 1));
+                }
+            }
+        }
+        (ids(w * h), pairs)
+    }
+
+    #[test]
+    fn auto_keeps_a_planar_lattice_on_the_stress_path() {
+        // 10x10 with diagonals: 1.7 links per child passes the density test, but the graph is planar (#398).
+        let (names, pairs) = lattice(10, 10);
+        let input = (
+            names.clone(),
+            links(&pairs, &names),
+            uniform(&names, 180., 54.),
+        );
+        let none = BTreeMap::new();
+        assert_eq!(
+            hybrid_arrange(&input, OrganicMethod::Auto, None, &none, 8.),
+            hybrid_arrange(&input, OrganicMethod::None, None, &none, 8.)
+        );
+    }
+
+    #[test]
+    fn planar_test_ignores_loops_and_parallel_edges_and_sees_a_blocked_graph() {
+        let n = 6;
+        // Two K4s joined at a vertex (not biconnected), planar; plus loops and a reversed duplicate.
+        let k4 = |o: usize| {
+            vec![
+                (o, o + 1),
+                (o, o + 2),
+                (o, o + 3),
+                (o + 1, o + 2),
+                (o + 1, o + 3),
+                (o + 2, o + 3),
+            ]
+        };
+        let mut e = k4(0);
+        e.extend(k4(3).into_iter().map(|(a, b)| (a, b)));
+        let names = ids(n + 1);
+        let mut l = links(&e, &names);
+        l.insert((names[0].clone(), names[0].clone()));
+        l.insert((names[1].clone(), names[0].clone()));
+        assert!(links_are_planar(&l));
+        // K5 is not planar.
+        let k5: Vec<(usize, usize)> = (0..5)
+            .flat_map(|a| (a + 1..5).map(move |b| (a, b)))
+            .collect();
+        assert!(!links_are_planar(&links(&k5, &names)));
     }
 
     #[cfg(feature = "benchmark-timings")]

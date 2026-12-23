@@ -125,6 +125,23 @@ impl Outline {
         }
     }
 
+    /// Provisional (#1161): whether a polyline runs inside a polygon outline, judged on points along its segments (deeper than
+    /// 1e-3). A route that leaves its own triangle from a point of the outline into the interior is no grazing end, though
+    /// `segment_enters` does not count it. False for other outlines.
+    pub fn polyline_runs_inside(&self, points: &[(f64, f64)]) -> bool {
+        matches!(self, Outline::Poly(_))
+            && points.windows(2).any(|w| {
+                (0..=40).any(|k| {
+                    let t = f64::from(k) / 40.;
+                    let (x, y) = (
+                        w[0].0 + t * (w[1].0 - w[0].0),
+                        w[0].1 + t * (w[1].1 - w[0].1),
+                    );
+                    self.classify(x, y, 1e-3) == Position::Inside
+                })
+            })
+    }
+
     /// How far the outline reaches beyond the disc with centre `(cx, cy)` and `radius`; zero when it lies inside. The farthest
     /// corner of a rectangle, or the far side of a disc, decides.
     pub fn overshoot_beyond_disc(&self, cx: f64, cy: f64, radius: f64) -> f64 {
