@@ -327,6 +327,9 @@ pub(crate) fn stage_in_place(
     if fast::removable(snapshot, patch) {
         return stage_removal_in_place(snapshot, patch);
     }
+    if fast::mixable(snapshot, patch) {
+        return stage_mixed_in_place(snapshot, patch);
+    }
     if !fast::detachable(snapshot, patch) {
         return None;
     }
@@ -377,6 +380,52 @@ pub(crate) fn stage_in_place(
 pub(crate) struct Gone {
     pub nodes: Vec<usize>,
     pub edges: Vec<usize>,
+}
+
+/// Provisional (#528): `stage_in_place` for a patch that removes and adds or changes (`fast::Detached::mixed`).
+fn stage_mixed_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(Staged, Gone)> {
+    let detached = fast::Detached::take(snapshot)?;
+    let omitted_before = snapshot.omitted_unresolved_edges;
+    let mixed = match phases::time("stage.in_place", || detached.mixed(patch, omitted_before)) {
+        Ok(mixed) => mixed,
+        Err(detached) => {
+            detached.attach(snapshot);
+            return None;
+        }
+    };
+    #[cfg(test)]
+    fast::TAKEN.with(|t| t.set(t.get() + 1));
+    let done = mixed.done;
+    snapshot.source_graph = Some(done.source.clone());
+    snapshot.structure = Some(done.structure.clone());
+    let staged = Staged {
+        edges_before: mixed.edges_before,
+        source: done.source,
+        whole: None,
+        omitted: done.omitted,
+        removed: mixed.removed,
+        structure: Some(done.structure),
+        edges_dropped: mixed.edges_dropped,
+        edges_added: patch
+            .edges
+            .iter()
+            .filter(|e| e.target.is_some())
+            .map(|e| e.id.clone())
+            .collect(),
+        nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
+        nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
+        nodes_moved: Vec::new(),
+        edges_re_ended: Vec::new(),
+        edges_changed: Vec::new(),
+        delta: None,
+    };
+    Some((
+        staged,
+        Gone {
+            nodes: mixed.nodes,
+            edges: mixed.edges,
+        },
+    ))
 }
 
 /// Provisional (#1046): `stage_in_place` for a patch that only removes (`fast::Detached::remove`).
