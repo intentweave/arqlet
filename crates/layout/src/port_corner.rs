@@ -11,7 +11,7 @@
 //! bend. Ports named by the graph (explicit), of containers and of shapes other than a rectangle stay where they are.
 use crate::port_align::{along, at, fits};
 use crate::port_spread::{try_move, Sides};
-use crate::track_uncross::conflicts;
+use crate::track_uncross::Measure;
 use arqlet_model::Snapshot;
 use arqlet_scene::geom::{dedupe, EPS};
 use arqlet_scene::metrics::{CORNER_MARGIN, PORT_GAP};
@@ -34,6 +34,8 @@ pub(crate) fn off_corners(snapshot: &mut Snapshot) -> usize {
         .enumerate()
         .map(|(i, p)| ((p.edge_id.clone(), p.endpoint.clone()), i))
         .collect();
+    let base = drawing.clone();
+    let mut measure = Measure::new(&base);
     let mut moved = 0;
     for group in groups.clone().values() {
         let Some(node) = plain.get(&ports[group[0]].node_id) else {
@@ -86,20 +88,28 @@ pub(crate) fn off_corners(snapshot: &mut Snapshot) -> usize {
             // The one nearest the interior first: no port passes another.
             for &(i, t) in wanted.iter().rev() {
                 let to = to_place(t);
-                if try_move(drawing, ports, plain, edge_index, &order, i, to)
-                    || straight(
-                        &mut Ctx {
-                            drawing,
-                            ports,
-                            plain,
-                            edge_index,
-                            groups,
-                            by_end: &by_end,
-                        },
-                        i,
-                        to,
-                    )
-                {
+                if try_move(
+                    drawing,
+                    &mut measure,
+                    ports,
+                    plain,
+                    edge_index,
+                    &order,
+                    i,
+                    to,
+                ) || straight(
+                    &mut Ctx {
+                        drawing,
+                        measure: &mut measure,
+                        ports,
+                        plain,
+                        edge_index,
+                        groups,
+                        by_end: &by_end,
+                    },
+                    i,
+                    to,
+                ) {
                     moved += 1;
                 }
             }
@@ -112,8 +122,9 @@ pub(crate) fn off_corners(snapshot: &mut Snapshot) -> usize {
     }
 }
 
-struct Ctx<'a> {
+struct Ctx<'a, 'b> {
     drawing: &'a mut arqlet_scene::metrics::Drawing,
+    measure: &'a mut Measure<'b>,
     ports: &'a mut [arqlet_model::ResolvedPort],
     plain: &'a BTreeMap<String, arqlet_scene::geom::Rect>,
     edge_index: &'a BTreeMap<String, usize>,
@@ -123,7 +134,7 @@ struct Ctx<'a> {
 
 /// Moves `port` and the port at the other end of its route to the place `to` of their sides, when the route is one straight
 /// line between the two (same place along their opposite sides) and stays one.
-fn straight(c: &mut Ctx, port: usize, to: f64) -> bool {
+fn straight(c: &mut Ctx<'_, '_>, port: usize, to: f64) -> bool {
     let p = &c.ports[port];
     let other = match (
         c.by_end.get(&(p.edge_id.clone(), "source".to_string())),
@@ -168,7 +179,7 @@ fn straight(c: &mut Ctx, port: usize, to: f64) -> bool {
         return false;
     }
     let id = c.drawing.edges[route].id.clone();
-    let Some(before) = conflicts(c.drawing, &id) else {
+    let Some(before) = c.measure.conflicts(&id) else {
         return false;
     };
     let points = vec![at(p.side, &p.position, to), at(q.side, &q.position, to)];
@@ -177,10 +188,15 @@ fn straight(c: &mut Ctx, port: usize, to: f64) -> bool {
     } else {
         (points[1].clone(), points[0].clone())
     };
-    let old = std::mem::replace(&mut c.drawing.edges[route].points, vec![first, last]);
-    let kept = conflicts(c.drawing, &id)
+    let new = vec![first, last];
+    c.measure.set(route, &new);
+    let old = std::mem::replace(&mut c.drawing.edges[route].points, new);
+    let kept = c
+        .measure
+        .conflicts(&id)
         .is_some_and(|after| after.iter().zip(&before).all(|(x, y)| x <= y));
     if !kept {
+        c.measure.set(route, &old);
         c.drawing.edges[route].points = old;
         return false;
     }
