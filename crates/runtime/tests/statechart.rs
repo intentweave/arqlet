@@ -124,14 +124,22 @@ fn every_transition_is_drawn_in_its_logical_direction_without_hits_and_the_back_
         "MEASURE statechart: crossings {} bends {} bounds {:?}",
         m.crossings, m.bends, d.scene["bounds"]
     );
-    // The scene's route diagnostics test a diamond by its box (a limit, see the specification): they name only the decision and the
-    // merge, whose routes end on the outline inside the box; the published metrics test the outline and find none.
-    for c in d.scene["conflicts"].as_array().into_iter().flatten() {
-        assert!(
-            ["decide", "merge1"].contains(&c["nodes"][0].as_str().unwrap()),
-            "{c}"
-        );
-    }
+    // The scene's route diagnostics test a diamond by its outline too (#1161): a route that ends on a corner of the decision or
+    // the merge is no route through it, and nothing else is listed.
+    assert_eq!(
+        d.scene["conflicts"].as_array().map_or(0, Vec::len),
+        0,
+        "{}",
+        d.scene["conflicts"]
+    );
+    let issues: Vec<&str> = d.snapshot["routingIssues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|i| i.contains("passes through node"))
+        .collect();
+    assert!(issues.is_empty(), "{issues:?}");
     let routes = d.scene["routes"].as_array().unwrap();
     let mut drawn: BTreeSet<String> = BTreeSet::new();
     for r in routes {
@@ -347,7 +355,13 @@ fn entry_do_and_exit_are_the_titled_rows_of_a_state() {
             .as_str()
             .unwrap()
             .to_string();
-        let mut expected = vec![label];
+        // A container draws its own title (#1161): its rows are the actions only.
+        let container = d.graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["parentId"] == id.as_str());
+        let mut expected = if container { vec![] } else { vec![label] };
         expected.extend(
             ["entry", "do", "exit"]
                 .iter()
@@ -432,6 +446,131 @@ fn transition_labels_are_placed_off_every_state() {
             assert!(
                 !hit(rect(&a["bounds"]), rect(&b["bounds"])),
                 "labels {} and {} overlap",
+                a["id"],
+                b["id"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_composite_state_shows_its_rows_under_its_title_and_no_member_overlaps_them() {
+    let d = draw();
+    let node = d.scene["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "processing")
+        .unwrap();
+    assert_eq!(node["container"], true);
+    let labels: Vec<&str> = node["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["entry / startBatch", "exit / closeBatch"]);
+    let outer = node_rect(&d, "processing");
+    let rows: Vec<_> = node["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| rect(&r["bounds"]))
+        .collect();
+    for r in &rows {
+        // Inside the box, under the title row (the viewer draws the title in the first 36 units).
+        assert!(r.0 >= outer.0 && r.2 <= outer.2 && r.3 <= outer.3, "{r:?}");
+        assert!(
+            r.1 >= outer.1 + 36. - 1e-6,
+            "{r:?} under the title of {outer:?}"
+        );
+    }
+    // Every member lies inside the state and below the last row; the lane labels are drawn in the bands, which start there too.
+    let below = rows.iter().map(|r| r.3).fold(0., f64::max);
+    for n in d.scene["nodes"].as_array().unwrap() {
+        if parent_of(&d, n["id"].as_str().unwrap()) == Some("processing") {
+            let b = rect(&n["bounds"]);
+            assert!(b.1 >= below - 1e-6, "{} overlaps the rows: {b:?}", n["id"]);
+        }
+    }
+    // The same graph without the rows has the same members in the same order: the rows only add room above them.
+    let mut options = fixture("state-machine.options.json");
+    options["nodeRows"]
+        .as_object_mut()
+        .unwrap()
+        .remove("processing");
+    let plain = draw_with(options);
+    assert!(
+        node_rect(&d, "processing").3 - node_rect(&d, "processing").1
+            > node_rect(&plain, "processing").3 - node_rect(&plain, "processing").1
+    );
+}
+
+/// A transition label wider than a very short edge (adjacent states in a fan) widens the channel between their layers (#1161,
+/// `labelRoom`): every label is drawn, on no state and on no other label. Without the option the same graph omits labels.
+fn fan(label_room: bool) -> Value {
+    let ids = ["a", "b1", "b2", "b3", "b4", "c"];
+    let nodes: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"id": id, "kind": "state", "label": id, "parentId": null}))
+        .collect();
+    let mut edges = Vec::new();
+    let mut labels = serde_json::Map::new();
+    for b in ["b1", "b2", "b3", "b4"] {
+        for (s, t) in [("a", b), (b, "c")] {
+            let id = format!("{s}{t}");
+            edges.push(json!({"id": id, "kind": "transition", "source": s, "target": t}));
+            labels.insert(id, json!({"text": "t", "width": 200, "height": 18}));
+        }
+    }
+    let size = json!({"width": 80, "height": 40});
+    let sizes: serde_json::Map<String, Value> = ids
+        .iter()
+        .map(|id| (id.to_string(), size.clone()))
+        .collect();
+    let graph = json!({"defaultDirection": "lr", "nodes": nodes, "edges": edges});
+    let mut options = json!({"nodeSizes": sizes, "edgeLabels": labels});
+    if label_room {
+        options["labelRoom"] = json!(true);
+    }
+    let imported = call(json!({"op": "import", "graph": graph, "limit": 50, "options": options}));
+    assert_eq!(imported["ok"], true, "{imported}");
+    let scene = call(json!({"op": "scene", "snapshot": imported["snapshot"]}));
+    scene["scene"].clone()
+}
+
+#[test]
+fn a_label_wider_than_a_short_edge_is_drawn_off_the_states_and_the_other_labels() {
+    assert!(
+        fan(false).get("labelsOmitted").is_some(),
+        "the case no longer omits labels without the option: pick a harder one"
+    );
+    let scene = fan(true);
+    assert!(
+        scene.get("labelsOmitted").is_none(),
+        "{}",
+        scene["labelsOmitted"]
+    );
+    let labels = scene["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 8, "{labels:?}");
+    let hit = |a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)| {
+        a.0 < b.2 - 0.5 && b.0 < a.2 - 0.5 && a.1 < b.3 - 0.5 && b.1 < a.3 - 0.5
+    };
+    for l in labels {
+        for n in scene["nodes"].as_array().unwrap() {
+            assert!(
+                !hit(rect(&l["bounds"]), rect(&n["bounds"])),
+                "label {} on {}",
+                l["id"],
+                n["id"]
+            );
+        }
+    }
+    for (i, a) in labels.iter().enumerate() {
+        for b in &labels[i + 1..] {
+            assert!(
+                !hit(rect(&a["bounds"]), rect(&b["bounds"])),
+                "{} and {}",
                 a["id"],
                 b["id"]
             );

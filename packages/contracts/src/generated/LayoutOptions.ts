@@ -135,6 +135,12 @@ nodeNames?: { [key in string]: NodeName },
  */
 orientationBackEdges?: boolean,
 /**
+ * Provisional (#1161, off): a channel between two ranks is at least as wide as the widest label of the edges that run from one
+ * rank to the next (the label's extent along the flow and the routing clearance on both sides), so that a transition text
+ * wider than a short edge is placed in the channel and not omitted. Omitted when off, so default output does not change.
+ */
+labelRoom?: boolean,
+/**
  * Extra room, in layout units, for an edge that leaves a node and returns to it. Zero keeps the standard loop.
  */
 selfLoopClearance?: number,

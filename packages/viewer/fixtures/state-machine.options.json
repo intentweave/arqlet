@@ -1,5 +1,6 @@
 {
  "markBackEdges": true,
+ "labelRoom": true,
  "layerHints": {
   "order.init": "first",
   "pay.init": "first",
@@ -124,6 +125,20 @@
    {
     "id": "do",
     "label": "do / reserveItems",
+    "width": 123,
+    "height": 18
+   }
+  ],
+  "processing": [
+   {
+    "id": "entry",
+    "label": "entry / startBatch",
+    "width": 129,
+    "height": 18
+   },
+   {
+    "id": "exit",
+    "label": "exit / closeBatch",
     "width": 123,
     "height": 18
    }

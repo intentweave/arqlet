@@ -32,6 +32,7 @@ pub(crate) fn align_borders(
     plans: &mut LayeredPlans,
     track: f64,
     inside_only: bool,
+    rows: &BTreeMap<String, Vec<arqlet_model::Row>>,
 ) -> usize {
     let parent: BTreeMap<&str, &str> = graph
         .nodes
@@ -77,7 +78,7 @@ pub(crate) fn align_borders(
         let margin = if vertical {
             24.
         } else {
-            crate::header_of(Some(container.as_str()))
+            crate::header_of(Some(container.as_str()), rows)
         };
         // Where the frames of the two areas lie: the same for every border node of the container.
         let outer_origin = if area == "<root>" {
@@ -387,7 +388,10 @@ mod tests {
     #[test]
     fn a_border_node_takes_the_outside_lane_when_both_sides_change_lane() {
         let (graph, boxes, mut plans) = case(false);
-        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6., false), 1);
+        assert_eq!(
+            align_borders(&graph, &boxes, &mut plans, 6., false, &BTreeMap::new()),
+            1
+        );
         // The outside lane 120, in the frame of `c` (from 50), less half the node.
         assert_eq!(plans["c"].dummies["in-e"].x, 67.);
     }
@@ -396,14 +400,20 @@ mod tests {
     fn a_border_node_keeps_its_place_when_its_rank_has_no_room() {
         let (graph, boxes, mut plans) = case(true);
         // `in-f` at 70 leaves `in-e` room up to 64: neither lane fits, and `in-f` has no chain inside.
-        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6., false), 0);
+        assert_eq!(
+            align_borders(&graph, &boxes, &mut plans, 6., false, &BTreeMap::new()),
+            0
+        );
         assert_eq!(plans["c"].dummies["in-e"].x, 20.);
     }
 
     #[test]
     fn with_a_stand_in_outside_a_border_node_follows_its_inside_neighbour_only() {
         let (graph, boxes, mut plans) = case(false);
-        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6., true), 1);
+        assert_eq!(
+            align_borders(&graph, &boxes, &mut plans, 6., true, &BTreeMap::new()),
+            1
+        );
         // The inside lane 170, in the frame of `c` (from 50), less half the node.
         assert_eq!(plans["c"].dummies["in-e"].x, 117.);
     }
