@@ -76,7 +76,7 @@ pub(crate) fn check_option_rows(
     whole: &Graph,
     options: &arqlet_model::LayoutOptions,
 ) -> Result<(), String> {
-    if options.node_rows.is_empty() {
+    if options.node_rows.is_empty() && options.folded_compartments.is_empty() {
         return Ok(());
     }
     let ids: BTreeSet<&str> = whole.nodes.iter().map(|n| n.id.as_str()).collect();
@@ -105,7 +105,7 @@ pub(crate) fn check_snapshot_rows(
     snapshot: &Snapshot,
     options: &arqlet_model::LayoutOptions,
 ) -> Result<(), String> {
-    if options.node_rows.is_empty() {
+    if options.node_rows.is_empty() && options.folded_compartments.is_empty() {
         return Ok(());
     }
     let ids = whole_ids(snapshot);
@@ -118,6 +118,7 @@ fn check_option_rows_in(
 ) -> Result<(), String> {
     let rows: BTreeSet<&str> = options.node_rows.keys().map(String::as_str).collect();
     check_known(known, &rows)?;
+    arqlet_layout::check_folded_compartments(options)?;
     // The rows of a node that is not shown are looked at by the layout when it is; refuse a bad one now, with the call.
     for (node, list) in &options.node_rows {
         let mut seen = BTreeSet::new();
