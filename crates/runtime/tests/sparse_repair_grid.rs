@@ -172,7 +172,8 @@ fn a_view_over_the_grid_bound_has_no_route_through_a_box_with_the_sparse_repair_
     let (before, after) = (inspect(&off), inspect(&on));
     // Measured on the release build: 131 routes through boxes without the option before #1146, 0 with it (11 with the first
     // version of the option, which gave up on touching boxes and on ports closer than a stub to a neighbour). Since #1146 the
-    // sparse grid is also the last means without the option, for a route the windows found no way for.
+    // sparse grid is also the last means without the option in a view with containers (this one has), for a route the
+    // windows found no way for.
     assert_eq!(before.through, 0, "routes through boxes by default");
     assert_eq!(after.through, 0, "routes through boxes with the option");
     // Every edge has a route from its source's box to its target's box, in that direction.

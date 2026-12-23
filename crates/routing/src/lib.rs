@@ -704,6 +704,11 @@ pub struct Params {
     /// the whole view (`sparse_lines`) is searched, with a cost per bend. Off by default: it changes the routes of views
     /// over the limit.
     pub sparse_grid: bool,
+    /// Provisional (#1146): without `sparse_grid`, the sparse grid is the last means for a route the windows found no way
+    /// for. Set by the repair for a view with containers (organic areas with groups above about 100 nodes kept routes
+    /// through other containers' contents); a view without containers keeps the windows only, because there the detours
+    /// cost many crossings (`sparseRepairGrid` switches the sparse grid on for it, first), until a single pass (#398) does better.
+    pub sparse_last: bool,
 }
 impl Default for Params {
     fn default() -> Self {
@@ -715,6 +720,7 @@ impl Default for Params {
             rail_offset: 12.,
             own_clearance: 0.,
             sparse_grid: false,
+            sparse_last: false,
         }
     }
 }
@@ -2709,6 +2715,10 @@ fn repair_raw(
 ) -> Vec<Route> {
     let edges: BTreeMap<_, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
     let info = parent_map(graph);
+    let params = Params {
+        sparse_last: graph.nodes.iter().any(|n| n.parent_id.is_some()),
+        ..params
+    };
     // The boxes in id order with their shapes, looked up once for all routes.
     let all: Vec<(&str, &Rect, NodeShape)> = rects
         .iter()
@@ -3171,13 +3181,13 @@ fn grid_route_search(
             return Some(found);
         }
     }
-    // Provisional (#1146): a route the windows found no way for gets the sparse grid as a last means, as with the option it
-    // gets it first. Without this, such a route kept its shape through the boxes (organic areas with containers above about
-    // 100 nodes). Routes the windows found a way for are unchanged.
-    if params.sparse_grid {
-        None
-    } else {
+    // Provisional (#1146): in a view with containers (`sparse_last`), a route the windows found no way for gets the sparse
+    // grid as a last means, as with the option it gets it first. Without this, such a route kept its shape through the boxes
+    // (organic areas with containers above about 100 nodes). Routes the windows found a way for are unchanged.
+    if !params.sparse_grid && params.sparse_last {
         sparse(counters)
+    } else {
+        None
     }
 }
 
@@ -3733,9 +3743,15 @@ mod tests {
         let obstacles: Vec<&Outline> = outlines.iter().collect();
         let original = r(&[(10., 5.), (16., 5.), (94., 5.), (100., 5.)]);
         let mut counters = channel::SearchCounters::default();
-        // Without the option the sparse grid is the last means (#1146): the same way, after the windows found none.
+        // Without the option the sparse grid is the last means in a view with containers (#1146): the same way, after the
+        // windows found none; without containers nothing is found.
+        assert!(grid_route(&original, &obstacles, &[], Params::default(), &mut counters).is_none());
         let mut last = channel::SearchCounters::default();
-        let without = grid_route(&original, &obstacles, &[], Params::default(), &mut last);
+        let last_means = Params {
+            sparse_last: true,
+            ..Params::default()
+        };
+        let without = grid_route(&original, &obstacles, &[], last_means, &mut last);
         assert_eq!((last.sparse_grids, last.windowed_grids), (1, 0));
         let params = Params {
             sparse_grid: true,
@@ -3855,20 +3871,26 @@ mod tests {
         let own: Vec<bool> = (0..obstacles.len()).map(|i| i < 2).collect();
         let original = r(&[(10., 5.), (16., 5.), (94., 5.), (100., 5.)]);
         let mut counters = channel::SearchCounters::default();
-        let without = grid_route(
+        assert!(grid_route(
             &original,
             &obstacles,
             &own,
             Params::default(),
-            &mut counters,
-        );
+            &mut counters
+        )
+        .is_none());
+        let last_means = Params {
+            sparse_last: true,
+            ..Params::default()
+        };
+        let without = grid_route(&original, &obstacles, &own, last_means, &mut counters);
         let params = Params {
             sparse_grid: true,
             ..Params::default()
         };
         let found = grid_route(&original, &obstacles, &own, params, &mut counters)
             .expect("a stub shorter than the gap");
-        // Without the option the sparse grid is the last means (#1146): the same route.
+        // Without the option the sparse grid is the last means in a view with containers (#1146): the same route.
         assert_eq!(without.map(|r| r.points), Some(found.points.clone()));
         orthogonal_and_free(&found, &obstacles);
         assert_eq!(found.points.first(), original.points.first());

@@ -36,17 +36,21 @@ Crossings fall (the objective that ranks before bends); bends rise by 9 % and 5 
 The option `sparseRepairGrid` used from the start gives fewer bends still (200: 0 hits, 1126 crossings, 1135 bends; 300: 0, 3081,
 1721) but changes every view over the bound; not taken here.
 
-## Organic without groups (default output changed)
+## Organic without groups (behind the option, owner decision 2026-12-23)
+
+Measured with the last means on every view (the first version of this change). The merged version takes it only in a view with
+containers (`Params::sparse_last`, set by the repair from the graph); without containers the default output is unchanged, and
+`sparseRepairGrid: true` gives the sparse grid (first) where a host wants 0 hits at this cost, until a single pass for organic (#398).
 
 | nodes | build | import ms | hits | invalid | crossings | bends |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | 100 | before / after | 50 / 47 | 7 | 6 | 119 | 720 |
 | 200 | before | 344 | 191 | 87 | 661 | 1256 |
-| 200 | after | 316 | 0 | 0 | 1814 | 1837 |
+| 200 | last means | 316 | 0 | 0 | 1814 | 1837 |
 | 300 | before | 1235 | 1526 | 263 | 2231 | 2102 |
-| 300 | after | 1338 | 1033 | 168 | 2649 | 2399 |
+| 300 | last means | 1338 | 1033 | 168 | 2649 | 2399 |
 
-Hits rank before crossings in the objectives, so this is better by that order; but the drawing at 300 nodes still has hits (the
+Crossings nearly triple at 200 nodes, so this is not the default here; also the drawing at 300 nodes still has hits (the
 sparse grid is over its cell limit or finds none) and the 7 hits at 100 nodes have another cause. Not addressed here.
 
 ## Checks
