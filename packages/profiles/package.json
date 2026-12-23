@@ -1,0 +1,16 @@
+{
+  "name": "@arqlet/profiles",
+  "version": "0.20.0",
+  "private": true,
+  "description": "Notation profiles (ADR 0061): data that turns a graph of a known kind into the import request and the style sheet for it. The first profile is `state-machine`. No engine code, no dependencies. Provisional, unpublished.",
+  "license": "(MIT OR Apache-2.0)",
+  "author": "Benjamin Becker",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {"types": "./index.d.ts", "default": "./index.js"},
+    "./state-machine.json": "./profiles/state-machine.json"
+  },
+  "files": ["index.js", "index.d.ts", "profiles", "README.md"],
+  "scripts": {"test": "node --test"}
+}
