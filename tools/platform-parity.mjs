@@ -338,6 +338,25 @@ for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100
   const bundled = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push([`scene of ${name}, port bundles`, {op: 'scene', snapshot: bundled}]);
 }
+// Junction detours (#1137, `trunks: "ports"`): a block diagram of declared ports in an expanded container, where nets used to leave
+// a junction away from their target; the drawing and the scene (with its `junctionDetours` count) must be the same natively and in WASM.
+{
+  const edges = [['e0', 10, 7], ['e1', 11, 2], ['e2', 3, 6], ['e3', 11, 7], ['e5', 8, 13], ['e6', 11, 2], ['e7', 2, 10], ['e8', 11, 1],
+    ['e9', 11, 3], ['e10', 5, 11], ['e11', 11, 7], ['e12', 3, 5], ['e13', 11, 4], ['e14', 5, 11], ['e15', 10, 9], ['e16', 6, 13],
+    ['e17', 2, 8], ['e18', 7, 2], ['e19', 10, 13], ['e20', 10, 8], ['e21', 8, 7], ['e22', 6, 4], ['e23', 13, 0]];
+  const ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13];
+  const diagram = {
+    defaultDirection: 'lr',
+    nodes: [{id: 'box', kind: 'group', label: 'box', parentId: null}, ...ids.map(i => ({id: `n${i}`, kind: 'block', label: `n${i}`, parentId: 'box'}))],
+    edges: edges.map(([id, s, t]) => ({id, kind: 'signal', source: `n${s}`, target: `n${t}`})),
+    ports: ids.flatMap(i => [{id: `n${i}.o`, nodeId: `n${i}`, side: 'right', offset: 0.5}, {id: `n${i}.i`, nodeId: `n${i}`, side: 'left', offset: 0.5}]),
+    edgePorts: edges.map(([id, s, t]) => ({edgeId: id, sourcePort: `n${s}.o`, targetPort: `n${t}.i`})),
+  };
+  const request = {op: 'import', graph: diagram, limit: 100, options: {trunks: 'ports'}};
+  requests.push(['import junction detours', request]);
+  const drawn = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['scene of junction detours', {op: 'scene', snapshot: drawn}]);
+}
 // Node shapes (#771): triangles of every apex, a polygon and a circle with ports on their outlines (explicit and automatic),
 // and the routes that end there, drawn and read as a scene, must be the same natively and in WASM (the outlines use portable math).
 for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 'tb', 'orthogonal'], ['left', 'tb', 'straight'], ['down', 'lr', 'straight']]) {

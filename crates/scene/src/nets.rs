@@ -59,6 +59,120 @@ pub struct SceneNetEdge {
     pub branches: Vec<usize>,
 }
 
+/// Provisional (#1137): the edges of `nets` that run away from their target's row and back although a way straight on was free.
+/// An edge counts when it runs on ahead (its first segment and its ends lie the same way along the axis of that segment, so
+/// it is no feedback edge, which goes round by nature), its way across that axis is longer than the distance across, and
+/// one of three ways without that excess (an L either way, or a Z across the middle) passes no leaf node but its two ends.
+/// The edge must share a line with another edge of its net, and run away on a line of its own after that. An edge counts once.
+pub(crate) fn junction_detours(
+    nets: &[SceneNet],
+    nodes: &[crate::scene::SceneNode],
+    routes: &[SceneRoute],
+) -> usize {
+    let ends: BTreeMap<&str, (&str, &str)> = routes
+        .iter()
+        .map(|r| (r.id.as_str(), (r.source.as_str(), r.target.as_str())))
+        .collect();
+    let mut counted: BTreeSet<&str> = BTreeSet::new();
+    for (n, e) in nets
+        .iter()
+        .flat_map(|n| n.edges.iter().map(move |e| (n, e)))
+    {
+        let mut path: Vec<&Point> = n.trunk.iter().collect();
+        for &b in &e.branches {
+            path.extend(n.branches[b].points.iter());
+        }
+        path.dedup_by(|a, b| (a.x - b.x).abs() < EPS && (a.y - b.y).abs() < EPS);
+        let (Some(first), Some(last)) = (path.first(), path.last()) else {
+            continue;
+        };
+        let Some(step) = path
+            .windows(2)
+            .find(|w| (w[0].x - w[1].x).abs() > EPS || (w[0].y - w[1].y).abs() > EPS)
+        else {
+            continue;
+        };
+        let along_x = (step[0].x - step[1].x).abs() > (step[0].y - step[1].y).abs();
+        // The point of a coordinate pair (along the flow, across it).
+        let at = |a: f64, c: f64| {
+            if along_x {
+                Point { x: a, y: c }
+            } else {
+                Point { x: c, y: a }
+            }
+        };
+        let (along, across): (fn(&Point) -> f64, fn(&Point) -> f64) = if along_x {
+            (|p| p.x, |p| p.y)
+        } else {
+            (|p| p.y, |p| p.x)
+        };
+        let forward = (along(step[1]) - along(step[0])) * (along(last) - along(first)) > 0.;
+        let run: f64 = path
+            .windows(2)
+            .map(|w| (across(w[0]) - across(w[1])).abs())
+            .sum();
+        if !forward || run <= (across(first) - across(last)).abs() + EPS {
+            continue;
+        }
+        // The net's part in it: the edge shares a line with another edge of its net, and runs away from the target's row on
+        // a line of its own after that (a branch that leaves its junction the wrong way).
+        let mut lines: Vec<(bool, &[Point])> = Vec::new();
+        if n.edges.len() > 1 && n.trunk.len() > 1 {
+            lines.push((true, &n.trunk));
+        }
+        lines.extend(e.branches.iter().map(|&b| {
+            let b = &n.branches[b];
+            (b.edges.len() > 1, b.points.as_slice())
+        }));
+        let Some(joined) = lines.iter().position(|l| l.0) else {
+            continue;
+        };
+        let away = lines[joined..].iter().filter(|l| !l.0).any(|(_, line)| {
+            line.windows(2).any(|w| {
+                let (from, by) = (across(&w[0]), across(&w[1]) - across(&w[0]));
+                by.abs() > EPS && by * (across(last) - from) < 0.
+            })
+        });
+        if !away {
+            continue;
+        }
+        let Some(&(from, to)) = ends.get(e.edge.as_str()) else {
+            continue;
+        };
+        let (a0, a1, c0, c1) = (along(first), along(last), across(first), across(last));
+        let mid = (a0 + a1) / 2.;
+        let free = [
+            [at(a0, c0), at(a1, c0), at(a1, c1)],
+            [at(a0, c0), at(a0, c1), at(a1, c1)],
+            [at(a0, c0), at(mid, c0), at(mid, c1)],
+        ]
+        .iter()
+        .enumerate()
+        .any(|(k, way)| {
+            let mut way = way.to_vec();
+            if k == 2 {
+                way.push(at(a1, c1));
+            }
+            way.windows(2).all(|w| {
+                !nodes.iter().any(|node| {
+                    let r = &node.bounds;
+                    !node.container
+                        && node.node.id != from
+                        && node.node.id != to
+                        && w[0].x.max(w[1].x) > r.x + 1.
+                        && w[0].x.min(w[1].x) < r.x + r.width - 1.
+                        && w[0].y.max(w[1].y) > r.y + 1.
+                        && w[0].y.min(w[1].y) < r.y + r.height - 1.
+                })
+            })
+        });
+        if free {
+            counted.insert(e.edge.as_str());
+        }
+    }
+    counted.len()
+}
+
 type Key = (i64, i64);
 
 fn key(p: &Point) -> Key {

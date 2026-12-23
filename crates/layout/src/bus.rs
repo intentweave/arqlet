@@ -442,7 +442,7 @@ pub(crate) fn draw_buses(
         if (bus.id.starts_with("net:") || bus.id.starts_with("netin:"))
             && !graph.buses.iter().any(|b| b.id == bus.id)
         {
-            let cost = |form: &[(usize, usize, Vec<Point>)]| -> (usize, usize) {
+            let cost = |form: &[(usize, usize, Vec<Point>)]| -> (usize, usize, usize) {
                 let drawn: Vec<&[Point]> = members
                     .iter()
                     .map(|&i| {
@@ -464,16 +464,34 @@ pub(crate) fn draw_buses(
                         .map(|(o, _)| crossings(p, &o.points))
                         .sum::<usize>();
                 }
-                (bends, crossed)
+                // A member that rides a lane farther out (#1018) runs out and back by up to two tracks each way: that is the
+                // price of sharing the line and stays; more is a detour.
+                let slack = merge.map_or(0., |track| 4. * track);
+                // Junction detours (#1137): members whose way through the net is longer than their own route (a branch that
+                // leaves its junction away from its target); the routes are orthogonal.
+                let longer = members
+                    .iter()
+                    .filter(|&&i| {
+                        form.iter().find(|k| k.1 == i).is_some_and(|k| {
+                            // The shared port may lie away from the member's own end (automatic ports): that move along the
+                            // side is allowed, whatever it adds in length.
+                            let own = &routes[i].points;
+                            let end = if from_source { own.first() } else { own.last() };
+                            let shift = end.map_or(0., |e| manhattan(&[e.clone(), k.2[0].clone()]));
+                            manhattan(&tidy(k.2.clone())) > manhattan(own) + shift + slack + EPS
+                        })
+                    })
+                    .count();
+                (bends, crossed, longer)
             };
             let before = cost(&[]);
-            let fits = |c: (usize, usize)| c.0 <= before.0 && c.1 <= before.1;
+            let fits = |c: (usize, usize, usize)| c.0 <= before.0 && c.1 <= before.1 && c.2 == 0;
             if !fits(cost(&kept)) {
                 if fits(cost(&without_rides)) {
                     kept = without_rides;
                 } else {
                     diagnostics.push(format!(
-                        "Bus {}: drawn apart (the shared way would add a bend or a crossing)",
+                        "Bus {}: drawn apart (the shared way would add a bend, a crossing or a detour)",
                         bus.id
                     ));
                     continue;
@@ -1107,6 +1125,13 @@ fn backbone(
         routes[i].points = tidy(all);
     }
     diagnostics
+}
+
+/// The length of an orthogonal polyline.
+fn manhattan(p: &[Point]) -> f64 {
+    p.windows(2)
+        .map(|w| (w[0].x - w[1].x).abs() + (w[0].y - w[1].y).abs())
+        .sum()
 }
 
 /// The proper crossings of two orthogonal polylines: a horizontal and a vertical segment that pass through each other's
