@@ -353,6 +353,18 @@ logarithmic, at most 9; the default width stops growing at a weight of 7). A sta
 (a count as the edge's `weight`), `defaultDirection: "lr"` or `"tb"`, `markBackEdges: true` and that preset. Lanes by a field, fork and
 join bars and a rank from a time field are not built (see the issue).
 
+### Keep the edge id table for the first write (`expectWrites`)
+
+Provisional (#528): `options.expectWrites: true` (default `false`, omitted from serialized options) tells the engine that the host will
+write to this session in place. Import then keeps the table of the edge ids that validation built (13 bytes an edge at 180k edges, 19
+at 2.2M, held from import on) in the structure's patch cache, so the first write does not hash every edge id again (about 5 MB less
+allocation at 180k edges and 6 to 13 % fewer instructions of that write; `benchmarks/results/edge-table-528-20261222.md`). Without
+it, import drops the table as before and the first write builds it, so a session that never writes holds nothing for it. The table is
+kept only when the import selects by the first view (an abstracting view with a `limit` below the node count), keeps every node and
+dropped no unresolved edge; otherwise the first write builds it either way. It changes no answer or state. It is a layout option
+and travels with the snapshot's `options` (a session exported and imported again keeps it); the kept table itself is never
+exported.
+
 ### One label per bundle, labels switched on in place
 
 Provisional (#1040): `options.bundleLabels: true` (default `false`, omitted from serialized options) gives one label per bundle of

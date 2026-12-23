@@ -402,6 +402,10 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
   requests.push(['import bundleLabels', {op: 'import', graph: bundled, limit: 100, options: {edgeLabels: specs, bundleLabels: true}}],
     ['configure labels keepBoxes', {op: 'configure', ...on({options: {keepBoxes: true, edgeLabels: specs, bundleLabels: true}})}],
     ['configure keepBoxes refused', {op: 'configure', ...on({options: {keepBoxes: true, direction: 'right'}})}]);
+  // The host says it will write (#528, provisional): the option travels with the snapshot, and an add on it answers as on the default one.
+  const expecting = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['import expectWrites', {op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}],
+    ['add after import expectWrites', {op: 'add', snapshot: expecting, expectedRevision: expecting.revision, sourceId: 'a', label: 'w'}]);
 }
 // The root strategy switch of a layered snapshot to `octilinear` with the aspect option (#717), and a stale switch refused.
 {

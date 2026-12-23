@@ -49,6 +49,13 @@ configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in st
  */
 bundleLabels: boolean,
 /**
+ * Provisional (#528): the host says it will write (edit in place) to this session. Import then keeps the table of the
+ * edge ids that validation built (13 to 19 bytes per edge held from import on), so that the first write does not hash
+ * every edge id again; without it import drops the table and the first write builds it. It changes no answer: only what
+ * is held and when it is made. Off by default (omitted), so every serialized snapshot is unchanged.
+ */
+expectWrites: boolean,
+/**
  * Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
  * before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
  * self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only

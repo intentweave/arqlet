@@ -31,6 +31,12 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// Tests (#528): how many times a patch cache made the edge table by hashing the edge ids, not taking the one import kept.
+    pub(crate) static DERIVED_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// Tests: the next in-place patch of this thread is refused once its graph is edited, as a failed layout would.
     pub(crate) static REFUSE_AFTER_EDIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -513,14 +519,21 @@ impl Detached {
         if self.cache.as_ref().is_some_and(PatchCache::counts_made) {
             return;
         }
-        // A cache with the projection only (a patch beside the published revision made it) keeps its projection.
-        let projection = self.cache.take().and_then(|c| c.projection);
+        // A cache with the projection only (a patch beside the published revision made it) keeps its projection; one with the
+        // edge table only (#528: import kept the table validation built) keeps that, which is the table of these edges by
+        // position (it was made for this very list, and every later change updates it as it does a table made here).
+        let (projection, kept) = match self.cache.take() {
+            Some(c) => (c.projection, c.edge_table),
+            None => (None, None),
+        };
         let real = self.graph.nodes.len();
         let clusters = self.view.as_ref().map_or(0, |v| v.nodes.len() - real);
         let mut cache = PatchCache {
-            edge_table: Some(
-                Table::first(self.graph.edges.len(), |p| self.graph.edges[p].id.as_str()).0,
-            ),
+            edge_table: Some(kept.unwrap_or_else(|| {
+                #[cfg(test)]
+                DERIVED_TABLES.with(|t| t.set(t.get() + 1));
+                Table::first(self.graph.edges.len(), |p| self.graph.edges[p].id.as_str()).0
+            })),
             children: vec![0; real],
             root_children: 0,
             degree: vec![0; real],
