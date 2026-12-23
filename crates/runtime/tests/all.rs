@@ -197,6 +197,8 @@ mod interactive_continuation;
 mod isolated_grid_from;
 #[path = "join.rs"]
 mod join;
+#[path = "junction_detours.rs"]
+mod junction_detours;
 #[path = "lane_collapse.rs"]
 mod lane_collapse;
 #[path = "lanes.rs"]

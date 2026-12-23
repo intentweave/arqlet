@@ -235,6 +235,16 @@ pub(crate) fn uncross_tracks(snapshot: &mut Snapshot) -> usize {
         return 0;
     }
     let mut drawing = crate::published_drawing(snapshot);
+    // The members of an inferred net count like any other routes (#1137; explicit buses and fans stay as they were): a net is
+    // drawn after this pass, and only where it adds no detour. Counting their crossings as free let an exchange stand that
+    // made a route run up and back, which the net, drawn apart again, could not undo; so the pass is the same with `trunks`
+    // on and off.
+    drawing.buses = snapshot
+        .graph
+        .effective_buses()
+        .iter()
+        .map(|b| b.edges.clone())
+        .collect();
     let mut at_node: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, e) in drawing.edges.iter().enumerate() {
         if e.source == e.target || orientations(&e.points).is_none_or(|o| o.len() < 3) {
