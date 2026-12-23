@@ -1,0 +1,11 @@
+{
+  "note": "Shards of the Rust tests in CI (#1128; tools/ci-shard.mjs, tools/ci-shard.test.mjs checks the lists against crates/runtime/tests/all.rs). `runtime` maps a shard to the modules of the runtime's integration tests (crates/runtime/tests/all.rs) it runs; `[\"*\"]` (one shard only) runs every module no other shard lists, so a new test module needs no entry here; the shard `rest` runs every other test binary and needs no list. Balance, measured 2026-12-22 from the log of a green run of main (run 51100011999, job rust-test, ci-test profile, 4 threads): the log stamps each test's completion; libtest starts the tests in name order, so a test started when an earlier one finished, which gives every test's duration. all.rs took 845 s wall and 3167 thread-seconds: local_toggle 1851 (26 tests, 8 of them over 60 s), binary_compact 339, chunked_seal 265, import_stream 196, all other modules together 516. A shard cannot be shorter than its thread-seconds / 4, so local_toggle alone is runtime-1 (about 460 s) and the other modules are runtime-2 (about 330 s); `rest` (the runtime's own unit tests, 400 s, and every other test binary, about 115 s) is the longest shard. Re-measure after #1125 shortens local_toggle, and when a module that takes minutes is added.",
+  "runtime": {
+    "runtime-1": [
+      "local_toggle"
+    ],
+    "runtime-2": [
+      "*"
+    ]
+  }
+}

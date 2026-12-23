@@ -1992,6 +1992,500 @@
         1
       ],
       "fragment": "force"
+    },
+    {
+      "id": "diagram-types",
+      "title": "Diagram types",
+      "dataset": "diagram-types",
+      "provisional": true,
+      "caption": "Three diagram types on the one layered engine, each with a style preset of the viewer: a call graph, a rule dependency graph with findings, and a cause-effect graph with its decision table.",
+      "limits": "Provisional throughout. The call graph is the static form only: no lanes by a field, no fork and join bars, no rank from time (#1003). Its parameters, namespace, async flag and call counts are data the page gives; the engine reads only the sizes of their rows, nothing is measured from code, the sizes of the rows are written into the request (the engine measures no text), and calls attach to the box, not to a row. In the rule graph the findings come from the host, here two queries; binding a style to a query result and the analysis itself are not built (#1008). The cause-effect table is given by the host and nothing is evaluated; there is no negation circle and no link between a table column and the drawing (#1006). The presets are drawn for a dark surface, and the page keeps the text of their dark boxes light on a light section.",
+      "doc": "packages/viewer/README.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph.graphs.calls"
+          },
+          "limit": 100,
+          "options": {
+            "edgeLabels": {
+              "c1": {
+                "text": "1",
+                "width": 15,
+                "height": 23,
+                "anchor": true
+              },
+              "c2": {
+                "text": "1",
+                "width": 15,
+                "height": 23,
+                "anchor": true
+              },
+              "c3": {
+                "text": "1",
+                "width": 15,
+                "height": 23,
+                "anchor": true
+              },
+              "c4": {
+                "text": "3",
+                "width": 15,
+                "height": 23,
+                "anchor": true
+              },
+              "c5": {
+                "text": "900",
+                "width": 29,
+                "height": 23,
+                "anchor": true
+              },
+              "c6": {
+                "text": "900",
+                "width": 29,
+                "height": 23,
+                "anchor": true
+              },
+              "c7": {
+                "text": "14",
+                "width": 22,
+                "height": 23,
+                "anchor": true
+              },
+              "c8": {
+                "text": "1",
+                "width": 15,
+                "height": 23,
+                "anchor": true
+              },
+              "c9": {
+                "text": "240",
+                "width": 29,
+                "height": 23,
+                "anchor": true
+              },
+              "c10": {
+                "text": "220",
+                "width": 29,
+                "height": 23,
+                "anchor": true
+              },
+              "c11": {
+                "text": "35",
+                "width": 22,
+                "height": 23,
+                "anchor": true
+              },
+              "c12": {
+                "text": "60",
+                "width": 22,
+                "height": 23,
+                "anchor": true
+              },
+              "c13": {
+                "text": "40",
+                "width": 22,
+                "height": 23,
+                "anchor": true
+              },
+              "c14": {
+                "text": "3",
+                "width": 15,
+                "height": 23,
+                "anchor": true
+              }
+            },
+            "markBackEdges": true,
+            "nodeRows": {
+              "main": [
+                {
+                  "id": "title",
+                  "label": "main",
+                  "width": 42,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(argv: str[])",
+                  "width": 79,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "app · sync · 1 call",
+                  "width": 129,
+                  "height": 18
+                }
+              ],
+              "load": [
+                {
+                  "id": "title",
+                  "label": "load",
+                  "width": 38,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(path: str, strict: bool)",
+                  "width": 145,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "ingest · async · 1 call",
+                  "width": 152,
+                  "height": 18
+                }
+              ],
+              "read_rows": [
+                {
+                  "id": "title",
+                  "label": "read_rows",
+                  "width": 82,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(file: File, limit: int)",
+                  "width": 126,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "ingest · async · 3 calls",
+                  "width": 159,
+                  "height": 18
+                }
+              ],
+              "split": [
+                {
+                  "id": "title",
+                  "label": "split",
+                  "width": 36,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(line: str, sep: char)",
+                  "width": 133,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "util · sync · 900 calls",
+                  "width": 147,
+                  "height": 18
+                }
+              ],
+              "validate": [
+                {
+                  "id": "title",
+                  "label": "validate",
+                  "width": 63,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(row: Row)",
+                  "width": 79,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "ingest · sync · 900 calls",
+                  "width": 167,
+                  "height": 18
+                }
+              ],
+              "summarize": [
+                {
+                  "id": "title",
+                  "label": "summarize",
+                  "width": 85,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(rows: Row[])",
+                  "width": 94,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "analysis · sync · 1 call",
+                  "width": 157,
+                  "height": 18
+                }
+              ],
+              "walk": [
+                {
+                  "id": "title",
+                  "label": "walk",
+                  "width": 40,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(node: Node, depth: int)",
+                  "width": 161,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "analysis · sync · 221 calls",
+                  "width": 181,
+                  "height": 18
+                }
+              ],
+              "visit": [
+                {
+                  "id": "title",
+                  "label": "visit",
+                  "width": 36,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(node: Node, depth: int)",
+                  "width": 161,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "analysis · sync · 275 calls",
+                  "width": 181,
+                  "height": 18
+                }
+              ],
+              "render": [
+                {
+                  "id": "title",
+                  "label": "render",
+                  "width": 54,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(report: Report, style: Style)",
+                  "width": 187,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "app · async · 1 call",
+                  "width": 137,
+                  "height": 18
+                }
+              ],
+              "format": [
+                {
+                  "id": "title",
+                  "label": "format",
+                  "width": 53,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(value: num, width: int)",
+                  "width": 155,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "util · sync · 100 calls",
+                  "width": 147,
+                  "height": 18
+                }
+              ],
+              "log": [
+                {
+                  "id": "title",
+                  "label": "log",
+                  "width": 29,
+                  "height": 22
+                },
+                {
+                  "id": "params",
+                  "label": "(msg: str, level: int)",
+                  "width": 131,
+                  "height": 18
+                },
+                {
+                  "id": "meta",
+                  "label": "util · sync · 17 calls",
+                  "width": 139,
+                  "height": 18
+                }
+              ]
+            },
+            "selfLoopClearance": 40
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph.graphs.rules"
+          },
+          "limit": 100,
+          "options": {}
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        },
+        {
+          "op": "query",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "query": "MATCH (a:field)<-[w:writes]-(:rule) WITH a, count(w) AS n WHERE n > 1 RETURN a.id AS attribute ORDER BY attribute"
+        },
+        {
+          "op": "query",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "query": "MATCH (r:rule) WHERE NOT EXISTS { (r)<-[:reads]-() } RETURN r.id AS rule ORDER BY rule"
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph.graphs.cause-effect"
+          },
+          "limit": 100,
+          "options": {
+            "layerHints": {
+              "C1": "first",
+              "C2": "first",
+              "C3": "first",
+              "C4": "first",
+              "E1": "last",
+              "E2": "last",
+              "E3": "last"
+            }
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "6.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "scene",
+        "decor": {
+          "1": "callGraph",
+          "3": "ruleDependencies",
+          "7": "causeEffect"
+        }
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "6.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 14
+        },
+        {
+          "at": "3.scene.routes.length",
+          "min": 13
+        },
+        {
+          "at": "7.scene.routes.length",
+          "min": 10
+        },
+        {
+          "at": "4.rowCount",
+          "min": 1
+        },
+        {
+          "at": "5.rowCount",
+          "min": 1
+        }
+      ],
+      "beats": [
+        {
+          "caption": "A call graph, in its static form, of a report generator made up for this page. Each function is a box with its rows: the name, the parameters with their types, and its namespace, whether it is async (a heavier blue border too) and how many calls it receives in all. A call is a line as wide as its count, with the count beside it. The engine lays it out as any layered graph, sizing the boxes for the rows; the option markBackEdges (provisional) marks every call that runs against the flow, which the preset callGraph draws dashed: walk and visit call each other, and visit calls itself. The layering of that cycle also puts one ordinary call, visit to format, against the flow, so it is dashed too. The namespaces are a row, not containers: as containers the same graph (both 0 crossings) drew 29 bends against 21 and nearly twice the area.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2,
+            3,
+            4,
+            5
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "A rule dependency graph, also made up: rules as pills, the attributes they read (thin, blue) and write (thick, orange), grouped by their business object. Two Cypher queries on the same graph give the findings, and the findings overlay lays them over the drawing without moving anything. Tier discount and Promo code both write the discount of the order (red, with its label). Stamp order reads no attribute, so it checks nothing (grey).",
+          "show": {
+            "scene": 3,
+            "with": [
+              4,
+              5
+            ]
+          },
+          "needs": [
+            2,
+            3,
+            4,
+            5
+          ],
+          "prefetch": [
+            6,
+            7
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "A cause-effect graph: causes on the left, effects on the right and AND, OR and NOT gates between, by the same layered layout with the causes held in the first layer and the effects in the last (the option layerHints). A constraint, C4 requires C3, is a dashed bracket laid over the finished drawing. Below it the decision table lists the combinations, with a dash where a cause does not matter; the host gives the table and nothing is evaluated here.",
+          "show": {
+            "scene": 7
+          },
+          "needs": [
+            6,
+            7
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "diagram-types"
     }
   ]
 }
