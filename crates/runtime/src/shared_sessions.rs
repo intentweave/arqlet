@@ -1244,11 +1244,23 @@ impl SharedSessionStore {
                 let answer = with_revisions(answer, &reported);
                 // `memory` says how many replaced revisions the session still holds (kept for reads, or pinned), and their weight.
                 if crate::protocol::peek_op_early(request).as_deref() == Some("memory") {
+                    // #1081 (provisional): the write mode the parts describe. A `copy` session builds beside the published revision
+                    // and holds the form that path leaves (the whole graph as chunks, the content's id tables, no patch cache), so
+                    // its parts differ from those of a session that edits in place (`layout-command`, or `inPlace` here).
+                    let answer = match self.book().open.get(&id).map(|k| k.session.in_place) {
+                        Some(in_place) => with_raw(
+                            answer,
+                            "writes",
+                            if in_place { "\"inPlace\"" } else { "\"copy\"" },
+                        ),
+                        None => answer,
+                    };
                     if let Some(held) = self.kept_revisions(id).filter(|h| !h.is_empty()) {
                         let bytes: u64 = held.iter().map(|h| h.2.total()).sum();
                         let answer = with_field(answer, "revisionsHeld", held.len());
                         return with_raw(answer, "revisionsHeldBytes", &bytes.to_string());
                     }
+                    return answer;
                 }
                 answer
             }

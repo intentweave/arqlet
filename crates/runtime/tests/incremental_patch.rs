@@ -537,7 +537,7 @@ fn drill(
 
 #[test]
 fn a_local_result_that_runs_routes_through_nodes_is_refused_and_the_answer_is_todays_patch() {
-    let (before, change) = drill("lines", 60, 12, 60, 250, 4, true);
+    let (before, change) = drill("lines", 150, 45, 120, 500, 4, true);
     let after = ok(patch(&before, change.clone(), json!({})));
     let reason = diagnostics(&after)
         .into_iter()
@@ -545,7 +545,7 @@ fn a_local_result_that_runs_routes_through_nodes_is_refused_and_the_answer_is_to
         .unwrap_or_else(|| panic!("{:?}", diagnostics(&after)));
     assert!(reason.contains("through nodes"), "{reason}");
     assert!(!took(&after, LOCAL));
-    let (off, change_off) = drill("lines", 60, 12, 60, 250, 4, false);
+    let (off, change_off) = drill("lines", 150, 45, 120, 500, 4, false);
     let today = ok(patch(&off, change_off, json!({})));
     assert_eq!(after["boxes"], today["boxes"]);
     assert_eq!(after["routes"], today["routes"]);
@@ -570,9 +570,9 @@ fn when_the_engines_own_check_takes_the_complete_layout_the_diagnostics_say_so()
     );
 }
 
-// Fingerprints of the answers; the first two were recorded again for the default of 0.21 (`alignPorts`, `spreadPorts` and `keepPortsOffCorners` are on).
+// Fingerprints of the answers; recorded again for the default of 0.21 (`alignPorts`, `spreadPorts` and `keepPortsOffCorners` are on) and the taps of #220.
 const GOLDEN: [u64; 3] = [
     975978111706136646,
     11700697746883089652,
-    14541304928534659211,
+    16900972799730449309,
 ];

@@ -24,9 +24,9 @@ test('every optional module has a subpath export', () => {
 // minified by esbuild (#1166), a little above the numbers of 0.21 development (benchmarks/results/viewer-size-1131-20261223.md and
 // viewer-size-1166-20261223.md). Raise them only with a reason.
 const BUDGET = {
-  'svg.js': [116_000, 39_000, 54_500, 19_700],
+  'svg.js': [122_000, 41_000, 57_500, 20_800],
   'react-flow.js': [42_000, 15_200, 17_700, 6_900],
-  'scene-view.js': [216_000, 69_000, 104_000, 37_500],
+  'scene-view.js': [221_000, 70_500, 108_000, 39_000],
   'zoom-viewer.js': [366_000, 114_000, 159_000, 59_000],
   'text.js': [11_200, 4_500, 5_600, 2_700],
 };

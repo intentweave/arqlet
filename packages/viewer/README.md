@@ -159,6 +159,22 @@ renderSvg(svg, scene, {style: {
 - `font` (sheet field): a CSS font-family hint for every text, set on the SVG and used by the GPU layer's texts. No
   font is shipped; without `font` the host's font is used, and a hint should end with the host's fallback.
 
+## Arrowheads and line styles (provisional, #1152)
+
+Edge style rules take `arrowHead` (the shape at the target), `arrowStart` (the shape at the source) and `dash` by name.
+Shapes: `triangle` (filled, the default), `hollowTriangle`, `open` (two strokes), `diamond`, `filledDiamond`, `circle`
+and `none`; `arrow` stays the colour (`'none'` draws no head at either end). `dash` is `solid`, `dashed`, `dotted` or a
+`stroke-dasharray` as before. The route of a hollow head (`hollowTriangle`, `diamond`) ends at the head's base, so the
+line does not show through; the tip lies where the route ends. `renderSvg` (markers), the GPU buffers of
+`sceneBuffers` (triangles) and `toReactFlow` (`data.look.arrowHead`, `arrowStart`, `dash`; the host draws) read the same
+properties; the shapes are in `arrowheads.js`. There is no lollipop (SysML v1 and UML only): a used interface is a
+dashed edge with an open head.
+
+```js
+const style = {rules: [{selector: 'edge[kind=uses]', style: {arrowHead: 'open', dash: 'dashed'}},
+                       {selector: 'edge[kind=has]', style: {arrowStart: 'diamond', arrowHead: 'open'}}]};
+```
+
 ## Properties on nodes (provisional)
 
 The engine client's `view.showProperties(...)` decorates the controller's `state.scene` with formatted `propertyLines`

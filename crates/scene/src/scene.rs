@@ -1005,7 +1005,10 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
 /// `Scene::labels_omitted`).
 fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
     let options = &snapshot.options;
-    if options.edge_labels.is_empty() && options.port_labels.is_empty() {
+    if options.edge_labels.is_empty()
+        && options.port_labels.is_empty()
+        && options.edge_end_labels.is_empty()
+    {
         return Vec::new();
     }
     // A label is told apart by its kind and id: an edge, a bus and a port may share an id (the answer lists ids only).
@@ -1049,6 +1052,18 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
             asked.push(("bus", &bus.id));
         }
     }
+    // Provisional (#1151): the ends of an edge that is drawn (not a follower of a bundle's route), as `<edge>#source` or `#target`.
+    let end_ids: Vec<(String, String)> = options
+        .edge_end_labels
+        .iter()
+        .filter(|(id, _)| routes.contains(id.as_str()))
+        .flat_map(|(id, ends)| {
+            [("source", &ends.source), ("target", &ends.target)]
+                .into_iter()
+                .filter(|(_, spec)| spec.is_some())
+                .map(move |(end, _)| ("end".to_string(), format!("{id}#{end}")))
+        })
+        .collect();
     for id in options.port_labels.keys() {
         if ports.contains(id.as_str()) {
             asked.push(("port", id));
@@ -1059,6 +1074,12 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
         .filter(|label| !placed.contains(label))
         .map(|(_, id)| id.to_string())
         .collect();
+    omitted.extend(
+        end_ids
+            .into_iter()
+            .filter(|(kind, id)| !placed.contains(&(kind.as_str(), id.as_str())))
+            .map(|(_, id)| id),
+    );
     omitted.stable_sort();
     omitted.dedup();
     omitted

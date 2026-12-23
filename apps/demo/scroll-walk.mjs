@@ -265,6 +265,8 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
       const [op, prefetched] = ahead[id];
       await until(async () => (await count(op)) >= prefetched, `${label}: ${id}: the answer for beat 1 is prefetched`, 90000);
+      // The request being sent is not its answer: wait for the page's own signal that the answers of beat 0's prefetch are in.
+      await until(async () => evaluate(`${stage(id)}.dataset.ahead === '0'`), `${label}: ${id}: the answers of the prefetch are in`, 90000);
       // The engine may still be answering the prefetch (one request per round of demand): wait until the count of requests holds still.
       for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
       const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);

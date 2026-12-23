@@ -3737,6 +3737,14 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "is_false")]
     pub mark_back_edges: bool,
     pub port_labels: BTreeMap<String, LabelSpec>,
+    /// Provisional (#1151): labels at the two ends of an edge (a role name, a multiplicity), keyed by edge id, each measured by
+    /// the host as `edge_labels` are. The engine places each beside its end of the route (the first point for the source, the last
+    /// for the target), off nodes, ports, routes and other labels; the scene lists it in `labels` with kind `end` and the id
+    /// `<edge id>#source` or `<edge id>#target`. An end label that finds no free place is named in `labelsOmitted` and in a routing
+    /// issue, never drawn over something. An edge the drawing lacks, or a bundled route, gets none. Omitted when empty, so
+    /// default output does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edge_end_labels: BTreeMap<String, EdgeEndLabels>,
     /// Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
     pub candidates: Vec<usize>,
     /// Whether the routing-only candidate is evaluated.
@@ -4921,6 +4929,7 @@ impl Default for LayoutOptions {
             expect_writes: false,
             mark_back_edges: false,
             port_labels: BTreeMap::new(),
+            edge_end_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],
             routing_candidate: true,
             objectives: DEFAULT_OBJECTIVES.to_vec(),
@@ -5877,6 +5886,20 @@ impl NameLayout {
     }
 }
 
+/// Provisional (#1151): the labels at the two ends of one edge (`LayoutOptions::edge_end_labels`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct EdgeEndLabels {
+    /// At the first point of the route (the edge's source).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub source: Option<LabelSpec>,
+    /// At the last point of the route (the edge's target).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub target: Option<LabelSpec>,
+}
 /// Measured text rectangle. Hosts may supply exact font measurements.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -6012,7 +6035,7 @@ pub struct CorridorGap {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlacedLabel {
     pub id: String,
-    /// `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box, or (#1138) `name`: the name of a node outside its box (`LayoutOptions::node_names`).
+    /// `edge`, `port`, `bus`, (#1151) `end`: a label at one end of an edge (`LayoutOptions::edge_end_labels`; its id is `<edge id>#source` or `#target`), (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box, or (#1138) `name`: the name of a node outside its box (`LayoutOptions::node_names`).
     pub kind: String,
     pub text: String,
     pub bounds: Rect,

@@ -60,7 +60,10 @@ function matches(selector, type, item) {
 
 // `strokeStyle`, `roughness` and `hatch` (provisional, #1000): the hand-drawn look, see sketch.js.
 const NODE_PROPERTIES = ['fill', 'stroke', 'strokeWidth', 'text', 'dash', 'radius', 'glyph', 'glyphSize', 'ring', 'strokeStyle', 'roughness', 'hatch'];
-const EDGE_PROPERTIES = ['stroke', 'arrow', 'width', 'widthBy', 'count', 'opacity', 'dash', 'strokeStyle', 'roughness'];
+const EDGE_PROPERTIES = ['stroke', 'arrow', 'arrowHead', 'arrowStart', 'width', 'widthBy', 'count', 'opacity', 'dash', 'strokeStyle', 'roughness'];
+
+// Provisional (#1152): the named dash patterns (world units: on, off).
+const DASH_NAMES = {solid: '', dashed: '6 4', dotted: '1.5 3.5'};
 
 // Provisional (#1003): `widthBy: 'weight'` draws a route as wide as its weight (a call count) says, on a logarithmic scale
 // from 1.6 (one) to 9 (about 2000), so counts of 40 and 70 differ, which the default width (capped at 4 from a weight of 7)
@@ -91,6 +94,8 @@ export function createStyle(sheet = {}) {
   const resolve = (type, item, allowed) => {
     const out = {};
     for (const r of rules) if (matches(r.selector, type, item)) for (const k of allowed) if (r.style[k] !== undefined) out[k] = colour(r.style[k], item);
+    // Provisional (#1152): a dash by name; any other string is a stroke-dasharray as before. `solid` clears an earlier rule's dash.
+    if (typeof out.dash === 'string' && out.dash in DASH_NAMES) out.dash = DASH_NAMES[out.dash];
     if (out.widthBy !== undefined) {
       if (out.widthBy === 'weight' && out.width === undefined) out.width = widthByWeight(item);
       delete out.widthBy;
