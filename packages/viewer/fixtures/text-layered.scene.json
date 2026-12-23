@@ -1,0 +1,250 @@
+{
+ "schemaVersion": 1,
+ "revision": 1,
+ "layoutVersion": 1,
+ "ports": [],
+ "labels": [],
+ "crossings": [],
+ "showPorts": false,
+ "bounds": {
+  "x": 0,
+  "y": 0,
+  "width": 560,
+  "height": 352
+ },
+ "nodes": [
+  {
+   "id": "A",
+   "kind": "component",
+   "label": "Alpha",
+   "parentId": null,
+   "bounds": {
+    "x": 32,
+    "y": 48,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "B",
+   "kind": "component",
+   "label": "Beta",
+   "parentId": null,
+   "bounds": {
+    "x": 224,
+    "y": 48,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "C",
+   "kind": "component",
+   "label": "Gamma, a very long name",
+   "parentId": null,
+   "bounds": {
+    "x": 416,
+    "y": 48,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "grp",
+   "kind": "container",
+   "label": "Group",
+   "parentId": null,
+   "bounds": {
+    "x": 32,
+    "y": 192,
+    "width": 480,
+    "height": 128
+   },
+   "container": true,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "D",
+   "kind": "component",
+   "label": "Delta",
+   "parentId": "grp",
+   "bounds": {
+    "x": 48,
+    "y": 224,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "E",
+   "kind": "component",
+   "label": "Echo",
+   "parentId": "grp",
+   "bounds": {
+    "x": 200,
+    "y": 224,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  }
+ ],
+ "routes": [
+  {
+   "id": "ab1",
+   "source": "A",
+   "target": "B",
+   "points": [
+    {
+     "x": 128,
+     "y": 64
+    },
+    {
+     "x": 224,
+     "y": 64
+    }
+   ],
+   "weight": 1,
+   "invalid": false
+  },
+  {
+   "id": "ab2",
+   "source": "A",
+   "target": "B",
+   "points": [
+    {
+     "x": 128,
+     "y": 80
+    },
+    {
+     "x": 224,
+     "y": 80
+    }
+   ],
+   "weight": 1,
+   "invalid": false
+  },
+  {
+   "id": "bc",
+   "source": "B",
+   "target": "C",
+   "points": [
+    {
+     "x": 320,
+     "y": 72
+    },
+    {
+     "x": 416,
+     "y": 72
+    }
+   ],
+   "weight": 1,
+   "invalid": false
+  },
+  {
+   "id": "ca",
+   "source": "C",
+   "target": "A",
+   "points": [
+    {
+     "x": 464,
+     "y": 96
+    },
+    {
+     "x": 464,
+     "y": 144
+    },
+    {
+     "x": 80,
+     "y": 144
+    },
+    {
+     "x": 80,
+     "y": 96
+    }
+   ],
+   "weight": 1,
+   "invalid": false
+  },
+  {
+   "id": "bb",
+   "source": "B",
+   "target": "B",
+   "points": [
+    {
+     "x": 272,
+     "y": 48
+    },
+    {
+     "x": 272,
+     "y": 16
+    },
+    {
+     "x": 304,
+     "y": 16
+    },
+    {
+     "x": 304,
+     "y": 48
+    }
+   ],
+   "weight": 1,
+   "invalid": false
+  },
+  {
+   "id": "be",
+   "source": "B",
+   "target": "E",
+   "points": [
+    {
+     "x": 248,
+     "y": 96
+    },
+    {
+     "x": 248,
+     "y": 224
+    }
+   ],
+   "weight": 1,
+   "invalid": false
+  },
+  {
+   "id": "de",
+   "source": "D",
+   "target": "E",
+   "points": [
+    {
+     "x": 144,
+     "y": 248
+    },
+    {
+     "x": 200,
+     "y": 248
+    }
+   ],
+   "weight": 1,
+   "invalid": false
+  }
+ ]
+}
