@@ -3,7 +3,7 @@ import type {SceneColumns} from '@arqlet/engine-client/columns.js';
 import type {EngineSource, OpenSourceOptions} from '@arqlet/engine-client/wasm-client.js';
 
 import type {CacheStats} from '@arqlet/engine-client/wasm-client.js';
-export {engineVersion} from '@arqlet/engine-client/engine-version.js';
+export {engineVersion} from './engine-version.js';
 export type {CacheAnswer, CacheRequest, CacheStats} from '@arqlet/engine-client/wasm-client.js';
 export type {BehindFields, CaughtUp, EngineRequest, EngineResponse, EngineSource, EngineView, LensDefinition, LensParentsDelta, LensSet, LensViewSnapshot, OpenLensSnapshot, OpenLensViewOptions, OpenSourceOptions, OpenViewByDescriptor, OpenViewOptions, OpenViewRefused, SourceInfo, ViewDescriptor} from '@arqlet/engine-client/wasm-client.js';
 

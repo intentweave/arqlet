@@ -22,6 +22,7 @@ function repo({cargo = '0.9.0', dep = '0.9.0', npm = '0.9.0', engine = '0.9.0', 
   mkdirSync(join(root, 'crates/model/src'), {recursive: true});
   writeFileSync(join(root, 'crates/model/src/lib.rs'), `pub const ENGINE_VERSION: &str = "${engine}";\n`);
   writeFileSync(join(root, 'packages/engine-client/engine-version.js'), `export const engineVersion = '${engine}';\n`);
+  writeFileSync(join(root, 'packages/node/engine-version.js'), `export const engineVersion = '${engine}';\n`);
   writeFileSync(join(root, 'CHANGELOG.md'), `# Changelog\n\n## Unreleased\n\n${changelog}`);
   return root;
 }

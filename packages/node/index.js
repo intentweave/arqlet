@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {existsSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 
-export {engineVersion} from '@arqlet/engine-client/engine-version.js';
+export {engineVersion} from './engine-version.js'; // own copy: @arqlet/engine-client is optional here (the WASM fallback loads it lazily)
 
 const here = import.meta.dirname;
 

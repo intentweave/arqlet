@@ -65,6 +65,8 @@ export function releaseCheck(root, version, {previous = previousRelease(root, ve
   // output; the changelog section says which (0.18.0 and 0.19.0 shipped with 0.17.0 by mistake).
   const exported = /export const engineVersion = '([^']+)'/.exec(readFileSync(join(root, 'packages/engine-client/engine-version.js'), 'utf8'))?.[1];
   if (exported !== engine) problems.push(`packages/engine-client/engine-version.js: engineVersion ${exported}, ENGINE_VERSION is ${engine}`);
+  const nodeCopy = /export const engineVersion = '([^']+)'/.exec(readFileSync(join(root, 'packages/node/engine-version.js'), 'utf8'))?.[1];
+  if (nodeCopy !== engine) problems.push(`packages/node/engine-version.js: engineVersion ${nodeCopy}, ENGINE_VERSION is ${engine}`);
   problems.push(...engineProblems({engine, version, previous, text: notes}));
   return {problems, notes};
 }
