@@ -64,7 +64,7 @@ fewer crossings and bends; on the 12 failing views the default is valid with few
 |---|---|
 | planar (`+0`), all 8 views | `auto` = stress = default, identical geometry; 0 crossings on all lattices |
 | lattice +1 chord, planar still (`lat-15x15+1`, `disc-r10+1`: the chord joins two nodes on one face) | stays on the stress, identical to the default (0 and 236 crossings) |
-| lattice +1 chord, nonplanar (10x10, 20x20, 8x14, 25x25, 30x30) | flips to constructive: default 32, 113, 22, 12, 91 crossings against `auto` 184, 851, 223, 838, 2,853 (+475 % to +6,883 %); bends lower on 10x10, 20x20? no, see table |
+| lattice +1 chord, nonplanar (10x10, 20x20, 8x14, 25x25, 30x30) | flips to constructive: default 32, 113, 22, 12, 91 crossings against `auto` 184, 851, 223, 838, 2,853 (+475 % to +6,883 %); bends are lower on four of the five, higher on 30x30 (3,502 -> 4,052), but crossings come first |
 | +5 chords | all 5 views fail on crossings (default 17 to 1,157, `auto` 165 to 3,564) |
 | +20 chords | 15x15 and 20x20 fail (855 -> 1,295; 1,035 -> 2,340 and +106 bends); 10x10 and 8x14 are won by `auto`, because the default is invalid there |
 
