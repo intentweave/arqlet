@@ -3884,9 +3884,9 @@ pub struct LayoutOptions {
     /// Provisional (#1072): after the routes of single pass are built, ports on one side of a node that are closer than
     /// 10 units are moved apart (each with the first segment of its route), when the side has room, the order of the ports
     /// stays and the moved route has no more crossings, line-node hits, shared lines, near-node segments, near-parallel runs
-    /// or bends. Runs after `orderPortsByApproach` and before `alignPorts`. Omitted when off, so the default output does not
-    /// change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// or bends. Runs after `orderPortsByApproach` and before `alignPorts`. On by default since 0.21 (a snapshot without the
+    /// field means on); written as `false` when turned off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub spread_ports: bool,
     /// Provisional (#1072): after the routes of single pass are built, a track (an inner segment of an orthogonal route)
     /// that runs side by side with a track of another route closer than 8 units over at least 40 units is moved away from
@@ -3918,8 +3918,9 @@ pub struct LayoutOptions {
     /// closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
     /// side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
     /// between two such ports moves with both ends and stays straight), when that adds no crossing point, line-node hit, shared
-    /// line, near-node segment, near-parallel run or bend. Omitted when off, so the default output does not change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// line, near-node segment, near-parallel run or bend. On by default since 0.21 (a snapshot without the field means on);
+    /// written as `false` when turned off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub keep_ports_off_corners: bool,
     /// Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
     /// arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
@@ -4976,11 +4977,11 @@ impl Default for LayoutOptions {
             order_by_fixed_ports: false,
             align_ports: true,
             order_ports_by_approach: false,
-            spread_ports: false,
+            spread_ports: true,
             separate_tracks: false,
             side_nodes_by_peers: false,
             swimlanes: None,
-            keep_ports_off_corners: false,
+            keep_ports_off_corners: true,
             pack_components: None,
             lens_scene: None,
             shared_border_ranks: true,

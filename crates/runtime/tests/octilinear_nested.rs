@@ -18,9 +18,11 @@ fn object(strategy: &str) -> Value {
     graph
 }
 
-/// The options of the drawing before the port pass (`alignPorts`, on by default since 0.21), under the options of the test.
+/// The options of the drawing before the port pass (`alignPorts`, `spreadPorts` and `keepPortsOffCorners`, on by default since 0.21), under the options of the test.
 fn before_ports(mut options: Value) -> Value {
-    options["alignPorts"] = options.get("alignPorts").cloned().unwrap_or(json!(false));
+    for key in ["alignPorts", "spreadPorts", "keepPortsOffCorners"] {
+        options[key] = options.get(key).cloned().unwrap_or(json!(false));
+    }
     options
 }
 

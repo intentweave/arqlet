@@ -232,8 +232,8 @@ orderPortsByApproach?: boolean,
  * Provisional (#1072): after the routes of single pass are built, ports on one side of a node that are closer than
  * 10 units are moved apart (each with the first segment of its route), when the side has room, the order of the ports
  * stays and the moved route has no more crossings, line-node hits, shared lines, near-node segments, near-parallel runs
- * or bends. Runs after `orderPortsByApproach` and before `alignPorts`. Omitted when off, so the default output does not
- * change.
+ * or bends. Runs after `orderPortsByApproach` and before `alignPorts`. On by default since 0.21 (a snapshot without the
+ * field means on); written as `false` when turned off.
  */
 spreadPorts?: boolean,
 /**
@@ -269,7 +269,8 @@ swimlanes?: Swimlanes,
  * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
  * side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
  * between two such ports moves with both ends and stays straight), when that adds no crossing point, line-node hit, shared
- * line, near-node segment, near-parallel run or bend. Omitted when off, so the default output does not change.
+ * line, near-node segment, near-parallel run or bend. On by default since 0.21 (a snapshot without the field means on);
+ * written as `false` when turned off.
  */
 keepPortsOffCorners?: boolean,
 /**
