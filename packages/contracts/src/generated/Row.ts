@@ -9,4 +9,15 @@ export type Row = { id: string,
 /**
  * The text the row shows. The engine does not read it; it is carried to the viewer.
  */
-label: string, width: number, height: number, };
+label: string, width: number, height: number,
+/**
+ * Provisional (#1150): the compartment (a named group of rows, such as `attributes`) the row belongs to. A compartment
+ * can be folded (`LayoutOptions::folded_compartments`): its rows give way to one header row. Rows of one compartment
+ * need not be adjacent; the header stands where the first of them stood.
+ */
+compartment?: string | null,
+/**
+ * Provisional (#1150): set only on the header row of a folded compartment (`LayoutOptions::rows_in_use`), never read
+ * from a request: the ids of the rows it stands for. A port bound to one of them sits on the header.
+ */
+standsFor?: Array<string>, };

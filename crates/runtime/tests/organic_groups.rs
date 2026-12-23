@@ -191,6 +191,30 @@ fn organic_with_a_grouping_as_containers_holds_every_member_in_its_container() {
     check("90 nodes", &grouped(90, 6, 130), "team", &[]);
 }
 
+/// #1146: above about 100 nodes the repair grid of the whole view is over its bound; a route the windows around it found no way
+/// for ran through other containers' contents. Generated graphs of 1.5 edges per node, as the #724 measurement.
+#[test]
+fn routes_between_containers_avoid_the_contents_of_other_containers_at_200_and_300_nodes() {
+    for (n, k) in [(200, 8), (300, 10)] {
+        let name = format!("{n} nodes");
+        let graph = grouped(n, k, n * 3 / 2);
+        let answer = check(&name, &graph, "team", &[]);
+        let scene = scene(&answer["snapshot"]);
+        let invalid = scene["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["invalid"] == json!(true))
+            .count();
+        assert_eq!(invalid, 0, "{name}: invalid routes");
+        // The same answer for any thread count.
+        let four = call(
+            json!({"op": "import", "graph": graph, "limit": 5000, "options": containers("team", &[]), "threads": 4}),
+        );
+        assert_eq!(answer, four, "{name}: threads");
+    }
+}
+
 #[test]
 fn a_person_in_two_groups_is_drawn_once_in_the_group_the_value_order_chooses() {
     // Dora is in apollo and zeus: declared order puts her in apollo, the value order of the criterion in zeus.

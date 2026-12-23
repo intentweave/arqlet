@@ -90,6 +90,12 @@ labelPositions?: { [key in string]: Point },
  */
 nodeRows?: { [key in string]: Array<Row> },
 /**
+ * Provisional (#1150): the compartments of a node's rows (`Row::compartment`) that are folded, keyed by node id. A folded
+ * compartment shows one header row (`compartment:NAME`, labelled `NAME (n)`) in place of its rows; a row port bound to one
+ * of them sits on the header. Omitted when empty, so a request without it gives the same output as before.
+ */
+foldedCompartments?: { [key in string]: Array<string> },
+/**
  * Provisional (#772): text blocks of leaf nodes (parameters of a block), keyed by node id: the host's text of one or more
  * lines with the size it measured. The box of the node grows to hold the block under its title (`NODE_TEXT_TOP`), and
  * the scene lists the block as a label of kind `node` with its place inside the box. A node the graph lacks, a container
@@ -196,7 +202,7 @@ orderByFixedPorts?: boolean,
  * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
  * port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
  * neighbours of at least the smaller of its old gap and 10 units; the moved segment must stay clear of other routes and
- * nodes. Omitted when off, so the default output does not change.
+ * nodes. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
  */
 alignPorts?: boolean,
 /**

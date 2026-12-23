@@ -91,6 +91,8 @@ mod community_hubs;
 mod compact_delta;
 #[path = "compact_paths.rs"]
 mod compact_paths;
+#[path = "compartments.rs"]
+mod compartments;
 #[path = "containers_straight.rs"]
 mod containers_straight;
 #[path = "content.rs"]
@@ -507,6 +509,8 @@ mod sparse_stress;
 mod stable_order;
 #[path = "stacked_containers.rs"]
 mod stacked_containers;
+#[path = "statechart.rs"]
+mod statechart;
 #[path = "straight_detours.rs"]
 mod straight_detours;
 #[path = "strategy_switch.rs"]

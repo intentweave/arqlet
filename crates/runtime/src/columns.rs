@@ -702,6 +702,8 @@ mod tests {
             id: id.into(),
             label: label.into(),
             bounds,
+            compartment: None,
+            folded: false,
         }
     }
 

@@ -498,6 +498,7 @@ fn check_rows(graph: &Graph, options: &LayoutOptions) -> Result<(), String> {
             }
         }
     }
+    check_folded_compartments(options)?;
     // A row port names a row its node has, and sits on the left or right side (ADR 0011).
     for port in &graph.ports {
         let Some(row) = &port.row else {
@@ -519,6 +520,22 @@ fn check_rows(graph: &Graph, options: &LayoutOptions) -> Result<(), String> {
                 "Port {} binds to row {row}: a row port sits on the left or right side",
                 port.id
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Provisional (#1150): a folded compartment is one that its node's rows have.
+pub fn check_folded_compartments(options: &LayoutOptions) -> Result<(), String> {
+    for (node, folded) in &options.folded_compartments {
+        for name in folded {
+            let known = options.node_rows.get(node).is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r.compartment.as_deref() == Some(name.as_str()))
+            });
+            if !known {
+                return Err(format!("Unknown compartment {name} of node {node}"));
+            }
         }
     }
     Ok(())
@@ -3116,7 +3133,7 @@ fn count_narrow_channels(
             boxes,
             options.port_placement,
             options.min_port_spacing,
-            &options.node_rows,
+            &options.rows_in_use(),
             options.row_port_order,
         );
     let spacing = constructive::Spacing {
@@ -4485,7 +4502,7 @@ pub fn layered_construction(
             boxes,
             options.port_placement,
             options.min_port_spacing,
-            &options.node_rows,
+            &options.rows_in_use(),
             options.row_port_order,
         );
     let rects = absolute_all(graph, boxes);
@@ -4520,7 +4537,7 @@ fn layered_construction_routes(
         boxes,
         options.port_placement,
         options.min_port_spacing,
-        &options.node_rows,
+        &options.rows_in_use(),
         options.row_port_order,
     );
     let params = routing_params(options);
@@ -4724,7 +4741,7 @@ fn channel_ends(
         boxes,
         options.port_placement,
         options.min_port_spacing,
-        &options.node_rows,
+        &options.rows_in_use(),
         options.row_port_order,
     );
     counters.port_resolution_nanos = counters
@@ -4891,7 +4908,7 @@ fn best_channel_routes(
             boxes,
             options.port_placement,
             options.min_port_spacing,
-            &options.node_rows,
+            &options.rows_in_use(),
             options.row_port_order,
         )
         .into_iter()
@@ -5343,6 +5360,8 @@ fn routing_params(options: &LayoutOptions) -> arqlet_routing::Params {
             .required_clearance
             .map_or(0., |c| c + options.track_spacing),
         sparse_grid: options.sparse_repair_grid,
+        // Set by the repair from the graph (#1146).
+        sparse_last: false,
     }
 }
 
@@ -5916,7 +5935,7 @@ fn local_routes(
             boxes,
             options.port_placement,
             options.min_port_spacing,
-            &options.node_rows,
+            &options.rows_in_use(),
             options.row_port_order,
         );
         let fixed: Vec<Route> = kept
@@ -6833,7 +6852,7 @@ fn compute_once(
                     &boxes,
                     options.port_placement,
                     options.min_port_spacing,
-                    &options.node_rows,
+                    &options.rows_in_use(),
                     options.row_port_order,
                 );
             run.search.port_resolution_nanos = run
@@ -8354,7 +8373,13 @@ fn area_ranks(
                 .copied()
                 .filter(|&i| tier_of[i] == current)
                 .find(|&i| open(i))
-                .or_else(|| remaining.iter().copied().find(|&i| tier_of[i] == current))
+                // A cycle: first a node that a node already taken links to (the cycle is broken where it was entered, as a
+                // state machine's is, from its initial node), else the first in id order.
+                .or_else(|| {
+                    let entered = |i: usize| incoming[i].iter().any(|&j| !remaining.contains(&j));
+                    let tier = || remaining.iter().copied().filter(|&i| tier_of[i] == current);
+                    tier().find(|&i| entered(i)).or_else(|| tier().next())
+                })
                 .unwrap_or(first)
         } else if phased {
             let current = remaining.iter().map(|&i| phase_of[i]).min().unwrap_or(0);
@@ -8815,8 +8840,9 @@ fn place_enter<'a>(
         flattening.units(index, children)
     };
     if children.is_empty() {
+        let rows_in_use = options.rows_in_use();
         let rows = parent
-            .and_then(|p| options.node_rows.get(p))
+            .and_then(|p| rows_in_use.get(p))
             .filter(|r| !r.is_empty());
         // The outline of the node decides the box it occupies: a square or a circle is as large on both axes.
         let shape = parent
@@ -8857,7 +8883,7 @@ fn place_enter<'a>(
         if let Some(text) = parent.and_then(|p| options.node_text.get(p)) {
             width = width.max(text.width + 2. * arqlet_model::NODE_TEXT_PAD);
             height = height.max(
-                arqlet_model::node_text_top(parent.and_then(|p| options.node_rows.get(p)))
+                arqlet_model::node_text_top(parent.and_then(|p| rows_in_use.get(p)))
                     + text.height
                     + arqlet_model::NODE_TEXT_PAD,
             );
@@ -11533,7 +11559,7 @@ fn route(
         boxes,
         options.port_placement,
         options.min_port_spacing,
-        &options.node_rows,
+        &options.rows_in_use(),
         options.row_port_order,
     );
     counters.port_resolution_nanos = counters
@@ -11557,7 +11583,7 @@ pub fn seed_drawing(
             boxes,
             options.port_placement,
             options.min_port_spacing,
-            &options.node_rows,
+            &options.rows_in_use(),
             options.row_port_order,
         );
     let routes = route_from_ports(graph, boxes, &ports, options);
@@ -12571,7 +12597,7 @@ fn finish_routes(snapshot: &mut Snapshot, bundle: bool) {
             &snapshot.boxes,
             snapshot.options.port_placement,
             snapshot.options.min_port_spacing,
-            &snapshot.options.node_rows,
+            &snapshot.options.rows_in_use(),
             snapshot.options.row_port_order,
         );
     align_bundled_ports(&mut resolved, &routes);
@@ -12969,14 +12995,14 @@ fn port_changed_edges(
         &base.boxes,
         options.port_placement,
         options.min_port_spacing,
-        &options.node_rows,
+        &options.rows_in_use(),
         options.row_port_order,
     ));
     let after = positions(port_context.resolve_with(
         boxes,
         options.port_placement,
         options.min_port_spacing,
-        &options.node_rows,
+        &options.rows_in_use(),
         options.row_port_order,
     ));
     after
@@ -13713,7 +13739,7 @@ pub fn flat_candidate_until(
             &candidate.graph,
             &candidate.boxes,
             candidate.options.min_port_spacing,
-            &candidate.options.node_rows,
+            &candidate.options.rows_in_use(),
         )
         .is_empty()
             || port_rotation_ok(candidate, &drawing.positions, &skeleton, &ids).is_err()

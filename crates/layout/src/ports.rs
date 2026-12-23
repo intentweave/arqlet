@@ -917,6 +917,10 @@ impl<'g> PortContext<'g> {
                     continue;
                 }
                 if let Some(row_id) = configured.and_then(|p| p.row.as_deref()) {
+                    // A row of a folded compartment is the compartment's header (#1150).
+                    let row_id = node_rows
+                        .get(node)
+                        .map_or(row_id, |rows| arqlet_model::row_id_in(rows, row_id));
                     let row = node_rows
                         .get(node)
                         .and_then(|rows| {
@@ -1290,7 +1294,12 @@ pub(crate) fn unbound_declared(
         } else {
             0.5
         };
-        let row = port.row.as_deref().and_then(|row_id| {
+        let row_id = port.row.as_deref().map(|row_id| {
+            node_rows
+                .get(&port.node_id)
+                .map_or(row_id, |rows| arqlet_model::row_id_in(rows, row_id))
+        });
+        let row = row_id.and_then(|row_id| {
             let rows = node_rows.get(&port.node_id)?;
             arqlet_model::row_bounds(r, rows)
                 .into_iter()
@@ -1341,7 +1350,7 @@ pub(crate) fn unbound_declared(
             }
         };
         if let (Some(row_id), Some(row), false) = (
-            port.row.as_deref(),
+            row_id,
             row.as_ref(),
             shapes.get(port.node_id.as_str()) == Some(&NodeShape::Circle),
         ) {
@@ -2292,6 +2301,7 @@ mod row_order_tests {
                 label: "r1".into(),
                 width: 80.,
                 height: 20.,
+                ..Default::default()
             }],
         )]);
         let resolved = resolve_with(

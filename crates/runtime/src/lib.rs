@@ -4337,10 +4337,22 @@ fn local_dirty(snapshot: &Snapshot, options: &LayoutOptions) -> Option<BTreeSet<
     rest.geometry_revisions = snapshot.options.geometry_revisions.clone();
     rest.appearance = snapshot.options.appearance.clone();
     rest.config_id = snapshot.options.config_id.clone();
+    rest.folded_compartments = snapshot.options.folded_compartments.clone();
     if rest != snapshot.options {
         return None;
     }
     let mut edited = BTreeSet::new();
+    // Provisional (#1150): a node whose folded compartments changed is resized, like a node whose size was measured.
+    for id in snapshot
+        .options
+        .folded_compartments
+        .keys()
+        .chain(options.folded_compartments.keys())
+    {
+        if snapshot.options.folded_compartments.get(id) != options.folded_compartments.get(id) {
+            edited.insert(id.clone());
+        }
+    }
     for id in snapshot.options.pins.keys().chain(options.pins.keys()) {
         let before = snapshot.options.pins.get(id);
         let after = options.pins.get(id);
@@ -5180,6 +5192,41 @@ pub fn measure_node_text(
     }
     let mut options = snapshot.options.clone();
     options.node_text.extend(text);
+    recompute_with(snapshot, &options)
+}
+
+/// Provisional (#1150): folds (`true`) or unfolds (`false`) compartments of nodes' rows, `LayoutOptions::folded_compartments`.
+/// A node without rows or a compartment its rows lack refuses the whole request, as does a stale revision. A fold that
+/// changes nothing keeps the drawing and still advances the layout version, as the other measurements that only restate
+/// options do.
+pub fn fold_compartments(
+    snapshot: &Snapshot,
+    expected: u64,
+    layout: u64,
+    folds: BTreeMap<String, BTreeMap<String, bool>>,
+) -> Result<Snapshot, String> {
+    check_current(snapshot, expected, layout)?;
+    let mut options = snapshot.options.clone();
+    for (node, names) in folds {
+        for (name, fold) in names {
+            let known = options.node_rows.get(&node).is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r.compartment.as_deref() == Some(name.as_str()))
+            });
+            if !known {
+                return Err(format!("Unknown compartment {name} of node {node}"));
+            }
+            let folded = options.folded_compartments.entry(node.clone()).or_default();
+            if fold {
+                folded.insert(name);
+            } else {
+                folded.remove(&name);
+            }
+        }
+    }
+    options
+        .folded_compartments
+        .retain(|_, folded| !folded.is_empty());
     recompute_with(snapshot, &options)
 }
 
@@ -8118,6 +8165,8 @@ mod tests {
             single_pass_auto: false,
             single_pass: false,
             abstract_routing: false,
+            // The port pass is on by default since 0.21; the tests of this module pin the drawing before it.
+            align_ports: false,
             ..LayoutOptions::default()
         }
     }
