@@ -249,6 +249,22 @@ separateTracks?: boolean,
  */
 sideNodesByPeers?: boolean,
 /**
+ * Provisional (#1099): the order of the frame ports of a container across its parent's flow and of the children inside it
+ * are found together. The children of one rank that have an edge across the frame take, among the places they occupy, the
+ * order of the places of the ends of those edges outside (or of the fixed frame ports they are bound to, on any side), when
+ * that lowers the crossings among the links of the area plus the crossings of the routes in front of the frame. The ports
+ * along the frame follow the children as before. Omitted when off, so the default output does not change.
+ */
+orderFramePorts?: boolean,
+/**
+ * Provisional (#1099): a route that crosses a container's frame and steps sideways within a short distance of it (a jog at
+ * the frame, `frameJogs` of the metrics) gets the port at its inner end moved to the track beyond the step, so it crosses
+ * the frame straight, when the port keeps its place in the order of its side, the gaps to its neighbours and its distance to
+ * the corners, and the moved segment stays clear of every other route and leaf. After routing, as `alignPorts`, which
+ * removes steps of a few units. Omitted when off, so the default output does not change.
+ */
+alignFramePorts?: boolean,
+/**
  * Provisional (#1115): the lanes of a pool as parallel stripes across its flow. The containers named in `containers` or of
  * a kind in `kinds` are lanes; the parent of a lane is its pool (the root for a lane at the top level). In the view a
  * lane is no container: its children are children of the pool, ranked together with those of its sister lanes in one rank
