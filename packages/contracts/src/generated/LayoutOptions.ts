@@ -171,7 +171,7 @@ uncrossTracks?: boolean,
  * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
  * port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
  * neighbours of at least the smaller of its old gap and 10 units; the moved segment must stay clear of other routes and
- * nodes. Omitted when off, so the default output does not change.
+ * nodes. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
  */
 alignPorts?: boolean,
 /**
@@ -185,8 +185,7 @@ orderPortsByApproach?: boolean,
  * Provisional (#1072): after the routes of single pass are built, ports on one side of a node that are closer than
  * 10 units are moved apart (each with the first segment of its route), when the side has room, the order of the ports
  * stays and the moved route has no more crossings, line-node hits, shared lines, near-node segments, near-parallel runs
- * or bends. Runs after `orderPortsByApproach` and before `alignPorts`. Omitted when off, so the default output does not
- * change.
+ * or bends. Runs after `orderPortsByApproach` and before `alignPorts`. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
  */
 spreadPorts?: boolean,
 /**
@@ -194,7 +193,7 @@ spreadPorts?: boolean,
  * that runs side by side with a track of another route closer than 8 units over at least 40 units is moved away from
  * it, to 8 units, when that leaves no more crossings, line-node hits, shared lines or near-node segments, fewer
  * near-parallel runs (measured with a track distance of 8) and no more bends; the stubs at the ports keep at least
- * 12 units or their length. Runs after `alignPorts`. Omitted when off, so the default output does not change.
+ * 12 units or their length. Runs after `alignPorts`. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
  */
 separateTracks?: boolean,
 /**
@@ -212,7 +211,7 @@ sideNodesByPeers?: boolean,
  * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
  * side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
  * between two such ports moves with both ends and stays straight), when that adds no crossing point, line-node hit, shared
- * line, near-node segment, near-parallel run or bend. Omitted when off, so the default output does not change.
+ * line, near-node segment, near-parallel run or bend. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
  */
 keepPortsOffCorners?: boolean,
 /**

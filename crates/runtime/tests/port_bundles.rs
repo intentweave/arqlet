@@ -621,8 +621,21 @@ fn the_drawing_is_the_same_for_any_thread_count() {
 // ---- #1026: no view is drawn worse with the option on (acceptance) ----
 
 /// Bends, crossings (with those at a shared end) and line-node hits of the view `graph` drawn with `trunks`.
+/// The options of the drawing before the port and track passes (on by default since 0.21), under the options of the test.
+fn before_ports(mut options: Value) -> Value {
+    for key in [
+        "alignPorts",
+        "spreadPorts",
+        "separateTracks",
+        "keepPortsOffCorners",
+    ] {
+        options[key] = options.get(key).cloned().unwrap_or(json!(false));
+    }
+    options
+}
+
 fn quality(graph: &Value, limit: u64, trunks: Option<&str>) -> (usize, usize, usize) {
-    let options = trunks.map_or(json!({}), |t| json!({"trunks": t}));
+    let options = before_ports(trunks.map_or(json!({}), |t| json!({"trunks": t})));
     let imported = run(json!({"op": "import", "graph": graph, "limit": limit, "options": options}));
     assert_eq!(imported["ok"], true, "{imported}");
     let snapshot: Snapshot = serde_json::from_value(imported["snapshot"].clone()).unwrap();

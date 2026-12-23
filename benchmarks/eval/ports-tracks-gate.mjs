@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Quality gate of the port and track options (issue #1072, provisional): the 15 fingerprint views, import and refine, scored with the
+// Quality gate of the port and track options (issue #1072, provisional): the 15 fingerprint views, import and refine (the four 0.21 options on by default; arm `off` is the default options), scored with the
 // shared metrics (crates/scene/src/metrics.rs through `metrics`): crossings, crossings at a shared endpoint, bends, line-node hits,
 // length, geometry issues, time, and the counts of the issues (close port pairs, near-parallel runs, jogs in front of a port; corner ports, #1094).
 // One JSONL row per dataset, arm and stage. Arms: `off` (default options) and one per `--arm NAME=JSON` (options object).

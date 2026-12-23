@@ -16,9 +16,23 @@ fn object() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// The options of the drawing before the port and track passes (on by default since 0.21), under the options of the test.
+fn before_ports(mut options: Value) -> Value {
+    for key in [
+        "alignPorts",
+        "spreadPorts",
+        "separateTracks",
+        "keepPortsOffCorners",
+    ] {
+        options[key] = options.get(key).cloned().unwrap_or(json!(false));
+    }
+    options
+}
+
 fn import(options: Value) -> Snapshot {
     let r: Value = serde_json::from_str(&dispatch(
-        &json!({"op": "import", "graph": object(), "limit": 100, "options": options}).to_string(),
+        &json!({"op": "import", "graph": object(), "limit": 100, "options": before_ports(options)})
+            .to_string(),
     ))
     .unwrap();
     assert_eq!(r["ok"], true, "{r}");

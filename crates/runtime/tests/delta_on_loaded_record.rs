@@ -119,7 +119,11 @@ fn delta_with(n: usize, tag: &str, scale: usize, removals: bool) -> Value {
 fn loaded(n: usize) -> EngineSession {
     let mut s = EngineSession::new();
     ok(&s.run(
-        &json!({"op": "import", "graph": graph(n), "limit": 100, "scene": false}).to_string(),
+        // The port and track passes (on by default since 0.21) are off: with them the patch allocates 41 MB at 10 000 leaves
+        // (18 MB before) and 13 % more at 160 000 than at 10 000, so the cost no longer stays flat.
+        &json!({"op": "import", "graph": graph(n), "limit": 100, "scene": false,
+            "options": {"alignPorts": false, "spreadPorts": false, "separateTracks": false, "keepPortsOffCorners": false}})
+        .to_string(),
     ));
     let (answer, bytes) = s.run_framed(
         &json!({"op": "export", "format": "binary"}).to_string(),

@@ -36,8 +36,23 @@ fn graph(strategy: &str) -> Value {
     g
 }
 
+/// The options of the drawing before the port and track passes (on by default since 0.21), under the options of the test.
+fn before_ports(mut options: Value) -> Value {
+    for key in [
+        "alignPorts",
+        "spreadPorts",
+        "separateTracks",
+        "keepPortsOffCorners",
+    ] {
+        options[key] = options.get(key).cloned().unwrap_or(json!(false));
+    }
+    options
+}
+
 fn import(graph: &Value, options: Value) -> Snapshot {
-    let r = call(json!({"op": "import", "graph": graph, "limit": 100, "options": options}));
+    let r = call(
+        json!({"op": "import", "graph": graph, "limit": 100, "options": before_ports(options)}),
+    );
     assert_eq!(r["ok"], true, "{r}");
     serde_json::from_value(r["snapshot"].clone()).unwrap()
 }

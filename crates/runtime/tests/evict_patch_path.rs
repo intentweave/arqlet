@@ -152,8 +152,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
         0x1112fcdc69430bc7,
     ),
     ("patch bus default", 0xffbfefded9b84dd6, 0xbaf0f346f25bf6bd),
-    ("evict spacing", 0x2a86dfec7729599b, 0x775b4a563708a352),
-    ("evict default", 0x2a86dfec7729599b, 0x12ba0c03dd14186a),
+    // The two eviction hashes are of the drawing with the port and track passes (on by default since 0.21).
+    ("evict spacing", 0x2a86dfec7729599b, 0x865eb4b57804aa54),
+    ("evict default", 0x2a86dfec7729599b, 0x9e0b0ea07a4ffd72),
 ];
 
 #[test]

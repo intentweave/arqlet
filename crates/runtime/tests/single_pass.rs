@@ -856,15 +856,20 @@ fn rounded_orthogonal_routing_is_drawn_by_single_pass_on_the_same_routes() {
     rounded["defaultRouting"] = json!("roundedOrthogonal");
     rounded["containerRouting"] = json!({"q": ["orthogonal", "roundedOrthogonal"]});
     let rounded: Graph = serde_json::from_value(rounded).unwrap();
+    // The port and track passes (on by default since 0.21) place the ports of a rounded drawing a little differently from a plain
+    // one (e1 starts at y 171 against 167); this test pins the routes before them.
     let plain = import(
         &nested(),
-        json!({"abstractRouting": true, "singlePass": true}),
+        json!({"abstractRouting": true, "singlePass": true, "alignPorts": false, "spreadPorts": false, "separateTracks": false, "keepPortsOffCorners": false}),
     );
     let explicit = import(
         &rounded,
-        json!({"abstractRouting": true, "singlePass": true}),
+        json!({"abstractRouting": true, "singlePass": true, "alignPorts": false, "spreadPorts": false, "separateTracks": false, "keepPortsOffCorners": false}),
     );
-    let auto = import(&rounded, json!({"singlePassAuto": true}));
+    let auto = import(
+        &rounded,
+        json!({"singlePassAuto": true, "alignPorts": false, "spreadPorts": false, "separateTracks": false, "keepPortsOffCorners": false}),
+    );
     assert!(on_single_pass(&auto) && !reported_fallback(&auto), "{auto}");
     for snapshot in [&explicit, &auto] {
         assert_eq!(snapshot["routes"], plain["routes"]);

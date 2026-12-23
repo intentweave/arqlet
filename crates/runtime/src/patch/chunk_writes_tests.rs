@@ -11,9 +11,18 @@ use serde_json::{json, Value};
 pub(super) fn session(g: &Value, extra: Value) -> EngineSession {
     set_chunk_after_for_tests(0);
     let mut s = EngineSession::new();
-    let mut request = json!({"op": "import", "graph": g, "limit": 10000, "scene": false});
+    // The port and track passes (on by default since 0.21) are off: these tests pin the mechanics of a write, and the passes cost
+    // about twelve times the layout of a view of 1000 nodes (the tests ran 35 minutes with them, on a loaded machine).
+    let mut request = json!({"op": "import", "graph": g, "limit": 10000, "scene": false,
+        "options": {"alignPorts": false, "spreadPorts": false, "separateTracks": false, "keepPortsOffCorners": false}});
     for (k, v) in extra.as_object().unwrap() {
-        request[k] = v.clone();
+        if k == "options" {
+            for (name, value) in v.as_object().unwrap() {
+                request["options"][name] = value.clone();
+            }
+        } else {
+            request[k] = v.clone();
+        }
     }
     let a = s.run_value(&request);
     assert_eq!(a["ok"], true, "{a}");

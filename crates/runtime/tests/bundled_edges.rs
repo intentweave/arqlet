@@ -72,6 +72,11 @@ fn options(mode: Option<CrossingEdges>, from: Option<usize>) -> LayoutOptions {
         separate_containers: true,
         crossing_edges: mode,
         bundle_from: from,
+        // The port and track passes are on by default since 0.21; this test pins the drawing before them.
+        align_ports: false,
+        spread_ports: false,
+        separate_tracks: false,
+        keep_ports_off_corners: false,
         ..Default::default()
     }
 }

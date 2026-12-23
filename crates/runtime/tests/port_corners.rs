@@ -1,12 +1,23 @@
 //! Provisional (#1094, `keepPortsOffCorners`): requests and answers through `dispatch` on the benchmark inputs `network-vlan`
 //! (subnets as containers, wide switches whose top ports sat at the corner) and `org-chart`. Ports closer than the corner margin
 //! to a corner of a side that has room move away from it; no crossing, bend or line-node hit is added, every route still ends
-//! at its port and every port keeps its side. Off, the default drawing is unchanged and no option is written.
+//! at its port and every port keeps its side. `import` starts from the drawing before 0.21 (the four options of #1072 and #1094
+//! set to `false`) and applies the options of the test; `import_default` takes the defaults (on since 0.21).
 use arqlet_model::Snapshot;
 use arqlet_runtime::dispatch;
 use serde_json::{json, Value};
 
+/// The drawing before 0.21 plus the given options.
 fn import(name: &str, options: Value, threads: u64) -> Snapshot {
+    let mut merged = json!({"keepPortsOffCorners": false, "spreadPorts": false, "alignPorts": false, "separateTracks": false});
+    merged
+        .as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    import_default(name, merged, threads)
+}
+
+fn import_default(name: &str, options: Value, threads: u64) -> Snapshot {
     let path = format!(
         "{}/../../benchmarks/inputs/{name}.json",
         env!("CARGO_MANIFEST_DIR")
@@ -88,10 +99,14 @@ fn the_result_is_the_same_for_any_thread_count() {
 }
 
 #[test]
-fn off_is_the_default_and_writes_no_option() {
+fn on_is_the_default_and_off_is_written() {
     let text = |s: &Snapshot| serde_json::to_string(&s.options).unwrap();
-    assert!(!text(&import("network-vlan", json!({}), 1)).contains("keepPortsOffCorners"));
-    let on = import("network-vlan", json!({"keepPortsOffCorners": true}), 1);
-    assert!(on.options.keep_ports_off_corners);
-    assert!(text(&on).contains("\"keepPortsOffCorners\":true"));
+    let s = import_default("network-vlan", json!({}), 1);
+    assert!(s.options.keep_ports_off_corners);
+    assert!(!text(&s).contains("keepPortsOffCorners"));
+    let off = import_default("network-vlan", json!({"keepPortsOffCorners": false}), 1);
+    assert!(!off.options.keep_ports_off_corners);
+    assert!(text(&off).contains("\"keepPortsOffCorners\":false"));
+    let options: arqlet_model::LayoutOptions = serde_json::from_str("{}").unwrap();
+    assert!(options.keep_ports_off_corners);
 }

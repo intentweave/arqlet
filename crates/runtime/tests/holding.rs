@@ -38,6 +38,11 @@ fn options(graph: &Graph, hold: bool) -> LayoutOptions {
     options.hold_memberships = hold;
     // The budgets of the fixtures count the crossings of the drawing before the track exchange (on by default since 0.21).
     options.uncross_tracks = false;
+    // The same for the port and track passes (on by default since 0.21).
+    options.align_ports = false;
+    options.spread_ports = false;
+    options.separate_tracks = false;
+    options.keep_ports_off_corners = false;
     options
 }
 
