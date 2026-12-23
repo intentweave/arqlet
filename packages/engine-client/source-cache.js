@@ -277,7 +277,10 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     // Provisional (#827): a record of the binary file (`binary`, a Uint8Array) in place of the JSON snapshot: what is in it (the
     // graph, the engine version) is for the engine to check when it loads it, so the checks that read the snapshot are the engine's.
     const file = record.binary;
-    if (file !== undefined && !(file instanceof Uint8Array)) return reject('invalid');
+    // Provisional (#1133): the file may be an iterable of `Uint8Array` chunks (a stream the host reads from its store): the engine reads
+    // it as it comes. A stream that is cut or wrong is refused as `invalid`, as a damaged buffer is.
+    const streamed = file !== undefined && !(file instanceof Uint8Array) && (typeof file[Symbol.asyncIterator] === 'function' || typeof file[Symbol.iterator] === 'function');
+    if (file !== undefined && !streamed && !(file instanceof Uint8Array)) return reject('invalid');
     const snap = file ? undefined : record.snapshot;
     if (!file && (!snap || typeof snap !== 'object')) return reject('invalid');
     if (record.revision === undefined) return reject('invalid');

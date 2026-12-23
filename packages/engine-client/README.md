@@ -61,6 +61,16 @@ esbuild with a loader) copy the engine along; otherwise pass its URL to `loadEng
 Part of [Arqlet](https://github.com/intentweave/arqlet), an incremental graph-layout
 engine in Rust. See the repository for documentation and the current status.
 
+### Streamed snapshot records (provisional, #1133)
+
+`createSnapshotRecord(session, {revision, binary: true, chunkBytes: 1 << 20})` (from `@arqlet/engine-client/snapshot-record.js`) gives
+the record's `binary` as an async iterable of `Uint8Array` chunks, with `size`, in place of one buffer; store each chunk as it comes.
+`GraphSource.loadSnapshot` may return such an iterable (an `fs.createReadStream`, or any iterable of chunks) as `binary`, and the
+engine reads it as it comes, so neither side holds the whole file. The bytes equal the one-buffer form; it works on the WASM engine
+and on `@arqlet/node` alike. A cut or wrong stream is refused with the engine's message (`session.restoreBinary(chunks)` answers
+`{ok: false, error: 'badBinary: ...'}`; the cache counts `rejected.invalid`) and nothing is loaded half. See
+`docs/integration-guide.md` ("Warm start from a stored snapshot").
+
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
