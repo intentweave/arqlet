@@ -120,14 +120,16 @@ for (const step of tour.steps) {
     for (const scene of [plain.scene, lanes.scene]) for (const e of graph.edges) assert.ok(scene.routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
   }
   if (step.id === 'diagram-types') {
-    // Three graphs of one file, each laid out by the engine: every edge routed once from its source to its target, every node drawn, whatever the diagram type adds is drawing only.
+    // Four graphs of one file, each laid out by the engine: every edge routed once from its source to its target, every node drawn, whatever the diagram type adds is drawing only.
     const {decorate, ruleFindings} = await import(pathToFileURL(join(mods, 'diagrams.js')));
+    const {transitionLabel} = await import(pathToFileURL(join(mods, 'vendor', 'viewer', 'state-machine.js')));
     const parts = graph.graphs;
-    for (const [i, name] of [[1, 'calls'], [3, 'rules'], [7, 'cause-effect']]) {
+    for (const [i, name] of [[1, 'calls'], [3, 'rules'], [7, 'cause-effect'], [9, 'state-machine']]) {
       const g = parts[name], scene = first[i].scene;
       assert.equal(scene.routes.length, g.edges.length, `${name}: one route for each edge`);
       for (const e of g.edges) assert.equal(scene.routes.filter(r => r.id === e.id && r.source === e.source && r.target === e.target).length, 1, `${name}: ${e.id} is routed once, in its logical direction`);
-      assert.deepEqual(scene.nodes.map(n => n.id).sort(), g.nodes.map(n => n.id).sort(), `${name}: every node is drawn`);
+      // The regions of the state machine are the engine's lanes (bands, below), not boxes.
+      assert.deepEqual(scene.nodes.map(n => n.id).sort(), g.nodes.filter(n => n.kind !== 'region').map(n => n.id).sort(), `${name}: every node is drawn`);
       assert.deepEqual(step.requests[i - 1].graph, {$ref: `graph.graphs.${name}`});
     }
     // 1. Call graph: the back calls are marked, and are a feedback set (the graph without them has no cycle); the recursion of walk and visit and the self-call are among them; calls keep their count.
@@ -142,7 +144,7 @@ for (const step of tour.steps) {
     while (queue.length) { const id = queue.pop(); removed++; for (const e of kept.filter(e => e.source === id)) { indegree.set(e.target, indegree.get(e.target) - 1); if (indegree.get(e.target) === 0) queue.push(e.target); } }
     assert.equal(removed, calls.nodes.length, 'without the marked calls the graph has no cycle');
     for (const e of calls.edges) assert.equal(callScene.routes.find(r => r.id === e.id).weight, e.weight, `${e.id}: the route carries the call count`);
-    assert.ok(!first[3].scene.routes.some(r => r.back) && !first[7].scene.routes.some(r => r.back), 'only the call graph asks for back edges');
+    assert.ok(!first[3].scene.routes.some(r => r.back) && !first[7].scene.routes.some(r => r.back), 'only the call graph and the state machine ask for back edges');
     const ctx = (i, extra = {}) => ({scene: first[i].scene, sheet: {}, dataset: graph, answers: first, ...extra});
     const callDecor = decorate('callGraph', ctx(1));
     assert.equal(callDecor.preset, 'callGraph'); assert.equal(callDecor.scene, callScene, 'the decoration does not touch the scene');
@@ -208,6 +210,40 @@ for (const step of tour.steps) {
     assert.equal(JSON.stringify(ceDecor.scene.nodes), JSON.stringify(ceScene.nodes), 'the bracket moves no box');
     assert.equal(JSON.stringify(ceDecor.scene.routes.slice(0, ceScene.routes.length)), JSON.stringify(ceScene.routes), 'the flow routes stay the engine\'s');
     assert.deepEqual(ceDecor.scene.routes.slice(ceScene.routes.length).map(r => [r.id, r.kind]), graph.constraints.map(c => [c.id, 'constraint']));
+    // 4. State machine (#1007): every transition is routed once in its logical direction (checked above for all four graphs), the transitions marked as back edges are a feedback set
+    // (the rest is acyclic) and include the self-transition and the return from Rejected, the members of each region lie inside its band, and every transition with a text has its label.
+    const sm = parts['state-machine'], smScene = first[9].scene, smBack = smScene.routes.filter(r => r.back), model = graph.stateMachine;
+    assert.ok(step.requests[8].options.markBackEdges && step.requests[8].options.swimlanes.kinds.includes('region'));
+    assert.ok(smBack.some(r => r.source === 'draft' && r.target === 'draft'), 'the self-transition is marked');
+    assert.ok(smBack.length >= 2 && smBack.length < sm.edges.length / 2, `${smBack.length} back transitions`);
+    const keptSm = sm.edges.filter(e => e.source !== e.target && !smBack.some(r => r.id === e.id)), degree = new Map(sm.nodes.filter(n => n.kind !== 'region').map(n => [n.id, 0]));
+    for (const e of keptSm) degree.set(e.target, degree.get(e.target) + 1);
+    const ready = [...degree].filter(([, d]) => d === 0).map(([id]) => id); let done = 0;
+    while (ready.length) { const id = ready.pop(); done++; for (const e of keptSm.filter(e => e.source === id)) { degree.set(e.target, degree.get(e.target) - 1); if (degree.get(e.target) === 0) ready.push(e.target); } }
+    assert.equal(done, degree.size, 'without the marked transitions the state machine has no cycle');
+    assert.equal(smScene.membershipLanes.length, sm.nodes.filter(n => n.kind === 'region').length, 'one band for each region');
+    for (const lane of smScene.membershipLanes) {
+      const members = sm.nodes.filter(n => n.parentId === lane.group);
+      assert.ok(members.length > 0);
+      for (const n of members) {
+        const b = smScene.nodes.find(x => x.id === n.id).bounds;
+        assert.ok(b.x >= lane.rect.x - 0.5 && b.x + b.width <= lane.rect.x + lane.rect.width + 0.5 && b.y >= lane.rect.y - 0.5 && b.y + b.height <= lane.rect.y + lane.rect.height + 0.5, `${n.id} lies inside the band ${lane.label}`);
+      }
+    }
+    for (const [id, rows] of Object.entries(step.requests[8].options.nodeRows)) {   // the first row of a box is its title: the name of the state, then its actions
+      assert.deepEqual(rows.map(r => r.id), ['title', ...['entry', 'do', 'exit'].filter(k => model.states[id][k])], `${id}: title, then its actions`);
+      assert.equal(rows[0].label, sm.nodes.find(n => n.id === id).label);
+      assert.deepEqual(smScene.nodes.find(n => n.id === id).rows.map(r => r.label).slice(1), rows.slice(1).map(r => r.label), `${id}: the scene has the rows`);
+    }
+    const texted = sm.edges.filter(e => transitionLabel(model.transitions[e.id]) !== '');
+    assert.ok(texted.length >= 15, 'transitions have texts');
+    for (const e of texted) assert.equal(smScene.labels.filter(l => l.id === e.id).map(l => l.text).join(), transitionLabel(model.transitions[e.id]), `${e.id}: the label is trigger [guard] / effect`);
+    assert.equal(smScene.labels.filter(l => l.kind === 'edge').length, texted.length, 'no other transition has a label');
+    assert.equal(sm.nodes.filter(n => n.kind === 'final').length, 1);
+    const smDecor = decorate('stateMachine', ctx(9));
+    assert.equal(smDecor.preset, 'stateMachine'); assert.equal(smDecor.scene, smScene, 'the decoration does not touch the scene');
+    assert.ok(smDecor.text.some(t => t.startsWith('State Draft in Order: entry / openCart, do / autosave, exit / lockCart')), 'the text view lists the states with their actions');
+    assert.ok(smDecor.text.at(-1).includes('Rejected to Draft: revise (against the flow)'), 'the text view lists the transitions');
   }
   // The section's drawings of the layered views (ports, side nodes, groups, lanes): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
   if (['import', 'edit', 'query', 'drill-down', 'grouping', 'swimlanes', 'diagram-types'].includes(step.id)) {
@@ -236,6 +272,30 @@ for (const step of tour.steps) {
         let count = 0;
         for (const r of a.scene.routes) for (let i = 1; i < r.points.length; i++) for (const n of a.scene.nodes.filter(x => !x.container)) if (hits(r.points[i - 1], r.points[i], n.bounds, round.has(n.id))) count++;
         assert.equal(count, 0, `${step.id} answer ${k}: ${count} line-node hits (gates as discs)`);
+        continue;
+      }
+      // The state machine's pseudostates are discs and diamonds in their boxes (shapes of the graph): the hits are counted against the outline, as for the gates above.
+      if (step.id === 'diagram-types' && k === 9) {
+        const shapes = new Map(graph.graphs['state-machine'].nodes.map(n => [n.id, n.shape]));
+        const hits = (a, b, n) => {
+          const r = n.bounds, shape = shapes.get(n.id), [cx, cy] = [r.x + r.width / 2, r.y + r.height / 2], dx = b.x - a.x, dy = b.y - a.y;
+          if (shape === 'circle') {
+            const len2 = dx * dx + dy * dy, t = len2 ? Math.max(0, Math.min(1, ((cx - a.x) * dx + (cy - a.y) * dy) / len2)) : 0;
+            return Math.hypot(a.x + t * dx - cx, a.y + t * dy - cy) < Math.min(r.width, r.height) / 2 - 0.5;
+          }
+          if (shape === 'polygon') {   // the diamond: |x| / (w / 2) + |y| / (h / 2) is convex along the segment, smallest at an end or where it crosses an axis through the centre
+            const f = t => Math.abs(a.x + t * dx - cx) / (r.width / 2) + Math.abs(a.y + t * dy - cy) / (r.height / 2);
+            return [0, 1, dx ? (cx - a.x) / dx : 0, dy ? (cy - a.y) / dy : 0].filter(t => t >= 0 && t <= 1).some(t => f(t) < 0.96);
+          }
+          let [t0, t1] = [0, 1];
+          for (const [p, q] of [[-dx, a.x - r.x - 0.5], [dx, r.x + r.width - 0.5 - a.x], [-dy, a.y - r.y - 0.5], [dy, r.y + r.height - 0.5 - a.y]]) {
+            if (p === 0) { if (q < 0) return false; } else { const t = q / p; if (p < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t); }
+          }
+          return t0 < t1;
+        };
+        let count = 0;
+        for (const r of a.scene.routes) for (let i = 1; i < r.points.length; i++) for (const n of a.scene.nodes.filter(x => !x.container)) if (hits(r.points[i - 1], r.points[i], n)) count++;
+        assert.equal(count, 0, `${step.id} answer ${k}: ${count} line-node hits (pseudostates by outline)`);
         continue;
       }
       assert.equal(m.metrics.lineNodeHits, 0, `${step.id} answer ${k}: ${m.metrics.lineNodeHits} line-node hits`);
