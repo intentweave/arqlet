@@ -7,6 +7,7 @@ import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { ContainerSizing } from "./ContainerSizing";
 import type { CrossingEdges } from "./CrossingEdges";
+import type { EdgeEndLabels } from "./EdgeEndLabels";
 import type { EdgeRouting } from "./EdgeRouting";
 import type { GroupingCriterion } from "./GroupingCriterion";
 import type { Hidden } from "./Hidden";
@@ -63,6 +64,15 @@ expectWrites: boolean,
  * reads the finished drawing: no box and no route moves. Off by default (omitted), so every drawing is unchanged.
  */
 markBackEdges?: boolean, portLabels: { [key in string]: LabelSpec },
+/**
+ * Provisional (#1151): labels at the two ends of an edge (a role name, a multiplicity), keyed by edge id, each measured by
+ * the host as `edge_labels` are. The engine places each beside its end of the route (the first point for the source, the last
+ * for the target), off nodes, ports, routes and other labels; the scene lists it in `labels` with kind `end` and the id
+ * `<edge id>#source` or `<edge id>#target`. An end label that finds no free place is named in `labelsOmitted` and in a routing
+ * issue, never drawn over something. An edge the drawing lacks, or a bundled route, gets none. Omitted when empty, so
+ * default output does not change.
+ */
+edgeEndLabels?: { [key in string]: EdgeEndLabels },
 /**
  * Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
  */

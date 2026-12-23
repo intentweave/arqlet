@@ -665,18 +665,30 @@ fn reach(track_spacing: f64) -> f64 {
 
 /// `pair_stats`, or no statistics at all when the routes lie too far apart for any of them (the same result, faster).
 fn pair_stats_near(p: &Route, q: &Route, track_spacing: f64) -> Option<PairStats> {
-    near_boxes(p.bounds, q.bounds, reach(track_spacing)).then(|| pair_stats(p, q, track_spacing))
+    near_boxes(p.bounds, q.bounds, reach(track_spacing))
+        .then(|| pair_stats_of::<false>(p, q, track_spacing))
 }
 
 fn pair_stats(p: &Route, q: &Route, track_spacing: f64) -> PairStats {
-    let common_node = [p.edge.source.as_str(), p.edge.target.as_str()]
-        .iter()
-        .any(|id| *id == q.edge.source || *id == q.edge.target);
+    pair_stats_of::<true>(p, q, track_spacing)
+}
+
+/// `TOUCHES` false leaves `touches` 0 (the conflicts of a route do not read it, and its count is the costliest part).
+fn pair_stats_of<const TOUCHES: bool>(p: &Route, q: &Route, track_spacing: f64) -> PairStats {
+    let common_node = || {
+        [p.edge.source.as_str(), p.edge.target.as_str()]
+            .iter()
+            .any(|id| *id == q.edge.source || *id == q.edge.target)
+    };
     let mut lines: BTreeMap<LineId, Line> = BTreeMap::new();
     let mut near = 0.0;
     let (mut crossings, mut shared_endpoint_crossings) = (0, 0);
     let margin = reach(track_spacing);
     for ((a, b), bounds) in p.segs.iter().zip(&p.segment_bounds) {
+        // No segment of `q` is near this one: the pairs below would all be skipped.
+        if !near_boxes(*bounds, q.bounds, margin) {
+            continue;
+        }
         for ((c, d), other_bounds) in q.segs.iter().zip(&q.segment_bounds) {
             if !near_boxes(*bounds, *other_bounds, margin) {
                 continue;
@@ -697,7 +709,7 @@ fn pair_stats(p: &Route, q: &Route, track_spacing: f64) -> PairStats {
             }
             near += near_parallel_overlap(a, b, c, d, track_spacing);
             if proper_crossing(a, b, c, d) {
-                if common_node {
+                if common_node() {
                     shared_endpoint_crossings += 1;
                 } else {
                     crossings += 1;
@@ -726,7 +738,7 @@ fn pair_stats(p: &Route, q: &Route, track_spacing: f64) -> PairStats {
         near,
         crossings,
         shared_endpoint_crossings,
-        touches: if common_node {
+        touches: if !TOUCHES || common_node() {
             0
         } else {
             touches(&p.segs, &q.segs) + touches(&q.segs, &p.segs)
@@ -895,6 +907,74 @@ pub fn route_conflicts_replaced(
     ))
 }
 
+/// The routes of a drawing prepared once, for many measurements of single routes whose points change one at a time (#1160):
+/// the checks of the drawing and the routes of all other edges are shared, so a candidate move costs the route's own
+/// measurement. The answers are those of `route_conflicts` on the drawing with the points as set.
+pub struct ConflictIndex<'a> {
+    drawing: &'a Drawing,
+    parents: Result<BTreeMap<&'a str, Option<&'a str>>, String>,
+    rects: Vec<(&'a DrawNode, Rect)>,
+    routes: Vec<Route<'a>>,
+    /// Per edge: the points as set are not a route (`validate` would refuse the drawing).
+    invalid: Vec<bool>,
+    invalid_count: usize,
+}
+
+fn is_route(points: &[Point]) -> bool {
+    points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) && dedupe(points).len() >= 2
+}
+
+impl<'a> ConflictIndex<'a> {
+    /// The index of `drawing` as it is; `drawing.buses` and `track_spacing` stay those of the drawing.
+    pub fn new(drawing: &'a Drawing) -> Self {
+        let parents = validate(drawing);
+        let invalid: Vec<bool> = drawing.edges.iter().map(|e| !is_route(&e.points)).collect();
+        // A drawing refused by `validate` stays refused; no route is built from points that are not one.
+        let routes: Vec<Route<'a>> = if parents.is_ok() {
+            drawing.edges.iter().map(Route::new).collect()
+        } else {
+            Vec::new()
+        };
+        ConflictIndex {
+            drawing,
+            parents,
+            rects: drawing.nodes.iter().map(|n| (n, rect_of(n))).collect(),
+            routes,
+            invalid_count: invalid.iter().filter(|&&b| b).count(),
+            invalid,
+        }
+    }
+
+    /// Sets the points of the edge number `at` (as `drawing.edges[at].points = ..` would).
+    pub fn set_points(&mut self, at: usize, points: &[Point]) {
+        if self.parents.is_err() {
+            return;
+        }
+        let bad = !is_route(points);
+        if self.invalid[at] != bad {
+            self.invalid[at] = bad;
+            if bad {
+                self.invalid_count += 1;
+            } else {
+                self.invalid_count -= 1;
+            }
+        }
+        if !bad {
+            self.routes[at] = Route::of_points::<false>(&self.drawing.edges[at], points);
+        }
+    }
+
+    /// The conflicts of the route `edge_id` (the first edge of that id), as `route_conflicts` gives them.
+    pub fn route_conflicts(&self, edge_id: &str) -> Result<RouteConflicts, String> {
+        let parents = self.parents.as_ref().map_err(Clone::clone)?;
+        if self.invalid_count > 0 {
+            return Err("an edge has no route".to_string());
+        }
+        let routes: Vec<&Route> = self.routes.iter().collect();
+        Ok(conflicts_among(self.drawing, parents, &self.rects, &routes, &[edge_id])?.remove(0))
+    }
+}
+
 fn conflicts_among(
     drawing: &Drawing,
     parents: &BTreeMap<&str, Option<&str>>,
@@ -927,10 +1007,11 @@ fn conflicts_among(
                 length: route.length,
                 ..RouteConflicts::default()
             };
-            for other in routes
-                .iter()
-                .filter(|r| r.edge.id != edge_id && !same_bus(drawing, edge_id, &r.edge.id))
-            {
+            for other in routes.iter().filter(|r| {
+                near_boxes(route.bounds, r.bounds, reach(drawing.track_spacing))
+                    && r.edge.id != edge_id
+                    && !same_bus(drawing, edge_id, &r.edge.id)
+            }) {
                 let Some(stats) = pair_stats_near(route, other, drawing.track_spacing) else {
                     continue;
                 };
@@ -1330,7 +1411,12 @@ impl<'a> Route<'a> {
     }
 
     fn new_inner<const LEGACY: bool>(edge: &'a DrawEdge) -> Self {
-        let points = normalize(&dedupe(&edge.points));
+        Self::of_points::<LEGACY>(edge, &edge.points)
+    }
+
+    /// The route of `edge` (its ends and bundle) drawn along `points`.
+    fn of_points<const LEGACY: bool>(edge: &'a DrawEdge, points: &[Point]) -> Self {
+        let points = normalize(&dedupe(points));
         let segs: Vec<(Point, Point)> = points
             .windows(2)
             .map(|w| (w[0].clone(), w[1].clone()))

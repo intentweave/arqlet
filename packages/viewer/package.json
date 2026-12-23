@@ -135,6 +135,10 @@
       "types": "./findings.d.ts",
       "default": "./findings.js"
     },
+    "./text.js": {
+      "types": "./text.d.ts",
+      "default": "./text.js"
+    },
     "./scene-transition.js": {
       "types": "./scene-transition.d.ts",
       "default": "./scene-transition.js"
@@ -183,6 +187,8 @@
     "zoom-viewer.d.ts",
     "zoom-handover.js",
     "zoom-handover.d.ts",
+    "text.js",
+    "text.d.ts",
     "scene-transition.js",
     "scene-transition.d.ts",
     "cause-effect.js",
@@ -195,6 +201,8 @@
     "style.d.ts",
     "sketch.js",
     "sketch.d.ts",
+    "arrowheads.js",
+    "arrowheads.d.ts",
     "measure.js",
     "measure.d.ts",
     "README.md",

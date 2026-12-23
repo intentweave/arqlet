@@ -8,6 +8,7 @@
 //   hysteresis.
 // - `sceneExcerpt`: the part of a scene in a rectangle, which the near layer hands to `renderSvg`.
 import {isSceneColumns, sceneOfColumns} from './scene-columns.js';
+import {arrowShapeOf, headTriangles, trimFits, trimOf, trimPoints} from './arrowheads.js';
 import {createStyle, glyphOf, orientGlyphs, outlineOf, routeToGlyphs} from './style.js';
 import {shapeOutline, sketchHatch, sketchOf, sketchRoute, sketchShape} from './sketch.js';
 
@@ -283,8 +284,12 @@ export function sceneBuffers(input, state = {}) {
     const drawn = routeToGlyphs(route.points, glyphs.get(route.source), glyphs.get(route.target)), sk = sketchOf(look);
     // A sketched route: the second stroke first (no arrowhead), then the first, which ends where the route ends.
     const strokes = sk ? sketchRoute(drawn, route.id, sk.roughness) : null;
-    if (strokes?.echo && !look.dash) lines.push({points: strokes.echo, ...traced(route.id, colour, width, opacity), start: false, arrow: null, dash: [0, 0]});
-    lines.push({points: strokes ? strokes.line : drawn, ...traced(route.id, colour, width, opacity), start: back > 0, arrow: look.arrow === 'none' || noArrow.has(route.id) ? null : look.arrow ? hex(look.arrow) : COLOURS.arrow, dash: dashOf(look.dash)});
+    if (strokes?.echo && !look.dash) lines.push({points: strokes.echo, ...traced(route.id, colour, width, opacity), arrow: null, dash: [0, 0]});
+    const noHead = look.arrow === 'none' || noArrow.has(route.id), head = noHead ? null : arrowShapeOf(look.arrowHead);
+    const tail = noHead ? null : look.arrowStart !== undefined ? arrowShapeOf(look.arrowStart) : back > 0 ? head : null;
+    // A hollow head hides no line: the route ends at its base (as renderSvg).
+    const full = strokes ? strokes.line : drawn, cutEnd = head && trimFits(full, head), cutStart = tail && trimFits([...full].reverse(), tail);
+    lines.push({points: cutEnd || cutStart ? trimPoints(full, cutStart ? trimOf(tail) : 0, cutEnd ? trimOf(head) : 0) : full, ...traced(route.id, colour, width, opacity), head, tail, full, arrow: noHead ? null : look.arrow ? hex(look.arrow) : COLOURS.arrow, dash: dashOf(look.dash)});
     if ((aggregated && total > 1) || weight > 1) {
       const mid = route.points[Math.floor(route.points.length / 2)];
       text({x: mid.x + 6, y: mid.y - 6, text: aggregated && back ? `${weight} ⇄ ${back}` : String(weight), size: 12, colour: COLOURS.text});
@@ -304,11 +309,13 @@ export function sceneBuffers(input, state = {}) {
     }
     if (p.length >= 2 && line.arrow !== null) {
       const arrowColour = line.arrow ?? COLOURS.arrow;
-      const arrow = (end, from) => { for (const [x, y] of arrowCorners(end, end.x - from.x, end.y - from.y)) routeLayer.triangles.push(x, y, depth, ...arrowColour); };
-      const last = p.length - 1;
-      let j = last - 1; while (j > 0 && p[j].x === p[last].x && p[j].y === p[last].y) j--;
-      arrow(p[last], p[j]);
-      if (line.start) { let s = 1; while (s < last && p[s].x === p[0].x && p[s].y === p[0].y) s++; arrow(p[0], p[s]); }
+      // The heads are placed on the route as it was before a hollow head cut it short.
+      const f = line.full ?? p, last = f.length - 1;
+      const arrow = (shape, end, from) => { for (const tri of headTriangles(shape, end, end.x - from.x, end.y - from.y)) for (const [x, y] of tri) routeLayer.triangles.push(x, y, depth, ...arrowColour); };
+      let j = last - 1; while (j > 0 && f[j].x === f[last].x && f[j].y === f[last].y) j--;
+      const head = line.head === undefined ? 'triangle' : line.head;
+      if (head) arrow(head, f[last], f[j]);
+      if (line.tail) { let s = 1; while (s < last && f[s].x === f[0].x && f[s].y === f[0].y) s++; arrow(line.tail, f[0], f[s]); }
     }
   });
   for (const bus of scene.busLines ?? []) {

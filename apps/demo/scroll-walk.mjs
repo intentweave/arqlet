@@ -265,6 +265,8 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
       const [op, prefetched] = ahead[id];
       await until(async () => (await count(op)) >= prefetched, `${label}: ${id}: the answer for beat 1 is prefetched`, 90000);
+      // The request being sent is not its answer: wait for the page's own signal that the answers of beat 0's prefetch are in.
+      await until(async () => evaluate(`${stage(id)}.dataset.ahead === '0'`), `${label}: ${id}: the answers of the prefetch are in`, 90000);
       // The engine may still be answering the prefetch (one request per round of demand): wait until the count of requests holds still.
       for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
       const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
@@ -305,7 +307,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     }
   }
 
-  // --- The diagram types (section 13): each beat draws its preset (the call graph's back calls dashed and its calls of several widths, the rule graph's findings in red and grey
+  // --- The diagram types (section 13): each beat draws its preset (the state machine's ringed final state, back transitions and regions; the call graph's back calls dashed and its calls of several widths, the rule graph's findings in red and grey
   // with the label at the conflict, the cause-effect graph's constraint bracket and the decision table below it), and the table is there only in the last beat.
   if (!process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes('diagram-types')) try {
     const id = 'diagram-types';
@@ -343,6 +345,19 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check(inside, `${id}, beat 2: the table lies below the drawing and inside the window`);
     check((await outside(id)).length === 0, `${id}, beat 2: the whole drawing is inside the stage beside the table`);
     await shot('diagram-types-cause-effect');
+    await goBeat(id, 3);
+    await until(async () => (await drawn())?.preset === 'stateMachine', `${label}: stateMachine is drawn`, 30000); await sleep(200);
+    // The state machine: the preset, the final state's ring (two concentric discs), the back transitions dashed, the regions' names and the transition labels, no table, inside the stage.
+    const sm = await evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#${id} svg.drawing:not([hidden])'), t = [...s.querySelectorAll('text')].map(x => x.textContent), circles = [...s.querySelectorAll('circle')];
+      const rings = circles.filter(c => circles.some(d => d !== c && d.getAttribute('cx') === c.getAttribute('cx') && d.getAttribute('cy') === c.getAttribute('cy') && Number(d.getAttribute('r')) < Number(c.getAttribute('r'))));
+      return {preset: s.dataset.preset, dashed: [...s.querySelectorAll('polyline[data-route-id]')].filter(l => l.getAttribute('stroke-dasharray')).length, rings: rings.length,
+        regions: ['Payment', 'Fulfilment'].filter(x => t.includes(x)).length, labels: ['edit / recalculate', 'revise', 'packed / printLabel', 'cancel [not shipped]', '[approved]'].filter(x => t.includes(x)).length,
+        rows: t.filter(x => /^(entry|do|exit) \\/ /.test(x)).length, history: ['H', 'H*'].filter(x => t.includes(x)).length}; })())`).then(JSON.parse);
+    check(sm.preset === 'stateMachine' && sm.rings === 1 && sm.dashed >= 2 && sm.regions === 2 && sm.labels === 5 && sm.rows === 11 && sm.history === 2, `${id}, beat 3: the state machine with its preset (${JSON.stringify(sm)})`);
+    check(!(await drawn()).tableShown, `${id}, beat 3: no table`);
+    check((await outside(id)).length === 0, `${id}, beat 3: the whole drawing is inside the stage`);
+    await shot('diagram-types-state-machine');
     await goBeat(id, 1); await sleep(300);
     check(!(await drawn()).tableShown, `${id}: the table goes away with the beat`);
     check(ce.text > 0, `${id}: the text view lists the combinations`);

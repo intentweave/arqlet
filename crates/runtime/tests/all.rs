@@ -26,6 +26,8 @@ mod bulk_columns;
 mod bundled_edges;
 #[path = "bus_line.rs"]
 mod bus_line;
+#[path = "bus_taps_clear.rs"]
+mod bus_taps_clear;
 #[path = "cancel_overhead_bench.rs"]
 mod cancel_overhead_bench;
 #[path = "carry_bus.rs"]
@@ -141,6 +143,8 @@ mod edge_weights;
 mod edges_budget;
 #[path = "elk.rs"]
 mod elk;
+#[path = "end_labels.rs"]
+mod end_labels;
 #[path = "engine_choice.rs"]
 mod engine_choice;
 #[path = "estimate.rs"]

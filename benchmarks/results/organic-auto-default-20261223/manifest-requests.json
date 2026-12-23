@@ -1,0 +1,390 @@
+[
+ {
+  "name": "sparse-n60-d0.6-s9101",
+  "cat": "sparse",
+  "seed": 9101,
+  "nodes": 60,
+  "edges": 36,
+  "sha256": "caff4464ef8e1bef320e817515a87ba603e3612f73fb63db7ca31767079aa215"
+ },
+ {
+  "name": "sparse-n150-d0.9-s9102",
+  "cat": "sparse",
+  "seed": 9102,
+  "nodes": 150,
+  "edges": 135,
+  "sha256": "ce98f4ee739db7ccb71642e06d8e03d39dda14b709419f201377bddee2540188"
+ },
+ {
+  "name": "sparse-n300-d1.1-s9103",
+  "cat": "sparse",
+  "seed": 9103,
+  "nodes": 300,
+  "edges": 330,
+  "sha256": "4074617b9264827ee0b19cd0c2f5d736a29bd28b8776b2b069a2bfd360e05e34"
+ },
+ {
+  "name": "sparse-n450-d0.5-s9104",
+  "cat": "sparse",
+  "seed": 9104,
+  "nodes": 450,
+  "edges": 225,
+  "sha256": "bcbbff2523c9a8b0eda1467abdf4623f42ccd1d6b87a2f1b67f2f2b49d2c4f92"
+ },
+ {
+  "name": "sparse-n150-d1.2-s9105",
+  "cat": "sparse",
+  "seed": 9105,
+  "nodes": 150,
+  "edges": 180,
+  "sha256": "261bc4766503aae34a30dac9e9bc8686a560658f8f6093699ef2d7e5b50576bc"
+ },
+ {
+  "name": "planar-10x10-s9201",
+  "cat": "near-planar",
+  "seed": 9201,
+  "nodes": 100,
+  "edges": 172,
+  "sha256": "5a45491dba7ffbe36ff1644d140d24e60d041786a0804c551798c6692e4e7024"
+ },
+ {
+  "name": "planar-15x15-s9202",
+  "cat": "near-planar",
+  "seed": 9202,
+  "nodes": 225,
+  "edges": 513,
+  "sha256": "b4ae26881ea4e282ac6933d5d6c85959e6c58b9392addf23040af54790abab35"
+ },
+ {
+  "name": "planar-20x20-s9203",
+  "cat": "near-planar",
+  "seed": 9203,
+  "nodes": 400,
+  "edges": 816,
+  "sha256": "56850999ffcffd0d1eb9ae09311a4feb5383bcd0c1f7d51ddd96172f653c99bf"
+ },
+ {
+  "name": "planar-8x14-s9204",
+  "cat": "near-planar",
+  "seed": 9204,
+  "nodes": 112,
+  "edges": 293,
+  "sha256": "abd84e9258149cfb5287bff639afb198f4c935a58bd5889450a99539b6c8c788"
+ },
+ {
+  "name": "tree-n100-x0-s9301",
+  "cat": "tree",
+  "seed": 9301,
+  "nodes": 100,
+  "edges": 99,
+  "sha256": "9ada1535f48f0d99785af7bed3622b701cb87ee0580dad361bb8cecab755d196"
+ },
+ {
+  "name": "tree-n300-x0-s9302",
+  "cat": "tree",
+  "seed": 9302,
+  "nodes": 300,
+  "edges": 299,
+  "sha256": "b6d635026f352588e6a59103f02f21b9cc6c22e3e476c9234b6061a122822958"
+ },
+ {
+  "name": "tree-n500-x0-s9303",
+  "cat": "tree",
+  "seed": 9303,
+  "nodes": 500,
+  "edges": 499,
+  "sha256": "7cab4658b735ddf9cee6851addd8547b2cb50ad2b324e21af28e778df520cb1c"
+ },
+ {
+  "name": "tree-n200-x15-s9304",
+  "cat": "tree",
+  "seed": 9304,
+  "nodes": 200,
+  "edges": 213,
+  "sha256": "4c82025b098bca363d1a025f44c9077af387e9a4c2c62cd78a2a51aa278c23a8"
+ },
+ {
+  "name": "dense-n100-d1.3-s9401",
+  "cat": "dense",
+  "seed": 9401,
+  "nodes": 100,
+  "edges": 143,
+  "sha256": "a82c6bbf53ed848c5aec1be8adf79d89b1dce6fb1909a6ac4ad5bcae89be7017"
+ },
+ {
+  "name": "dense-n100-d1.5-s9402",
+  "cat": "dense",
+  "seed": 9402,
+  "nodes": 100,
+  "edges": 150,
+  "sha256": "9a8c553c5dc8e18744917afad8368d84066dfa0e60fcf1859cceb5e14df77c1d"
+ },
+ {
+  "name": "dense-n99-d3-s9403",
+  "cat": "dense",
+  "seed": 9403,
+  "nodes": 99,
+  "edges": 310,
+  "sha256": "493d6dc73118d4c2956c50f7588a950dc2903d66968db5325842854c79c70c9a"
+ },
+ {
+  "name": "dense-n100-d2-s9404",
+  "cat": "dense",
+  "seed": 9404,
+  "nodes": 100,
+  "edges": 200,
+  "sha256": "693b3d40b6d1a43b407142b0c2f2620be9d05735c22638feb913a6b26a3ab597"
+ },
+ {
+  "name": "dense-n120-d1.4-s9405",
+  "cat": "dense",
+  "seed": 9405,
+  "nodes": 120,
+  "edges": 181,
+  "sha256": "5e1b26a963e63183bd876affec2bdb6dbb60f5bd8d8882da2147edd88c6c8933"
+ },
+ {
+  "name": "dense-n150-d1.7-s9406",
+  "cat": "dense",
+  "seed": 9406,
+  "nodes": 150,
+  "edges": 255,
+  "sha256": "8c477d64d181e6a3c804ab2425aaf5866d4dd30d848e311e29cf5d5386d9fa04"
+ },
+ {
+  "name": "dense-n200-d2.5-s9407",
+  "cat": "dense",
+  "seed": 9407,
+  "nodes": 200,
+  "edges": 513,
+  "sha256": "a7cf1b6a7ef3d63c7482d5a3706b771825a6cf8d7e2ae1c467af37c09a833533"
+ },
+ {
+  "name": "dense-n250-d4-s9408",
+  "cat": "dense",
+  "seed": 9408,
+  "nodes": 250,
+  "edges": 1000,
+  "sha256": "db10f3cd42021adc1e1f7ee0ae05a237ed3db22c6b3e33e7cf73c13f0a17f007"
+ },
+ {
+  "name": "dense-n300-d3-s9409",
+  "cat": "dense",
+  "seed": 9409,
+  "nodes": 300,
+  "edges": 913,
+  "sha256": "2e302aa8bce130c37f08744dbabb96c8ce7cdab7452784e78b7f4d89be1a55e7"
+ },
+ {
+  "name": "dense-n400-d2-s9410",
+  "cat": "dense",
+  "seed": 9410,
+  "nodes": 400,
+  "edges": 800,
+  "sha256": "2b2b2559525d65a9291c1f140cb17d78d1ab62376344cef76376ba557f2f2832"
+ },
+ {
+  "name": "dense-n500-d1.6-s9411",
+  "cat": "dense",
+  "seed": 9411,
+  "nodes": 500,
+  "edges": 813,
+  "sha256": "8de412da152068dd5a1758ac49fd108a5f9ba37d923dbbd536cc50db1bac5eb2"
+ },
+ {
+  "name": "dense-n500-d5-s9412",
+  "cat": "dense",
+  "seed": 9412,
+  "nodes": 500,
+  "edges": 2500,
+  "sha256": "fc6ae7c098488650df4e89a8f159e9f15f5766b65e7ad0594e33be62f34f967e"
+ },
+ {
+  "name": "dense-n160-d8-s9413",
+  "cat": "dense",
+  "seed": 9413,
+  "nodes": 160,
+  "edges": 1293,
+  "sha256": "9a9019486bdbe39d338c81e8fc6de1278ef2cd5db4a479cd3f564432e425491a"
+ },
+ {
+  "name": "comp-5x40-d1.0",
+  "cat": "components",
+  "seed": 9501,
+  "nodes": 200,
+  "edges": 195,
+  "sha256": "426714fc30f3bfd18e31c8b95d474dc0de78acd5ed0e94f2de1ffd54eb33fe2a"
+ },
+ {
+  "name": "comp-20x15-d1.5",
+  "cat": "components",
+  "seed": 9502,
+  "nodes": 300,
+  "edges": 435,
+  "sha256": "a8ae8d2df85878d71bb9673ac619ec3784874b59b571d35d596b39aa1564cb5f"
+ },
+ {
+  "name": "comp-mixed-d2.0",
+  "cat": "components",
+  "seed": 9503,
+  "nodes": 260,
+  "edges": 496,
+  "sha256": "1d4f746a434c5e2e51133c055cfab177f729d7c805d86c7e22eade4c64c435ef"
+ },
+ {
+  "name": "comp-40x8-d1.0",
+  "cat": "components",
+  "seed": 9504,
+  "nodes": 320,
+  "edges": 280,
+  "sha256": "26106953c432a5c86e66f6a4390d0b75d5b6691418db53594ac272decef2778b"
+ },
+ {
+  "name": "comp-3x80-d2.5",
+  "cat": "components",
+  "seed": 9505,
+  "nodes": 240,
+  "edges": 593,
+  "sha256": "11816b25b8bebfe555f973b86b1499c1228567d212bdfe77898e8f461e4730a3"
+ },
+ {
+  "name": "nested-6x40-d2.0",
+  "cat": "nested",
+  "seed": 9601,
+  "nodes": 240,
+  "edges": 486,
+  "sha256": "f7d57631ebc96da95bdb29a2df321f81a1f894c38f326dc88e852dae6825abd5"
+ },
+ {
+  "name": "nested-4x60-d3.0",
+  "cat": "nested",
+  "seed": 9602,
+  "nodes": 240,
+  "edges": 739,
+  "sha256": "9c0bf47aa2a087059b09ac2fbbc5fda85643564c1853420292dcb7feab8b515a"
+ },
+ {
+  "name": "nested-10x15-d1.2",
+  "cat": "nested",
+  "seed": 9603,
+  "nodes": 150,
+  "edges": 192,
+  "sha256": "2711faa28a98ca8cad400cf24027560e675dc06888c1f2769892d40e6a313dce"
+ },
+ {
+  "name": "nested-3x2x50-d2.2",
+  "cat": "nested",
+  "seed": 9604,
+  "nodes": 300,
+  "edges": 668,
+  "sha256": "6c84ebcd9ae8048a8d296e6136680e131ed18479597da21f8ea1aa420f7cf89a"
+ },
+ {
+  "name": "pinned-dense-n150",
+  "cat": "pinned",
+  "seed": 9701,
+  "nodes": 150,
+  "edges": 400,
+  "sha256": "6b3a119a98f7d65a13a64ec2bc2b41225e716a3ce38f3d5adc330528393f818d",
+  "followUp": {
+   "op": "pin",
+   "nodeId": "n7",
+   "position": {
+    "x": 40,
+    "y": 40
+   }
+  }
+ },
+ {
+  "name": "pinned-nested",
+  "cat": "pinned",
+  "seed": 9702,
+  "nodes": 210,
+  "edges": 529,
+  "sha256": "33f9c481461f3b65c8fa7ad26d6a6e59417900cc625b9e00e09f16ded884bb03",
+  "followUp": {
+   "op": "pin",
+   "nodeId": "g1n3",
+   "position": {
+    "x": 60,
+    "y": 60
+   }
+  }
+ },
+ {
+  "name": "warm-dense-n200-drag",
+  "cat": "warm-start",
+  "seed": 9703,
+  "nodes": 200,
+  "edges": 520,
+  "sha256": "affcbc8270d3a5e7ffbdb8451217f2b908f64facf6a5ce9832501a09be49c259",
+  "followUp": {
+   "op": "drag",
+   "node": "n11",
+   "position": {
+    "x": 1500,
+    "y": 40
+   }
+  }
+ },
+ {
+  "name": "ds-tree-200",
+  "cat": "fingerprint-set",
+  "seed": null,
+  "nodes": 200,
+  "edges": 199,
+  "limit": 200,
+  "inputSha256": "402b15c29c0ddd774a1d878ea27c8b26b1565f309ad9f014a3d0437a7468215d",
+  "sha256": "663842c25da5e04177bd1e8b34d3c7fa0a8464e6968eef49f68ba108ff999a92"
+ },
+ {
+  "name": "ds-tree-300",
+  "cat": "fingerprint-set",
+  "seed": null,
+  "nodes": 300,
+  "edges": 299,
+  "limit": 300,
+  "inputSha256": "ae4121819bc649786ba2f19d93aaf0d01a058a5113d0118b5404979dba29f8f7",
+  "sha256": "bcbaa7ba40213e42de2db6f838fdf47b9ff4ca90eb99a9ec37a289eecc2c49ed"
+ },
+ {
+  "name": "ds-synthetic-2k",
+  "cat": "fingerprint-set",
+  "seed": null,
+  "nodes": 2286,
+  "edges": 6125,
+  "limit": 400,
+  "inputSha256": "7eeac300e66d7f51a108419689473a99470cc49e81a7c604b75a4fa8fa7d39f2",
+  "sha256": "d3eecea069016a0050ca2175e94699b422954dfb0a9d379b1291aebf6ab3a3d1"
+ },
+ {
+  "name": "ds-synthetic-5k",
+  "cat": "fingerprint-set",
+  "seed": null,
+  "nodes": 5715,
+  "edges": 15263,
+  "limit": 400,
+  "inputSha256": "94c1d3c62dc3bea5822cfc3ca26fb9e6ed052e8efae346f0e62299f6d2dca93b",
+  "sha256": "2fe2b071b10bab346576b9c3e564c5c5c79fab0dadeaf97d5ccc843d725631ba"
+ },
+ {
+  "name": "ds-full-1000",
+  "cat": "fingerprint-set",
+  "seed": null,
+  "nodes": 1100,
+  "edges": 1334,
+  "limit": 400,
+  "inputSha256": "2325af73296961a9903556bf07e53a3054fd6dec8011837955af39cd41c5e6a5",
+  "sha256": "b0795c75615f45aaab83ec20e9ba079170430fafd887a92fbe872c98218cc3a5"
+ },
+ {
+  "name": "ds-layerweave-code",
+  "cat": "fingerprint-set",
+  "seed": null,
+  "nodes": 4579,
+  "edges": 10217,
+  "limit": 400,
+  "inputSha256": "9358bd76d852179ff376700bdb2d14e0d0cdffd252f32a474458a36a852d84e0",
+  "sha256": "b7c35145ef646630623ff02223c4d95871583c9b7a3a82a0ced90d72ec1d5d1a"
+ }
+]

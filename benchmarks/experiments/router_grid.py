@@ -64,10 +64,10 @@ def view_sets():
             "all": report + other + [c for c in corpus if c not in report] + large}
 
 
-def request(name):
+def request(name, style="lines"):
     if name.startswith("mesh-"):
         units, buses, children, edges, seed = name[5:].split("-")
-        args = ["node", str(ROOT / "benchmarks/experiments/bus-mesh.mjs"), units, buses, "organic", "lines",
+        args = ["node", str(ROOT / "benchmarks/experiments/bus-mesh.mjs"), units, buses, "organic", style,
                 children, edges, seed[1:]]
         return json.loads(subprocess.run(args, check=True, capture_output=True, text=True, timeout=120).stdout)
     if name.startswith("corpus:"):
@@ -143,9 +143,13 @@ def absolute(snapshot):
 
 
 def through(points, b):
+    return through_by(points, b, EPS)
+
+
+def through_by(points, b, depth):
     for p, q in zip(points, points[1:]):
-        if (max(p["x"], q["x"]) > b["x"] + EPS and min(p["x"], q["x"]) < b["x"] + b["width"] - EPS
-                and max(p["y"], q["y"]) > b["y"] + EPS and min(p["y"], q["y"]) < b["y"] + b["height"] - EPS):
+        if (max(p["x"], q["x"]) > b["x"] + depth and min(p["x"], q["x"]) < b["x"] + b["width"] - depth
+                and max(p["y"], q["y"]) > b["y"] + depth and min(p["y"], q["y"]) < b["y"] + b["height"] - depth):
             return True
     return False
 
@@ -196,6 +200,25 @@ def measure(binary, body, snapshot):
         found = sum(1 for i, b in boxes.items() if i not in skip and through(points, b))
         hits["tap" if e in taps else "router"] += bool(found)
         hits["boxHits"] += found
+    # Bus bars (`busStyle: bar`): taps and bars through boxes (any depth over EPS; "deep" is over half a unit).
+    bar = {"taps": 0, "tapsThrough": 0, "tapsDeep": 0, "barsThrough": 0, "barsOverMembers": 0}
+    for bus in graph.get("buses", []):
+        line = snapshot.get("busLines", {}).get(bus["id"])
+        if not line:
+            continue
+        member_of = {t["edge"]: t["node"] for t in bus.get("taps", [])}
+        around_bus = set(up(bus["id"]))
+        for edge, points in line["taps"].items():
+            skip = set(up(member_of.get(edge))) | around_bus
+            bar["taps"] += 1
+            bar["tapsThrough"] += any(through(points, b) for i, b in boxes.items() if i not in skip)
+            bar["tapsDeep"] += any(through_by(points, b, 0.5001) for i, b in boxes.items() if i not in skip)
+        rect = line["bar"]
+        corners = [{"x": rect["x"], "y": rect["y"]}, {"x": rect["x"] + rect["width"], "y": rect["y"] + rect["height"]}]
+        others = [i for i, b in boxes.items() if i not in around_bus and i != bus["id"] and through(corners, b)]
+        member_ids = set(member_of.values())
+        bar["barsThrough"] += any(i not in member_ids for i in others)
+        bar["barsOverMembers"] += any(i in member_ids for i in others)
     # The drawing as the `metrics` operation takes it.
     members = {r["id"] for r in snapshot["routes"] if r.get("bundle_of")}
     ports = {(p["edgeId"], p["endpoint"]): p["id"] for p in snapshot.get("resolvedPorts", [])}
@@ -217,7 +240,7 @@ def measure(binary, body, snapshot):
     metrics = json.loads(got.stdout)["metrics"]
     return {
         "edges": len(edges), "boxes": len(boxes), "missingRoutes": missing, "endsOffTheirBoxes": sorted(ends_off),
-        "obliqueRoutes": oblique, "through": {**hits, "routes": hits["router"] + hits["tap"]},
+        "bar": bar, "obliqueRoutes": oblique, "through": {**hits, "routes": hits["router"] + hits["tap"]},
         "geometryIssues": len(snapshot.get("geometryIssues", [])),
         "routingIssues": len(snapshot.get("routingIssues", [])),
         "routeConflicts": len(snapshot.get("routeConflicts", [])),
@@ -373,6 +396,8 @@ def main():
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--times", action="store_true", help="only the times and the digests")
     parser.add_argument("--limit", type=int, default=900)
+    parser.add_argument("--style", default="lines", help="busStyle of the generated mesh views (lines or bar)")
+    parser.add_argument("--option", default="sparseRepairGrid", help="the option an arm with ,on sets")
     args = parser.parse_args()
     if args.summarize:
         summarize(args.summarize, args.base)
@@ -401,12 +426,12 @@ def main():
     }
     with open(args.out, "a") as out:
         for name in wanted:
-            body = request(name)
+            body = request(name, args.style)
             for turn in range(args.runs):
                 for arm, binary, on in arms:
                     sent = json.loads(json.dumps(body))
                     if on:
-                        sent.setdefault("options", {})["sparseRepairGrid"] = True
+                        sent.setdefault("options", {})[args.option] = True
                     record = {**meta, "view": name, "arm": arm, "option": on, "run": turn,
                               "load": [round(v, 2) for v in os.getloadavg()],
                               "date": time.strftime("%Y-%m-%dT%H:%M:%S%z")}

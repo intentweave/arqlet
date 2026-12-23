@@ -4,6 +4,7 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
 
 - `svg.js`: `renderSvg(svgElement, scene, options)`;
 - `svg-export.js` (provisional, #295): `sceneToSvg(scene, {style, scale, title, background, idPrefix})`, the same drawing as `renderSvg` as a standalone SVG string (`xmlns`, `viewBox`, markers inside), without a DOM: in Node, a worker or the browser. `node tools/graph-to-svg.mjs GRAPH.json` in the repository lays out a graph file and writes it as SVG. Callbacks and `trace` are not part of a file;
+- `text.js` (provisional, #985): `sceneToText(scene, {ascii, rounded, scale, aspect})`, a scene as text on a character grid, for a terminal, a log, an issue or an LLM: boxes with box-drawing characters and their label (cut with `…`), containers as frames with the title in the top border, routes as `─│` with corners and `┼` at crossings, an arrowhead (`▶◀▲▼`) in the free cell before the target (logical direction kept), bus bars as `═`/`║` with their taps. `ascii: true` draws with `+ - | > < ^ v` instead. `scale` is world units per column (default 8, or the track spacing where smaller; a row is `aspect` (1.5) times as tall). No route character is drawn inside a box; edge labels, ports, hulls, hub references and open ends are not drawn. Deterministic, no DOM. Tests `text.test.mjs` (golden files `golden/text-*.txt`).
 - `react-flow.js`: `toReactFlow(scene, {overlayNode?})`, nodes and edges for React Flow (no React dependency); bus bars
   and taps, junction dots and hub-reference stubs come back as overlays in flow coordinates (`busLines`, `junctions`,
   `hubRefs`), or, with `overlayNode`, as one inert node of type `arqletOverlay` that a host's node type draws;
@@ -157,6 +158,22 @@ renderSvg(svg, scene, {style: {
   outline of the GPU layer stays exact.
 - `font` (sheet field): a CSS font-family hint for every text, set on the SVG and used by the GPU layer's texts. No
   font is shipped; without `font` the host's font is used, and a hint should end with the host's fallback.
+
+## Arrowheads and line styles (provisional, #1152)
+
+Edge style rules take `arrowHead` (the shape at the target), `arrowStart` (the shape at the source) and `dash` by name.
+Shapes: `triangle` (filled, the default), `hollowTriangle`, `open` (two strokes), `diamond`, `filledDiamond`, `circle`
+and `none`; `arrow` stays the colour (`'none'` draws no head at either end). `dash` is `solid`, `dashed`, `dotted` or a
+`stroke-dasharray` as before. The route of a hollow head (`hollowTriangle`, `diamond`) ends at the head's base, so the
+line does not show through; the tip lies where the route ends. `renderSvg` (markers), the GPU buffers of
+`sceneBuffers` (triangles) and `toReactFlow` (`data.look.arrowHead`, `arrowStart`, `dash`; the host draws) read the same
+properties; the shapes are in `arrowheads.js`. There is no lollipop (SysML v1 and UML only): a used interface is a
+dashed edge with an open head.
+
+```js
+const style = {rules: [{selector: 'edge[kind=uses]', style: {arrowHead: 'open', dash: 'dashed'}},
+                       {selector: 'edge[kind=has]', style: {arrowStart: 'diamond', arrowHead: 'open'}}]};
+```
 
 ## Properties on nodes (provisional)
 
