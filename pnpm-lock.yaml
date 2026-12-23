@@ -14,6 +14,9 @@ importers:
       '@arqlet/viewer':
         specifier: workspace:*
         version: link:packages/viewer
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
   apps/playground:
     dependencies:

@@ -3783,8 +3783,8 @@ pub struct LayoutOptions {
     /// stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
     /// port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
     /// neighbours of at least the smaller of its old gap and 10 units; the moved segment must stay clear of other routes and
-    /// nodes. Omitted when off, so the default output does not change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// nodes. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub align_ports: bool,
     /// Provisional (#1072): after the routes of single pass are built, two ports on one side of a node whose routes cross
     /// each other (the order of the ports is against the directions the routes arrive from) exchange their places, with the
@@ -4883,7 +4883,7 @@ impl Default for LayoutOptions {
             border_order_by_peers: true,
             uncross_tracks: true,
             order_by_fixed_ports: false,
-            align_ports: false,
+            align_ports: true,
             order_ports_by_approach: false,
             spread_ports: false,
             separate_tracks: false,

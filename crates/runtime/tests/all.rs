@@ -509,6 +509,8 @@ mod sparse_stress;
 mod stable_order;
 #[path = "stacked_containers.rs"]
 mod stacked_containers;
+#[path = "statechart.rs"]
+mod statechart;
 #[path = "straight_detours.rs"]
 mod straight_detours;
 #[path = "strategy_switch.rs"]

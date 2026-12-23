@@ -34,6 +34,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "engine-version.d.ts",
+    "engine-version.js",
     "README.md",
     "LICENSE-APACHE",
     "LICENSE-MIT",

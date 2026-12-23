@@ -286,6 +286,10 @@ for (const name of ['bpmn-pools', 'workflow-dag']) {
   requests.push([`import ${name}, ports and tracks`, {op: 'import', graph: graph(`benchmarks/inputs/${name}.json`), limit: 100,
     options: {orderPortsByApproach: true, spreadPorts: true, alignPorts: true, separateTracks: true}}]);
 }
+// `alignPorts` is on by default since 0.21 (#1160; every import above runs it); with it off the drawing before it must be the same
+// natively and in WASM too.
+requests.push(['import bpmn-pools, align ports off', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {alignPorts: false}}]);
 // Side nodes in the first rank of a container across the flow (#1099, `sideNodesByPeers`): the demo's object, whose groups are all
 // vertical inside a horizontal root, and a benchmark input; the drawing must be the same natively and in WASM.
 requests.push(['import object, side nodes by peers', {op: 'import', graph: graph('apps/demo/data/arqlet-object.json'), limit: 100,
@@ -320,6 +324,12 @@ requests.push(['import bpmn-pools, swimlanes', {op: 'import', graph: graph('benc
   options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment']}}}]);
 requests.push(['import bpmn-pools, swimlanes in another order', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment'], order: {'pool:shop': ['lane:fulfilment', 'lane:sales']}}}}]);
+// Statecharts (#1007): an order lifecycle with regions in a nested state, pseudostates (circle and polygon shapes), rows, transition labels,
+// `layerHints` with a cycle and `markBackEdges`; the drawing, the marked back edges and the labels must be the same natively and in WASM.
+{
+  const sm = graph('packages/viewer/fixtures/state-machine.graph.json');
+  requests.push(['import state machine (regions, pseudostates, labels)', {op: 'import', graph: sm.graph, limit: 200, options: graph('packages/viewer/fixtures/state-machine.options.json')}]);
+}
 // Collapsing a lane (#1115): a toggle of a lane collapses it to one aggregate node of its stripe, a second one and a toggle of
 // the box open it; two lanes at once, the scene read from the collapsed view, and a refinement must be the same natively and in WASM.
 {
