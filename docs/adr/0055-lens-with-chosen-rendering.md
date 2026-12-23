@@ -150,3 +150,42 @@ Until now `render.strategy` `organic` and `pack` answer with the overview (secti
 - **Answer.** The layered answer (`scene`, `groups`, `references`, `dropped`, `collapsedIds`, `snapshot` in the stateless form, the versions) with `render: {strategy, as: "scene", form: "scene"}`, and for organic `method: "constructive"`. Members, group ids and reference ids are those of every other rendering.
 - **Refused on such a lens, naming the operation and the strategy:** `toggle` and `containers` (they open and shut groups of the layered pipeline), statelessly, on a snapshot of a scene lens and in a session; `start.carry` to or from a scene (places across strategies are #749's later step; a switch within one scene strategy without `start.carry` is a fresh drawing). `lanes` and bus lines with these strategies stay refused as in 3.4. Operations of a snapshot (`patch`, `refine`) are not routed through the lens view and are unchanged.
 - **Not claimed:** speed or quality beyond `benchmarks/results/lens-scene-726-20261219.md`. Provisional names: `as: "scene"`, `form: "scene"`, `method`.
+
+## 9. Amendment (2026-12-23, proposed, provisional): organic and pack as one strategy family
+
+From a discussion with the owner on 2026-12-23. This is a proposal; nothing in it is built, and nothing here changes what exists. Why this ADR and not a new one: the amendment is of the size of section 8 (a decision on the renderings of a lens, with steps and open questions), it changes what A2 decisions 4 and 7 of ADR 0049 say about `pack` and `organic`, and this ADR already holds the amendments of those decisions (section 7). A new ADR is for a new subject.
+
+**Context.** Today the lens renderings `pack` (alias `overview`) and `organic` are the overview's form: groups as packed discs, edges as counts, no routes (section 8 above and ADR 0049 A2 decision 7). `organic` there is the fallback of decision 7: the same disc packing with looser forces (`ORGANIC_CHARGE` 0.6, `ORGANIC_GRAVITY` 0.03 in `crates/runtime/src/lens_render.rs`), "until organic inside containers exists (#724)". Since then organic with a grouping exists as a layout (#724, #1146; the spec row "Organic drawing with a grouping": containers as organic areas, routes, built in part), and section 8 draws a lens with it as `as: "scene"`. So two drawings of "groups placed organically" exist, with different code, different outputs and different limits. Galaxy and orbit are styles of the overview's page only, although they are drawing styles, not layouts.
+
+### 9.1 Decision (proposed)
+
+1. **One family, three axes.** Organic and pack are one strategy family: organic with a hierarchical grouping. The axes are:
+   - **Grouping:** containment (default), communities, a lens grouping (ADR 0049 A2 decision 2), or a Cypher grouping (#753).
+   - **Placement per level:** by forces, packed, as today's overview; or by stress, as the organic layout.
+   - **Form:** discs with aggregated links and no routing (overview scale), or boxes with routed edges (exact; small to medium views).
+
+   `pack` and `overview` are the preset "hierarchical grouping, forces, discs". `organic` is the preset "grouping, stress, boxes". Other combinations are named in 9.3 and are not promised.
+2. **The fallback goes when the real organic is measured.** The organic fallback of the lens rendering (the loose-forces disc form) is replaced by the organic with containers (#724) once the measurement of #1178 exists. Until then it stays, with its answer (`form: "pack"`, `inside: "organic"`) unchanged.
+3. **Galaxy and orbit are renderer styles.** They work on a 2D layout and apply to any scene with groups, not only the overview's page (#1177). A true 3D layout is not decided; it is looked at only if the pseudo-3D is not enough.
+4. **What stays different, and why.**
+   - *Scale.* The disc form goes to 100K nodes with budgets and progressive steps (ADR 0051). Stress with repair works at a few thousand nodes, until the single pass for organic (#398) and the import time on dense inputs (#722) are done.
+   - *Output.* Joining the code paths changes the overview's output. That happens only behind an option, and only after #1178.
+   - *Stability.* The continuations of the overview (arranging the interior of given clusters later without moving anything else, #235; keeping nodes near their old places when the partition changes, #239) must hold in the joined form. A joined form that cannot keep them stays a separate form.
+5. **Steps and checks.**
+   1. Measure first (#1178): pack against organic with forces and discs, on the same views, with machine, build, seed and request recorded in `benchmarks/results/`.
+   2. Then an option (default off), so that a request without it answers byte for byte as before.
+   3. Then the default decision by the quality gates of CLAUDE.md "Benchmarks" (valid geometry, complete edges in logical direction, 0 line-node hits, crossings and bends against the existing drawings on the same views, recorded timing), never by intuition; the stored fingerprints are checked after any change.
+
+### 9.2 Consequences
+
+- ADR 0049 A2 decision 7 is amended by 9.1 item 2 (it points here). The text of section 8 stays: `as: "scene"` is the boxes preset of this family.
+- Naming and presets are provisional. No speed, memory or quality figure is claimed; none exists for the joined form.
+- No default changes, no request shape changes, no output changes by this amendment.
+
+### 9.3 Open questions (not decided)
+
+| # | Question |
+|---|---|
+| 9.3.1 | Naming in the request: `strategy` plus a preset name (`pack`, `organic`), or explicit axes (`grouping`, `placement`, `form`)? |
+| 9.3.2 | May forces per level and stress per level mix in one drawing (for example forces for the upper levels, stress inside a group)? |
+| 9.3.3 | How do communities interact with containment in the boxes form (a community across containers, a container holding several)? |
