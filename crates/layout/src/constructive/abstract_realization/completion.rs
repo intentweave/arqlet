@@ -386,15 +386,11 @@ fn run_impl(
     checkpoint()?;
     let started = crate::stage_timer_start();
     let fixed_ids: BTreeSet<_> = fixed.iter().map(|r| r.id.as_str()).collect();
-    let seeds: Vec<_> = crate::route_from_ports(
-        &snapshot.graph,
-        &snapshot.boxes,
-        &ports,
-        snapshot.options.self_loop_clearance,
-    )
-    .into_iter()
-    .filter(|r| !fixed_ids.contains(r.id.as_str()))
-    .collect();
+    let seeds: Vec<_> =
+        crate::route_from_ports(&snapshot.graph, &snapshot.boxes, &ports, &snapshot.options)
+            .into_iter()
+            .filter(|r| !fixed_ids.contains(r.id.as_str()))
+            .collect();
     let seeds = if matches!(method, Method::SinglePass) {
         corner_loops(
             &snapshot.graph,

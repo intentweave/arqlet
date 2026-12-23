@@ -688,6 +688,7 @@ pub fn apply_straight_edges(
     // The same port rule as the routing and the published ports (flow sides with the experimental layered construction).
     let resolved = ports::PortContext::new(graph)
         .with_flow_sides(snapshot.options.layered_construction)
+        .with_names(&snapshot.options)
         .with_grid_cells(&snapshot.organic_grids)
         .resolve_with(
             &snapshot.boxes,

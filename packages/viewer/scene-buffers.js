@@ -403,9 +403,11 @@ export function sceneBuffers(input, state = {}) {
   for (const label of scene.labels ?? []) {
     const r = label.bounds;
     // A node's text block (#772) lies in the node's box: no box of its own. Lines of a label are 15 units apart (measure.js).
-    if (label.kind !== 'node') box(markLayer, 'label:' + label.id, r, 3, 0, 0, COLOURS.label, NONE);
+    // The name of a block outside its box (#1138) is centred under (or beside) the box, without a box of its own.
+    const named = label.kind === 'name';
+    if (label.kind !== 'node' && !named) box(markLayer, 'label:' + label.id, r, 3, 0, 0, COLOURS.label, NONE);
     const lines = String(label.text).split('\n');
-    lines.forEach((line, i) => text({x: r.x + 4, y: r.y + r.height / 2 + (i - (lines.length - 1) / 2) * 15, text: line, size: 12, colour: COLOURS.labelText, baseline: 'middle'}));
+    lines.forEach((line, i) => text({x: named ? r.x + r.width / 2 : r.x + 4, y: r.y + r.height / 2 + (i - (lines.length - 1) / 2) * 15, text: line, size: 12, colour: COLOURS.labelText, baseline: 'middle', ...(named ? {align: 'center'} : {})}));
   }
 
   return {
