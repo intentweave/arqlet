@@ -570,8 +570,9 @@ fn when_the_engines_own_check_takes_the_complete_layout_the_diagnostics_say_so()
     );
 }
 
+// Fingerprints of the answers; the first was recorded again for the default of 0.21 (`alignPorts` is on).
 const GOLDEN: [u64; 3] = [
-    15562607956000846492,
+    11954076528954582393,
     16698919985871037738,
     14541304928534659211,
 ];

@@ -5,7 +5,7 @@ export function pseudostate(kind: string, options?: {direction?: string}): {shap
 /** Provisional (#1007): `trigger [guard] / effect`, each part when given. */
 export function transitionLabel(t?: {trigger?: string; guard?: string; effect?: string}): string;
 export interface TextSize { width: number; height: number }
-/** Provisional (#1007): the `entry`, `do` and `exit` actions of a state as rows `entry / action`, in that order. */
+/** Provisional (#1007): the `entry`, `do` and `exit` actions of a state as rows `entry / action`, in that order (the compartments only; `stateMachineOptions` prepends the state's name as a `title` row). */
 export function stateRows(actions?: {entry?: string; do?: string; exit?: string}, measure?: (text: string) => TextSize): {id: string; label: string; width: number; height: number}[];
 export interface StateMachineModel {
   states?: Record<string, {entry?: string; do?: string; exit?: string}>;

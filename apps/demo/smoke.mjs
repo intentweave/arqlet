@@ -11,6 +11,8 @@ import {explorerSmoke} from './explorer-smoke.mjs';
 
 const root = join(import.meta.dirname, '..', '..');
 const dist = join(import.meta.dirname, 'generated');
+// The unbundled modules (build.mjs stages them); what the browser loads is the bundles in `dist`.
+const mods = join(root, 'target', 'demo-modules');
 if (!existsSync(join(dist, 'meta.json'))) throw Error('apps/demo/generated is missing: run `sh apps/demo/build.sh` first');
 const read = (...p) => readFileSync(join(dist, ...p), 'utf8');
 const readJson = (...p) => JSON.parse(read(...p));
@@ -21,8 +23,8 @@ const datasets = readJson('datasets.json');
 const figures = readJson('figures.json');
 
 // The engine the page ships, loaded as the page loads it (`loadEngine({query: true})` beside its loader).
-const {loadEngine} = await import(pathToFileURL(join(dist, 'vendor', 'engine-client', 'engine.js')));
-const {runStep, checkStep, scopeModel, drawnIds, closure} = await import(pathToFileURL(join(dist, 'tour.js')));
+const {loadEngine} = await import(pathToFileURL(join(mods, 'vendor', 'engine-client', 'engine.js')));
+const {runStep, checkStep, scopeModel, drawnIds, closure} = await import(pathToFileURL(join(mods, 'tour.js')));
 const run = await loadEngine({query: true});
 // The engine as the tour runner takes it: plain requests, and sessions that hold a graph between requests.
 const engine = {run, openSession: () => { const s = run.openSession(); return {run: r => s.run(r), close: () => s.close()}; }};
@@ -83,7 +85,7 @@ for (const step of tour.steps) {
     assert.equal(step.requests[2].graph.with.defaultRouting, 'curve');
     assert.ok(organic.scene.routes.every(r => !r.invalid), 'the curved routes are valid');
     assert.ok(organic.scene.routes.some(r => r.points.some((p, i, all) => i && Math.abs(p.x - all[i - 1].x) > 0.5 && Math.abs(p.y - all[i - 1].y) > 0.5)), 'the organic routes are curves');
-    const {bubbleHulls} = await import(pathToFileURL(join(dist, 'vendor', 'viewer', 'bubble-hulls.js')));
+    const {bubbleHulls} = await import(pathToFileURL(join(mods, 'vendor', 'viewer', 'bubble-hulls.js')));
     const nodes = new Map(organic.scene.nodes.map(n => [n.id, n]));
     const leaves = id => organic.scene.nodes.filter(n => n.parentId === id).flatMap(n => (n.container ? leaves(n.id) : [n.id]));
     const containers = organic.scene.nodes.filter(n => n.container);
@@ -119,8 +121,8 @@ for (const step of tour.steps) {
   }
   if (step.id === 'diagram-types') {
     // Four graphs of one file, each laid out by the engine: every edge routed once from its source to its target, every node drawn, whatever the diagram type adds is drawing only.
-    const {decorate, ruleFindings} = await import(pathToFileURL(join(dist, 'diagrams.js')));
-    const {transitionLabel} = await import(pathToFileURL(join(dist, 'vendor', 'viewer', 'state-machine.js')));
+    const {decorate, ruleFindings} = await import(pathToFileURL(join(mods, 'diagrams.js')));
+    const {transitionLabel} = await import(pathToFileURL(join(mods, 'vendor', 'viewer', 'state-machine.js')));
     const parts = graph.graphs;
     for (const [i, name] of [[1, 'calls'], [3, 'rules'], [7, 'cause-effect'], [9, 'state-machine']]) {
       const g = parts[name], scene = first[i].scene;
@@ -148,7 +150,7 @@ for (const step of tour.steps) {
     assert.equal(callDecor.preset, 'callGraph'); assert.equal(callDecor.scene, callScene, 'the decoration does not touch the scene');
     // The meta information of the functions: parameters with types, async flag, namespace and the calls received (the sum of the incoming counts, 1 for the entry) are in the data,
     // the request's rows say them (the same labels as the page's callRows), the async functions have their own kind, and the scene holds every row of every box and a label per call.
-    const {callRows} = await import(pathToFileURL(join(dist, 'diagrams.js')));
+    const {callRows} = await import(pathToFileURL(join(mods, 'diagrams.js')));
     const incoming = id => calls.edges.filter(e => e.target === id).reduce((sum, e) => sum + e.weight, 0) || 1;
     const sent = step.requests[0].options.nodeRows, labelled = step.requests[0].options.edgeLabels;
     for (const n of calls.nodes) {
@@ -357,7 +359,7 @@ for (const step of tour.steps) {
   if (step.id === 'force') {
     // The simulation the section drives (ADR 0060, #888): a scattered start cools monotonically, `rest` finishes it with every edge routed in its logical direction and no
     // box moved by the finish of a settled drawing beyond a conflict, a held box stays where it is pinned while alpha is held up, and an old id or layout version is refused.
-    const {sequence, clampInto} = await import(pathToFileURL(join(dist, 'force-math.js')));
+    const {sequence, clampInto} = await import(pathToFileURL(join(mods, 'force-math.js')));
     const session = engine.openSession();
     try {
       const imported = await session.run({...step.requests[0], graph: {...graph, ...step.requests[0].graph.with}});
@@ -429,7 +431,7 @@ for (const step of tour.steps) {
 }
 
 // 1b. The explorer's views, against the dataset.
-await explorerSmoke({dist, run});
+await explorerSmoke({dist, mods, run});
 
 // 1c. The hero image (9.10): the shared object laid out by the engine, once per sheet (signal, volt) with the same boxes and routes, every route in
 // its logical direction, no id shared between the two drawings, and no placeholder left.
@@ -462,15 +464,23 @@ assert.ok(!existsSync(join(dist, '_headers')));
 
 // 3. Third-party notices ship with the module; the licences too; the module's size is within its budget.
 for (const f of ['THIRD_PARTY_NOTICES.md', 'LICENSE-MIT', 'LICENSE-APACHE']) assert.ok(existsSync(join(dist, f)), `${f} is missing`);
-const wasmFile = join(dist, 'vendor', 'engine-client', 'arqlet-engine-query.wasm');
+const wasmFile = join(dist, 'arqlet-engine-query.wasm');
 assert.equal(statSync(wasmFile).size, meta.rawBytes);
 assert.ok(meta.rawBytes <= figures.budgetBytes, `the module is ${meta.rawBytes} bytes, over the budget of ${figures.budgetBytes}`);
+// The scripts the pages load (bundled; minified unless `build.mjs --no-minify`): every .js file beside the pages, within their budget.
+const scripts = readdirSync(dist).filter(f => f.endsWith('.js')).map(f => readFileSync(join(dist, f)));
+const scriptBytes = scripts.reduce((n, b) => n + b.length, 0);
+assert.equal(scriptBytes, meta.js.rawBytes);
+assert.ok(!scripts.some(b => b.includes('/Users/')), 'a bundle names a local path');
+if (meta.minified) assert.ok(scriptBytes <= figures.scriptBudgetBytes, `the scripts are ${scriptBytes} bytes, over the budget of ${figures.scriptBudgetBytes}`);
+console.log(`scripts: ${scripts.length} files, ${meta.js.rawBytes} bytes raw, ${meta.js.gzipBytes} gzip${meta.minified ? ` (minified, budget ${figures.scriptBudgetBytes})` : ' (not minified)'}`);
 console.log(`module: ${meta.rawBytes} bytes raw, ${meta.gzipBytes} gzip (budget ${figures.budgetBytes}), engine ${meta.engineVersion}`);
 
 // 4. Links: every document a step names, and every link into docs/ or benchmarks/results/ in the page, exists in the repository.
 const repoLink = /(?:blob\/main\/|\.\.\/)((?:docs|benchmarks\/results|apps\/demo)\/[^"'#)\s]+)/g;
 const named = new Set([...tour.steps.map(s => s.doc)]);
-for (const f of ['index.html', 'notices.html', 'demo.js', 'story.js', 'explorer.js']) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
+for (const f of ['index.html', 'notices.html']) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
+for (const f of ['demo.js', 'story.js', 'explorer.js']) for (const m of readFileSync(join(mods, f), 'utf8').matchAll(repoLink)) named.add(m[1]);
 for (const doc of named) assert.ok(existsSync(join(root, doc)), `a link names ${doc}, which does not exist`);
 for (const id of ['index.html', 'notices.html']) {
   for (const m of read(id).matchAll(/(?:href|src)="(?!https?:|data:|#|mailto:)([^"]+)"/g)) {
@@ -487,14 +497,14 @@ for (const m of text.matchAll(unit)) assert.ok(allowed.has(m[0].trim()), `a figu
 // 6. The try-it page (#986): its files are built, it makes no figure and no claim of speed, its links resolve, and every example is laid
 // out by the shipped module in every strategy, twice with the same drawing.
 {
-  for (const f of ['tryit.html', 'tryit.js', 'tryit.css', 'flowchart.js', 'live.js', 'share.js', 'examples.js']) assert.ok(existsSync(join(dist, f)), `${f} is missing from the built folder`);
+  for (const f of ['tryit.html', 'tryit.js', 'tryit.css']) assert.ok(existsSync(join(dist, f)), `${f} is missing from the built folder`);
   const page = read('tryit.html');
   assert.ok(!page.match(unit), 'the try-it page states a figure with a unit');
   assert.ok(!/\b(fast|faster|fastest|instant|instantly|scales?|real-time|milliseconds?)\b/i.test(page.replace(/<[^>]+>/g, ' ')), 'the try-it page makes a claim of speed');
   for (const m of page.matchAll(/(?:href|src)="(?!https?:|data:|#|mailto:)([^"]+)"/g)) assert.ok(existsSync(join(dist, m[1].split('#')[0])), `tryit.html: the link ${m[1]} does not resolve`);
-  const {parseFlowchart} = await import(pathToFileURL(join(dist, 'flowchart.js')));
-  const {createLiveView} = await import(pathToFileURL(join(dist, 'live.js')));
-  const {EXAMPLES} = await import(pathToFileURL(join(dist, 'examples.js')));
+  const {parseFlowchart} = await import(pathToFileURL(join(mods, 'flowchart.js')));
+  const {createLiveView} = await import(pathToFileURL(join(mods, 'live.js')));
+  const {EXAMPLES} = await import(pathToFileURL(join(mods, 'examples.js')));
   for (const example of EXAMPLES) for (const strategy of ['layered', 'organic', 'octilinear']) {
     const input = parseFlowchart(example.text);
     const a = await createLiveView(run).update(input, {strategy});

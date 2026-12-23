@@ -32,6 +32,18 @@ Not published: `arqlet-wasm` (its output ships in `@arqlet/engine-client`), `arq
    under *Unreleased* to a section `## x.y.z — <date>` with a short summary and,
    when anything breaks, an *Upgrading from* section; keep an empty *Unreleased* above it. Update the version in
    `README.md` (status line and the `arqlet = "x.y"` dependency) and the packaging row of `docs/specification.md`.
+   **Engine version (#1130).** `ENGINE_VERSION` (`crates/model/src/lib.rs`) is not bumped with every release: it is raised, to the
+   release's version, only when the release changes the default output (the stored records of earlier versions are then
+   refused). The rule: a change that moves the default fingerprints (`CLAUDE.md`, Layout options) puts the sentence
+   `Default output changed.` into its changelog fragment. If the release's notes contain it, `ENGINE_VERSION` must be raised
+   (also `engineVersion` in `packages/engine-client/engine-version.js`, which `@arqlet/engine-client`, `@arqlet/node` and
+   the `arqlet` package export). `node tools/changelog.mjs` writes the last line of *Unreleased*, `Engine version: unchanged`
+   or `Engine version: x.y.z (records of earlier versions are refused)`, from `ENGINE_VERSION` and its value at the previous
+   release tag (move it into the release's section with the entries). `node tools/release-check.mjs x.y.z` fails when the
+   notes say the default output changed and the version was not raised, when it was raised to anything but the release's
+   version, when the line is missing or does not match, or when the JavaScript constant differs. Before the version bump,
+   `node tools/release-check.mjs --engine` runs the first of these on the fragments and *Unreleased* (it says what is still
+   to raise; it is not part of CI, since it fails on purpose until the release that raises the version).
 4. Run the checks in `CLAUDE.md` and `sh apps/playground/build.sh examples/fixtures/small.json`.
 5. Regenerate and review the query support matrix (`docs/query-support-matrix.md`, #500): run
    `ARQLET_PIN=1 cargo test --profile fast -p arqlet-query-cypher --test coverage` and read the diff of the matrix (and of

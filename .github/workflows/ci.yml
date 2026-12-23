@@ -1,6 +1,7 @@
 name: Rust checks
 # Jobs (see CONTRIBUTING.md, "CI and platforms"): `changes` decides from the changed paths what a pull request needs;
-# `lint`, `rust-test`, `rust-test-query`, `wasm-query`, `wasm-js` and `msrv` run in parallel; `check` is the one result of them all.
+# `lint`, `rust-check`, `rust-build` (then `rust-test`, a matrix of shards), `rust-test-query`, `wasm-query`, `wasm-js`, `demo`
+# and `msrv` run in parallel; `check` is the one result of them all.
 # `main` after a merge, and a run that is not a pull request, always run everything.
 on:
   # A pull request is checked as a pull request; a branch push without one is not built twice. `main` after a merge.
@@ -16,13 +17,20 @@ permissions:
 jobs:
   # Documentation only (docs/, *.md, benchmarks/results/): no Rust and no WASM jobs. JavaScript only (packages/, apps/,
   # examples/, except what the Rust tests read): no Rust tests, the WASM and JavaScript jobs stay. The rules are in
-  # tools/ci-changes.sh. A skipped job counts as passed for a required check; `check` below always reports.
+  # tools/ci-changes.sh. Rust changes: a pull request tests the crates it touches and those that depend on them
+  # (tools/ci-crates.mjs, #1128); anything it cannot map to a crate tests everything. A skipped job counts as passed for a
+  # required check; `check` below always reports.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
       wasm_js: ${{ steps.plan.outputs.wasm_js }}
+      # The cargo package arguments of the test build (`--workspace` or `-p A -p B`), whether the runtime's integration tests
+      # run, and the test shards as JSON (see tools/ci-shards.json).
+      args: ${{ steps.crates.outputs.args }}
+      runtime: ${{ steps.crates.outputs.runtime }}
+      shards: ${{ steps.crates.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +47,22 @@ jobs:
             printf 'rust=true\nwasm_js=true\n' | tee -a "$GITHUB_OUTPUT"
           fi
           echo "Changes: $(tr '\n' ' ' < "$GITHUB_OUTPUT") ($EVENT)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # Which crates the Rust tests cover: everything on `main` and on a release, the changed crates and their dependents on a
+      # pull request. Always runs (the outputs have a value for the matrix even when `rust` is false and its jobs are skipped).
+      - id: crates
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only "$BASE...$HEAD" | node tools/ci-crates.mjs | tee -a "$GITHUB_OUTPUT"
+          else
+            node tools/ci-crates.mjs --all | tee -a "$GITHUB_OUTPUT"
+          fi
   # Always runs, also for documentation: formatting, and the checks of files that documentation changes touch.
   lint:
     runs-on: ubuntu-latest
@@ -58,12 +82,35 @@ jobs:
       - run: node --test tools/release-check.test.mjs
       # Changelog fragments (changes/unreleased/): well named and well formed; the tool that collects them at a release.
       - run: node tools/changelog.mjs --check && node --test tools/changelog.test.mjs
-  rust-test:
+      # The Rust test selection and shards (#1128): the rules for changed crates, and the module lists of the shards against
+      # tests/all.rs (a new module that no shard lists fails here, not by silently not running).
+      - run: node --test tools/ci-crates.test.mjs tools/ci-shard.test.mjs
+  # `cargo check` of the workspace, beside the test build (which compiles the code of the tests, not every other
+  # configuration of it).
+  rust-check:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    # 45 until 2026-12-22: since uncrossTracks is the default (#1117) the tests take 36 minutes and more (#1125).
-    timeout-minutes: 70
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-check
+          cache-on-failure: true
+      - run: cargo +stable check --workspace --locked
+  # The Rust tests are built once, here, and run in the shards of `rust-test` (#1128): the tests take about 24 minutes
+  # and the build 13, and one job after the other made 36 and more (#1125). A shard does not compile; it downloads the
+  # test binaries, so no shard pays for the build and the shards run side by side. The build covers the crates that
+  # `changes` selected (`--workspace` on `main`). Why an artifact and not the build cache: a cache restores `target`, but
+  # cargo rebuilds the workspace crates in a new checkout (their files are newer than the build), so every shard would
+  # compile again.
+  rust-build:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
@@ -73,17 +120,65 @@ jobs:
         with:
           shared-key: ci-test
           cache-on-failure: true
-      - run: cargo +stable check --workspace --locked
-      # Tests read the benchmark datasets, which are generated (git-ignored): deterministic, standard library only.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # Some tests embed the generated benchmark datasets (`include_str!`), and the documentation tests read them: generate them before the build
+      # (deterministic, standard library only).
       - run: python3 benchmarks/generate.py --no-manifest
       # Profile `ci-test` (Cargo.toml): optimised, with the overflow checks and debug assertions of the
       # debug profile (`--profile fast` would wrap an overflow); see CLAUDE.md. A `usize` overflow must panic here.
-      - run: cargo +stable test --workspace --locked --profile ci-test
+      # The diagnostics stay on the log; the JSON on standard output names the test binaries.
+      # The JSON goes to build.json (the shard tool reads the executables from it); on a failure, print the compiler's messages,
+      # which the JSON format would otherwise hide.
+      - run: |
+          cargo +stable test ${{ needs.changes.outputs.args }} --locked --profile ci-test --no-run --message-format=json-render-diagnostics > build.json || {
+            node -e 'for (const l of require("fs").readFileSync("build.json", "utf8").split("\n")) { try { const m = JSON.parse(l); if (m.reason === "compiler-message" && m.message.level === "error") console.log(m.message.rendered); } catch {} }'
+            exit 1
+          }
+      # Copies the test binaries and a manifest to one folder (tools/ci-shard.mjs).
+      - run: node tools/ci-shard.mjs pack build.json test-binaries
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-binaries
+          path: test-binaries
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      # The documentation tests need the crates' libraries, not test binaries, and take seconds: here, once, not per shard.
+      - run: cargo +stable test ${{ needs.changes.outputs.args }} --locked --profile ci-test --doc
+  # The tests, in shards that run side by side (tools/ci-shards.json): the runtime's integration tests (one test binary,
+  # `tests/all.rs`) split by module into balanced groups, and `rest` for all other test binaries. The job names are
+  # `rust-test (runtime-1)` and so on; the one result is `check` below. A pull request that does not select the runtime
+  # has the shard `rest` alone.
+  rust-test:
+    needs: [changes, rust-build]
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+    runs-on: ubuntu-latest
+    # 45 until 2026-12-22: since uncrossTracks is the default (#1117) the tests take 36 minutes and more (#1125).
+    timeout-minutes: 70
+    steps:
+      # The same path as in `rust-build`: the binaries read their fixtures through the path they were built with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # Tests read the benchmark datasets, which are generated (git-ignored): deterministic, standard library only.
+      - run: python3 benchmarks/generate.py --no-manifest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-binaries
+          path: test-binaries
+      - run: node tools/ci-shard.mjs run test-binaries "${{ matrix.shard }}"
   # The operation `query` (ADR 0021, M5b) is a cargo feature of the runtime, off by default: test it too, beside the
   # workspace tests (its own build of the runtime and the query crates).
   rust-test-query:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.runtime == 'true' && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -185,6 +280,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+      # The demo build bundles and minifies with esbuild, a devDependency of the workspace (#1166).
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: sh apps/demo/build.sh
         env:
           RUSTUP_TOOLCHAIN: stable
@@ -207,7 +305,7 @@ jobs:
   # The one result of this workflow, under its old job name `check`: a job that was skipped counts as passed, one that
   # failed or was cancelled does not.
   check:
-    needs: [changes, lint, rust-test, rust-test-query, wasm-query, wasm-js, demo, msrv]
+    needs: [changes, lint, rust-check, rust-build, rust-test, rust-test-query, wasm-query, wasm-js, demo, msrv]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

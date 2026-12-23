@@ -3,13 +3,16 @@
 // `CHANGELOG.md`, so parallel pull requests do not conflict there. At a release this tool moves the fragments into the
 // *Unreleased* section of `CHANGELOG.md` and deletes them.
 //
-//   node tools/changelog.mjs           # collect: append every fragment to *Unreleased*, delete the files
+//   node tools/changelog.mjs           # collect: append every fragment to *Unreleased*, delete the files, and write the
+//                                      # line "Engine version: unchanged" or "Engine version: x.y.z (records of earlier
+//                                      # versions are refused)" from ENGINE_VERSION and the previous release tag
 //   node tools/changelog.mjs --check   # only check the fragments (CI)
 //
 // A fragment is a Markdown file named `<issue>-<slug>.md` holding one or more list entries in the style of the changelog
 // (each starts with `- `). Fragments are collected in the order of their issue number, then name.
 import {readFileSync, readdirSync, rmSync, writeFileSync, existsSync} from 'node:fs';
 import {join} from 'node:path';
+import {currentEngineVersion, previousRelease, engineLine, withEngineLine} from './engine-version.mjs';
 
 const NAME = /^(\d+)-[a-z0-9][a-z0-9.-]*\.md$/;
 
@@ -50,7 +53,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       console.log(`${fragments.length} changelog fragment(s) ok`);
     } else {
       const path = join(root, 'CHANGELOG.md');
-      writeFileSync(path, collect(readFileSync(path, 'utf8'), fragments.map(f => f.text)));
+      // The engine version line of the release (#1130): from ENGINE_VERSION and the previous release's value.
+      const previous = previousRelease(root);
+      const collected = collect(readFileSync(path, 'utf8'), fragments.map(f => f.text));
+      writeFileSync(path, previous?.engine ? withEngineLine(collected, engineLine(currentEngineVersion(root), previous.engine)) : collected);
       for (const f of fragments) rmSync(join(dir, f.file));
       console.log(`moved ${fragments.length} fragment(s) into CHANGELOG.md`);
     }

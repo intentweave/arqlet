@@ -2,7 +2,7 @@
 // Quality gate of the port and track options (issue #1072, provisional): the 15 fingerprint views, import and refine, scored with the
 // shared metrics (crates/scene/src/metrics.rs through `metrics`): crossings, crossings at a shared endpoint, bends, line-node hits,
 // length, geometry issues, time, and the counts of the issues (close port pairs, near-parallel runs, jogs in front of a port; corner ports, #1094).
-// One JSONL row per dataset, arm and stage. Arms: `off` (default options) and one per `--arm NAME=JSON` (options object).
+// One JSONL row per dataset, arm and stage (`alignPorts` is on by default since 0.21: for a baseline without it pass `--arm base='{"alignPorts":false}'`). Arms: `off` (default options) and one per `--arm NAME=JSON` (options object).
 // Usage: node ports-tracks-gate.mjs [--limit 100] [--out FILE.jsonl] [--arm NAME=JSON ...] [DATASET ...]
 // `--object` adds the demo's object (`apps/demo/data/arqlet-object.json`, issue #1099) as `object-open` (import) and `object-folded`
 // (the same snapshot after `toggle` of all containers to collapsed; stage `toggle`), before the datasets; `--only-object` runs only those.

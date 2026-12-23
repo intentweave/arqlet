@@ -217,7 +217,7 @@ fn side_search(
         evaluations.set(evaluations.get() + 1);
         let derived = with_ports(graph, &endpoints, sides, &base);
         // Every route is made again from this candidate's ports, with the boxes kept.
-        let port_context = crate::ports::PortContext::new(&derived);
+        let port_context = crate::ports::PortContext::new(&derived).with_names(&options);
         let routes = match super::route_all(
             &derived,
             &base.boxes,

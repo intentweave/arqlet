@@ -323,6 +323,7 @@ pub fn prepare<'a>(snapshot: &'a Snapshot, swap: &Swap) -> Result<Candidate<'a>,
     }
     let ports = crate::ports::PortContext::new(graph)
         .with_flow_sides(true)
+        .with_names(&snapshot.options)
         .with_order_keys(keys)
         .with_lanes(crate::layered_plan::port_lanes(&plans, graph, &absolute))
         .resolve_with(

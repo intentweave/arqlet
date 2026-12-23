@@ -27,6 +27,10 @@
     "./worker.js"
   ],
   "exports": {
+    "./engine-version.js": {
+      "types": "./engine-version.d.ts",
+      "default": "./engine-version.js"
+    },
     "./engine.js": {
       "types": "./engine.d.ts",
       "default": "./engine.js"
@@ -73,6 +77,8 @@
   },
   "files": [
     "engine.js",
+    "engine-version.js",
+    "engine-version.d.ts",
     "wasm-client.js",
     "presets.js",
     "elk.js",
