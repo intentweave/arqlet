@@ -478,6 +478,30 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
             jobs.push((id.clone(), "port", label.clone(), candidates));
         }
     }
+    // Provisional (#1151): the labels at the ends of an edge. Each lies beside its end of the route, along the first (or last)
+    // segment and to one of its sides, nearest places first: first along the segment, then farther from the line. The sides are
+    // tried in turn (the left of the route's direction first). A label that finds no place is reported, not drawn over anything.
+    for (edge_id, ends) in &snapshot.options.edge_end_labels {
+        let Some(route) = routes.iter().find(|r| &r.id == edge_id) else {
+            continue;
+        };
+        for (suffix, spec, at_start) in [
+            ("source", ends.source.as_ref(), true),
+            ("target", ends.target.as_ref(), false),
+        ] {
+            let Some(spec) = spec else {
+                continue;
+            };
+            if let Some(candidates) = end_candidates(&route.points, spec, at_start) {
+                jobs.push((
+                    format!("{edge_id}#{suffix}"),
+                    "end",
+                    spec.clone(),
+                    candidates,
+                ));
+            }
+        }
+    }
     for (id, kind, label, mut candidates) in jobs {
         // Where the user put the label comes first; the automatic places follow if it no longer fits.
         let wanted = snapshot
@@ -542,6 +566,50 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
                 .push(format!("No free space for the {kind} label {id}"));
         }
     }
+}
+
+/// Provisional (#1151): the top-left corners where a label of `spec`'s size may lie at the first (`at_start`) or last point of a
+/// route, nearest first. The label's centre lies `along` from the end in the direction of the route's end segment (pointing into the
+/// route) and `across` from the line to one side; both include the half extent of the box along that axis, so that the box keeps
+/// `gap` from the line and `along` from the end whatever the segment's direction. `None` for a route with fewer than two distinct points.
+fn end_candidates(points: &[Point], spec: &LabelSpec, at_start: bool) -> Option<Vec<(f64, f64)>> {
+    let (end, next) = if at_start {
+        let end = points.first()?;
+        (end, points.iter().find(|p| p.x != end.x || p.y != end.y)?)
+    } else {
+        let end = points.last()?;
+        (
+            end,
+            points.iter().rev().find(|p| p.x != end.x || p.y != end.y)?,
+        )
+    };
+    let (dx, dy) = (next.x - end.x, next.y - end.y);
+    let length = (dx * dx + dy * dy).sqrt();
+    let (ux, uy) = (dx / length, dy / length);
+    // The unit normal, to the left of the direction into the route.
+    let (nx, ny) = (-uy, ux);
+    let (w, h) = (spec.width / 2., spec.height / 2.);
+    let reach_along = ux.abs() * w + uy.abs() * h;
+    let reach_across = nx.abs() * w + ny.abs() * h;
+    // Offsets along the segment (negative: back beside the node) and across the line, nearest first; ties keep the order of listing.
+    let mut offsets: Vec<(f64, f64)> = Vec::new();
+    for along in [-28., -14., 0., 6., 14., 28., 42., 56., 70., 90.] {
+        for gap in [3., 8., 16., 32., 48.] {
+            offsets.push((along, gap));
+        }
+    }
+    // `sqrt` is exact on every platform (no `hypot`, see the portable math).
+    let reach = |o: &(f64, f64)| (o.0 * o.0 + o.1 * o.1).sqrt();
+    offsets.stable_sort_by(|a, b| reach(a).total_cmp(&reach(b)));
+    let mut out = Vec::new();
+    for (along, gap) in offsets {
+        for side in [1., -1.] {
+            let a = reach_along + along;
+            let c = side * (reach_across + gap);
+            out.push((end.x + ux * a + nx * c - w, end.y + uy * a + ny * c - h));
+        }
+    }
+    Some(out)
 }
 
 /// The point of the polyline nearest to (`x`, `y`): the first of equal distances wins, so the result does not depend on

@@ -139,6 +139,8 @@ mod edge_weights;
 mod edges_budget;
 #[path = "elk.rs"]
 mod elk;
+#[path = "end_labels.rs"]
+mod end_labels;
 #[path = "engine_choice.rs"]
 mod engine_choice;
 #[path = "estimate.rs"]
