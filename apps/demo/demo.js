@@ -6,6 +6,7 @@ import {run, openSession} from './engine-host.js';
 import {createScrollController, cameraAt, boundsOf, fitAspect, cameraMoved, viewBoxOf} from './scroll.js';
 import {buildSection, createStory} from './story.js';
 import {createGalaxyStory} from './galaxy.js';
+import {createForceStory} from './force.js';
 import {makeLook} from './look.js';
 import {CANDIDATE_SHEETS, MONO_LIGHT, MONO_DARK} from './vendor/viewer/style.js';
 
@@ -40,7 +41,7 @@ const stories = tour.steps.map((step, i) => {
   const record = datasets.find(d => d.id === step.dataset);
   const built = buildSection(step, i, record);
   host.append(built.section);
-  return (step.view?.type === 'galaxy' ? createGalaxyStory : createStory)({step, record, graph: () => graphOf(record), engine: {run, openSession}, reduced, built, look});
+  return ({galaxy: createGalaxyStory, force: createForceStory}[step.view?.type] ?? createStory)({step, record, graph: () => graphOf(record), engine: {run, openSession}, reduced, built, look});
 });
 
 // Section 0: the shared object, a static drawing (one per sheet; the css shows the one of the tone). Its camera goes from the whole

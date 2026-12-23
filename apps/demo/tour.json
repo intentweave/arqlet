@@ -189,7 +189,7 @@
         ],
         "notes": {
           "1": "Layered: every group is a frame around its members, and the edges run at right angles between ranks.",
-          "5": "Octilinear: every group is a frame, placed on a lattice of horizontal, vertical and 45-degree directions; the edges are still routed at right angles."
+          "5": "Octilinear: every group is a frame, placed on a compact lattice; the links run horizontally, vertically and at 45 degrees (options octilinearCompact and octilinearLinks, provisional)."
         }
       },
       "checks": [
@@ -261,6 +261,20 @@
           "caption": "Octilinear: the groups sit on a compact lattice, and the links run horizontally, vertically and at 45 degrees, as lines on a metro map (options octilinearCompact and octilinearLinks, provisional). On this object they halve the bends; on dense graphs they still add crossings, which is open work.",
           "show": {
             "scene": 5
+          },
+          "needs": [
+            4,
+            5
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The same octilinear drawing in the metro style (a provisional preset of the viewer): the links drawn as thick coloured lines, one colour for each kind of edge. Nothing is laid out again; only the look changes.",
+          "show": {
+            "scene": 5,
+            "style": "metro"
           },
           "needs": [
             4,
@@ -642,6 +656,171 @@
         1
       ],
       "fragment": "grouping"
+    },
+    {
+      "id": "swimlanes",
+      "title": "Pools and lanes",
+      "dataset": "order-process",
+      "provisional": true,
+      "caption": "A process drawn in pools and lanes: a customer, an online shop with a sales lane and a fulfilment lane, and a logistics provider. First the pools and lanes as plain containers, then as lanes: parallel stripes across the pool.",
+      "limits": "No BPMN notation, only the layout. The option swimlanes is provisional and off by default; a lane is a container in the data and a stripe in the view, and an edge that ends at a lane is refused.",
+      "doc": "docs/configuration.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true,
+            "swimlanes": {
+              "containers": [
+                "lane:sales",
+                "lane:fulfilment"
+              ]
+            }
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "scene",
+        "notes": {
+          "1": "Plain containers: the pools and lanes are boxes that the engine places by their edges, so the lanes are not stacked in rows.",
+          "3": "Lanes: the shop's two lanes are stripes of one rank grid, one behind the other across the flow, inside the pool box."
+        }
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 26
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 24
+        },
+        {
+          "at": "3.scene.routes.length",
+          "min": 24
+        },
+        {
+          "at": "3.scene.membershipLanes.length",
+          "min": 2
+        }
+      ],
+      "beats": [
+        {
+          "caption": "An order process, made up for this page. Three pools, Customer, Online shop and Logistics provider, and in the shop two lanes, Sales and Fulfilment, all plain containers (with the port options and sideNodesByPeers, as in the sections before): the engine places the lane boxes by their edges, so Sales and Fulfilment are not stacked in rows.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2,
+            3
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The same process with the option swimlanes (provisional), everything else as before: the two lanes of the shop become parallel stripes across the pool, Sales above Fulfilment, over one rank grid, so a step stands in the same rank for both lanes. The stripe's name stands at its start.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The stripes: each one spans the pool's whole width along the flow, they do not overlap, and the lane's steps stand inside it. The pool box around them carries the shop's name.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "nodes": [
+              "s-validate",
+              "s-stock",
+              "f-pick",
+              "f-handover"
+            ]
+          }
+        },
+        {
+          "caption": "A message between two pools: the customer's order reaches the shop's first step. The edge keeps its direction, from the customer to the shop.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "edge": [
+              "c-place",
+              "s-msg"
+            ]
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "swimlanes"
     },
     {
       "id": "edit",
@@ -1721,6 +1900,98 @@
         0
       ],
       "fragment": "galaxy"
+    },
+    {
+      "id": "force",
+      "title": "Watch it settle, and push it",
+      "dataset": "arqlet-object-flat",
+      "provisional": true,
+      "session": true,
+      "caption": "A force simulation you can watch and push: the engine steps the boxes under springs and repulsion, a few steps at a time, and the page draws each frame. Drag a box and the simulation heats up again; let go and the drawing settles.",
+      "limits": "The operation simulate (ADR 0060, issue 888) is provisional: a flat view of at most five hundred boxes, stepped by the host, which owns the clock (this page). A frame is positions only, so the page draws the boxes and straight lines between their centres while it runs; the finish (the engine resolves overlaps) gives the settled positions, which the page also draws with straight lines. The start is scattered by the page (it pins each box to a place and lets go). With reduced motion there are no frames: the page runs the simulation to rest and shows the settled drawing.",
+      "doc": "docs/adr/0060-force-simulation-frames.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph",
+            "with": {
+              "defaultDirection": "auto",
+              "defaultStrategy": "organic"
+            }
+          },
+          "limit": 100
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "force"
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 40
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 74
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The settled drawing: the engine placed this graph by forces (the organic strategy); the page draws straight lines between the boxes. Nothing moves yet. Press Play, or scroll on.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Watch it cool. The page scatters the boxes, then asks the engine for frames of the simulation, a few steps at a time. A frame is only positions; the page draws the boxes and straight lines between their centres. The temperature (alpha) falls from one toward zero and the boxes slow down. When it has cooled, the engine finishes: overlaps resolved, edges routed at right angles.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Push it. Drag a box with the mouse or a finger, or focus one and press the arrow keys. The box you hold stays where you put it, the simulation heats up again and the others settle around it; let go and it cools. Reset starts over from the first drawing.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "camera": {
+            "all": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "force"
     }
   ]
 }

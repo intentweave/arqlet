@@ -46,6 +46,8 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "dispatch_framed.rs"]
 mod dispatch_framed;
+#[path = "fixed_port_order.rs"]
+mod fixed_port_order;
 #[path = "graph_view_query.rs"]
 mod graph_view_query;
 #[path = "import_order.rs"]
@@ -285,6 +287,8 @@ mod option_defaults;
 mod organic_fallback;
 #[path = "organic_forces.rs"]
 mod organic_forces;
+#[path = "organic_groups.rs"]
+mod organic_groups;
 #[path = "organic_hybrid.rs"]
 mod organic_hybrid;
 #[path = "organic_repair.rs"]
@@ -509,6 +513,8 @@ mod strategy_values;
 mod structure_cache;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "swimlanes.rs"]
+mod swimlanes;
 #[path = "text_ports_labels.rs"]
 mod text_ports_labels;
 #[path = "text_requests.rs"]

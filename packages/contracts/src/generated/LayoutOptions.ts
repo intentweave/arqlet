@@ -28,6 +28,7 @@ import type { RoutingEngine } from "./RoutingEngine";
 import type { Row } from "./Row";
 import type { RowPortOrder } from "./RowPortOrder";
 import type { SharedTracks } from "./SharedTracks";
+import type { Swimlanes } from "./Swimlanes";
 import type { Trunks } from "./Trunks";
 
 /**
@@ -47,6 +48,13 @@ configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in st
  * `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
  */
 bundleLabels: boolean,
+/**
+ * Provisional (#528): the host says it will write (edit in place) to this session. Import then keeps the table of the
+ * edge ids that validation built (13 to 19 bytes per edge held from import on), so that the first write does not hash
+ * every edge id again; without it import drops the table and the first write builds it. It changes no answer: only what
+ * is held and when it is made. Off by default (omitted), so every serialized snapshot is unchanged.
+ */
+expectWrites: boolean,
 /**
  * Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
  * before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
@@ -167,6 +175,13 @@ borderOrderByPeers?: boolean,
  */
 uncrossTracks?: boolean,
 /**
+ * Provisional (#1136): a node whose ports are declared with a side and an offset (`ports` of the graph, bound by
+ * `edgePorts`) has them in a fixed order, so the crossing reduction orders the neighbouring layer by the positions of
+ * those ports along the node's side (the sweep takes the declared offset as the place of the neighbour's end at the
+ * node), not by the place of the node. Omitted when off, so the default output does not change.
+ */
+orderByFixedPorts?: boolean,
+/**
  * Provisional (#1072): after the routes of single pass are built, a route that takes a short step (a jog) between the
  * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
  * port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
@@ -207,6 +222,16 @@ separateTracks?: boolean,
  * crossings. Omitted when off, so the default output does not change.
  */
 sideNodesByPeers?: boolean,
+/**
+ * Provisional (#1115): the lanes of a pool as parallel stripes across its flow. The containers named in `containers` or of
+ * a kind in `kinds` are lanes; the parent of a lane is its pool (the root for a lane at the top level). In the view a
+ * lane is no container: its children are children of the pool, ranked together with those of its sister lanes in one rank
+ * grid, and the lane is a band across the flow (a membership dimension `swimlanes`, drawn as the scene's `membershipLanes`
+ * with the pool as `area`). The lanes of a pool stand in the data's order, or in `order[pool]` (the root is `<root>`);
+ * a lane it does not name follows the ones it names. The source graph keeps the lanes as containers. Not together with a
+ * `groupingPriority` other than `parent`. Omitted when off, so the default output does not change.
+ */
+swimlanes?: Swimlanes,
 /**
  * Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
  * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
@@ -724,7 +749,7 @@ partial?: { [key in string]: Array<string> },
 /**
  * Provisional (view state, set by `toggle` of a lane, #727): the groups of the first criterion drawn as lanes
  * (`groupingPriority` `as: lanes`) that are collapsed, sorted. A collapsed lane is one aggregated box of the view in its
- * band. Omitted when empty.
+ * band. Under `swimlanes` (#1115) the ids of the lane containers that are collapsed. Omitted when empty.
  */
 collapsedLanes?: Array<string>,
 /**

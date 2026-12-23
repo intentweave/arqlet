@@ -1,0 +1,180 @@
+{
+ "nodes": [
+  {
+   "id": "C1",
+   "kind": "cause",
+   "label": "C1 Input A",
+   "parentId": null
+  },
+  {
+   "id": "C2",
+   "kind": "cause",
+   "label": "C2 Input B",
+   "parentId": null
+  },
+  {
+   "id": "C3",
+   "kind": "cause",
+   "label": "C3 Input C",
+   "parentId": null
+  },
+  {
+   "id": "C4",
+   "kind": "cause",
+   "label": "C4 Input D",
+   "parentId": null
+  },
+  {
+   "id": "C5",
+   "kind": "cause",
+   "label": "C5 Input E",
+   "parentId": null
+  },
+  {
+   "id": "C6",
+   "kind": "cause",
+   "label": "C6 Input F",
+   "parentId": null
+  },
+  {
+   "id": "A1",
+   "kind": "gate",
+   "label": "AND",
+   "parentId": null,
+   "shape": "circle"
+  },
+  {
+   "id": "O1",
+   "kind": "gate",
+   "label": "OR",
+   "parentId": null,
+   "shape": "circle"
+  },
+  {
+   "id": "N1",
+   "kind": "gate",
+   "label": "NOT",
+   "parentId": null,
+   "shape": "circle"
+  },
+  {
+   "id": "A2",
+   "kind": "gate",
+   "label": "AND",
+   "parentId": null,
+   "shape": "circle"
+  },
+  {
+   "id": "O2",
+   "kind": "gate",
+   "label": "OR",
+   "parentId": null,
+   "shape": "circle"
+  },
+  {
+   "id": "E1",
+   "kind": "effect",
+   "label": "E1 Action 1",
+   "parentId": null
+  },
+  {
+   "id": "E2",
+   "kind": "effect",
+   "label": "E2 Action 2",
+   "parentId": null
+  },
+  {
+   "id": "E3",
+   "kind": "effect",
+   "label": "E3 Action 3",
+   "parentId": null
+  },
+  {
+   "id": "E4",
+   "kind": "effect",
+   "label": "E4 Action 4",
+   "parentId": null
+  }
+ ],
+ "edges": [
+  {
+   "id": "f:C1:A1",
+   "kind": "flow",
+   "source": "C1",
+   "target": "A1"
+  },
+  {
+   "id": "f:C2:A1",
+   "kind": "flow",
+   "source": "C2",
+   "target": "A1"
+  },
+  {
+   "id": "neg:C3:O1",
+   "kind": "negated",
+   "source": "C3",
+   "target": "O1"
+  },
+  {
+   "id": "f:A1:O1",
+   "kind": "flow",
+   "source": "A1",
+   "target": "O1"
+  },
+  {
+   "id": "f:O1:E1",
+   "kind": "flow",
+   "source": "O1",
+   "target": "E1"
+  },
+  {
+   "id": "f:C4:N1",
+   "kind": "flow",
+   "source": "C4",
+   "target": "N1"
+  },
+  {
+   "id": "f:N1:A2",
+   "kind": "flow",
+   "source": "N1",
+   "target": "A2"
+  },
+  {
+   "id": "f:C5:A2",
+   "kind": "flow",
+   "source": "C5",
+   "target": "A2"
+  },
+  {
+   "id": "f:A2:E2",
+   "kind": "flow",
+   "source": "A2",
+   "target": "E2"
+  },
+  {
+   "id": "f:A1:E3",
+   "kind": "flow",
+   "source": "A1",
+   "target": "E3"
+  },
+  {
+   "id": "f:C6:O2",
+   "kind": "flow",
+   "source": "C6",
+   "target": "O2"
+  },
+  {
+   "id": "f:A2:O2",
+   "kind": "flow",
+   "source": "A2",
+   "target": "O2"
+  },
+  {
+   "id": "f:O2:E4",
+   "kind": "flow",
+   "source": "O2",
+   "target": "E4"
+  }
+ ],
+ "defaultDirection": "lr"
+}

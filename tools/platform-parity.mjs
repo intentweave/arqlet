@@ -292,11 +292,51 @@ requests.push(['import object, side nodes by peers', {op: 'import', graph: graph
   options: {sideNodesByPeers: true}}]);
 requests.push(['import bpmn-pools, side nodes by peers', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {sideNodesByPeers: true}}]);
+// Fixed port order (#1136, `orderByFixedPorts`): a column of sources feeds the declared ports of a box (and of an open container) in another
+// order than their ids, on the west side, and a column of targets leaves the east ports; the drawing must be the same natively and in WASM.
+for (const [side, container] of [['left', false], ['left', true], ['right', false]]) {
+  const nodes = [{id: 'box', kind: container ? 'c' : 'n', label: 'box', parentId: null}];
+  if (container) nodes.push({id: 'inner', kind: 'n', label: 'inner', parentId: 'box'});
+  const edges = [], ports = [], edgePorts = [];
+  for (let g = 0; g < 12; g++) {
+    const id = `n${String(g).padStart(2, '0')}`, slot = (g * 7 + 3) % 12;
+    nodes.push({id, kind: 'n', label: id, parentId: null});
+    edges.push({id: `e${g}`, kind: 'k', source: side === 'left' ? id : 'box', target: side === 'left' ? 'box' : id});
+    ports.push({id: `p${g}`, nodeId: 'box', side, offset: (slot + 1) / 13});
+    edgePorts.push(side === 'left' ? {edgeId: `e${g}`, targetPort: `p${g}`} : {edgeId: `e${g}`, sourcePort: `p${g}`});
+  }
+  requests.push([`import fixed ports ${side}${container ? ', container' : ''}`, {op: 'import', limit: 100,
+    graph: {nodes, edges, ports, edgePorts, defaultDirection: 'lr'}, options: {orderByFixedPorts: true}}]);
+}
 // Ports off the corners (#1094, `keepPortsOffCorners`): with the port and track passes, on the benchmark inputs; the routes and the
 // resolved ports must be the same natively and in WASM.
 for (const name of ['network-vlan', 'org-chart']) {
   requests.push([`import ${name}, ports off the corners`, {op: 'import', graph: graph(`benchmarks/inputs/${name}.json`), limit: 100,
     options: {keepPortsOffCorners: true, spreadPorts: true, alignPorts: true}}]);
+}
+// Swimlanes (#1115, `swimlanes`): the lanes of the pools of a benchmark input as stripes over one rank grid, and the scene read from it
+// (the bands of the lanes); the drawing and the bands must be the same natively and in WASM.
+requests.push(['import bpmn-pools, swimlanes', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment']}}}]);
+requests.push(['import bpmn-pools, swimlanes in another order', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment'], order: {'pool:shop': ['lane:fulfilment', 'lane:sales']}}}}]);
+// Collapsing a lane (#1115): a toggle of a lane collapses it to one aggregate node of its stripe, a second one and a toggle of
+// the box open it; two lanes at once, the scene read from the collapsed view, and a refinement must be the same natively and in WASM.
+{
+  const swim = {swimlanes: {containers: ['lane:sales', 'lane:fulfilment']}};
+  const open = {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100, options: swim};
+  const run = (request) => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
+  const at = (snapshot, extra) => ({snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, ...extra});
+  const base = run(open);
+  const sales = run({op: 'toggle', ...at(base, {nodeId: 'lane:sales'})});
+  requests.push(['toggle a lane, swimlanes', {op: 'toggle', ...at(base, {nodeId: 'lane:sales'})}]);
+  requests.push(['scene of a collapsed lane', {op: 'scene', snapshot: sales}]);
+  requests.push(['toggle the box of a lane', {op: 'toggle', ...at(base, {nodeId: 'membership:swimlanes/lane:sales'})}]);
+  requests.push(['open a collapsed lane', {op: 'toggle', ...at(sales, {nodeId: 'lane:sales'})}]);
+  const both = run({op: 'toggle', ...at(sales, {nodeId: 'lane:fulfilment'})});
+  requests.push(['toggle a second lane', {op: 'toggle', ...at(sales, {nodeId: 'lane:fulfilment'})}]);
+  requests.push(['scene of two collapsed lanes', {op: 'scene', snapshot: both}]);
+  requests.push(['refine with a collapsed lane', {op: 'refine', ...at(sales, {})}]);
 }
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
@@ -378,6 +418,10 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
   requests.push(['import bundleLabels', {op: 'import', graph: bundled, limit: 100, options: {edgeLabels: specs, bundleLabels: true}}],
     ['configure labels keepBoxes', {op: 'configure', ...on({options: {keepBoxes: true, edgeLabels: specs, bundleLabels: true}})}],
     ['configure keepBoxes refused', {op: 'configure', ...on({options: {keepBoxes: true, direction: 'right'}})}]);
+  // The host says it will write (#528, provisional): the option travels with the snapshot, and an add on it answers as on the default one.
+  const expecting = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['import expectWrites', {op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}],
+    ['add after import expectWrites', {op: 'add', snapshot: expecting, expectedRevision: expecting.revision, sourceId: 'a', label: 'w'}]);
 }
 // The root strategy switch of a layered snapshot to `octilinear` with the aspect option (#717), and a stale switch refused.
 {
@@ -904,6 +948,31 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['lane set collapsed', on(view.snapshot, {containers: ['a', 'c'], to: 'collapsed'})],
     ['lane set all expanded', on(closed.snapshot, {containers: 'all', to: 'expanded'})],
     ['lane collapse carry', on(view.snapshot, {nodeId: 'c', start: {carry: true}})]);
+}
+// #724: the organic drawing together with a grouping as containers (`groupingPriority` by a dimension of memberships), with a
+// person in two groups, a cycle, parallel edges and a self-loop; the lanes form with the organic strategy, a toggle of a group
+// and a second one back.
+{
+  const nodes = [], teams = {a: [], b: [], c: []};
+  for (let i = 0; i < 18; i++) { nodes.push({id: `p${i}`, kind: 'person', label: `p${i}`}); teams['abc'[i % 3]].push(`p${i}`); }
+  teams.b.push('p0');
+  const edge = (id, source, target) => ({id, kind: 'knows', source, target});
+  const edges = [];
+  for (let i = 0; i < 18; i++) edges.push(edge(`k${i}`, `p${i}`, `p${(i * 5 + 3) % 18}`), edge(`m${i}`, `p${i}`, `p${(i + 1) % 18}`));
+  edges.push(edge('par1', 'p0', 'p1'), edge('par2', 'p0', 'p1'), edge('loop', 'p4', 'p4'), edge('back', 'p1', 'p0'));
+  const graph = {nodes, edges, defaultStrategy: 'organic', memberships: {dimensions: [{id: 'team', label: 'Team', groups: ['a', 'b', 'c'].map(id => ({id, label: id, members: teams[id]}))}]}};
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const containers = {groupingPriority: [{by: 'team'}, {by: 'parent'}]};
+  const view = nativeCall({op: 'import', graph, limit: 100, options: containers});
+  if (!view.ok) { console.error(`organic groups import: ${view.error}`); process.exit(1); }
+  const on = (snapshot, extra) => ({op: 'toggle', snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, ...extra});
+  const closed = nativeCall(on(view.snapshot, {nodeId: 'membership:team/b'}));
+  if (!closed.ok) { console.error(`organic groups toggle: ${closed.error}`); process.exit(1); }
+  requests.push(['organic with groups as containers', {op: 'import', graph, limit: 100, options: containers}],
+    ['organic with groups as containers, values', {op: 'import', graph, limit: 100, options: {groupingPriority: [{by: 'team', values: ['b']}, {by: 'parent'}]}}],
+    ['organic with groups as lanes', {op: 'import', graph, limit: 100, options: {groupingPriority: [{by: 'team', as: 'lanes'}, {by: 'parent'}]}}],
+    ['organic groups collapse', on(view.snapshot, {nodeId: 'membership:team/b'})],
+    ['organic groups expand', on(closed.snapshot, {nodeId: 'membership:team/b'})]);
 }
 // #769: the declared ports of a collapsed container keep their ids (`standsFor` names the member ports); collapsed and
 // expanded again, with a self-loop, a cycle and parallel edges, natively and in WASM.
@@ -1659,7 +1728,8 @@ let nowDiffer = 0;
 // refused call, `rest` (the finish: the answer is the next snapshot, with its scene), `stop` after it (refused: the rest ended it). Every answer text (the frames, so every coordinate) must be the same bytes in WASM, in the native
 // `layout-command --sessions` and, with --node, in the native Node module. The digest covers every answer, so every frame.
 let simulateDiffer = 0;
-{
+// Once with the default (orthogonal) routes and once with straight routes (#1086: `rest` was refused for them).
+for (const straight of [false, true]) {
   const nodes = [];
   const edges = [];
   for (let i = 0; i < 24; i++) {
@@ -1669,7 +1739,7 @@ let simulateDiffer = 0;
   edges.push({id: 'loop', kind: 'calls', source: 'n03', target: 'n03'}, {id: 'par', kind: 'calls', source: 'n01', target: 'n02'}, {id: 'chord', kind: 'calls', source: 'n00', target: 'n12'});
   const step = (steps, inputs) => ({op: 'simulate', action: 'step', id: 1, steps, ...(inputs ? {inputs} : {})});
   const script = [
-    {op: 'import', graph: {nodes, edges, defaultStrategy: 'organic'}, limit: 100, scene: false},
+    {op: 'import', graph: {nodes, edges, defaultStrategy: 'organic', ...(straight ? {defaultRouting: 'straight'} : {})}, limit: 100, scene: false},
     {op: 'simulate', action: 'start'},
     step(1), step(9), step(10), step(10), step(10), step(10),
     step(10, [{atStep: 60, pin: {node: 'n05', x: 400, y: -120}}, {atStep: 60, reheat: 0.5}]),
@@ -1696,7 +1766,7 @@ let simulateDiffer = 0;
   const parsed = wasmAnswers.map(a => JSON.parse(a));
   const errors = parsed.map(a => (a.ok ? null : a.error));
   const expected = [...Array(29).fill(null), 'tooManySteps', 'unknownSimulation', null, 'unknownSimulation', 'unknownSimulation'];
-  if (JSON.stringify(errors) !== JSON.stringify(expected)) { simulateDiffer++; console.error(`simulate session: the answers are not the expected ones: ${JSON.stringify(errors)}`); }
+  if (JSON.stringify(errors) !== JSON.stringify(expected)) { simulateDiffer++; console.error(`simulate session (straight ${straight}): the answers are not the expected ones: ${JSON.stringify(errors)}`); }
   if (parsed[2].step !== 1 || parsed[7].step !== 50 || parsed[28].step !== 260 || !parsed[31].rest || parsed[31].action !== 'rest') { simulateDiffer++; console.error('simulate session: the frames are at other steps than expected'); }
   script.forEach((request, i) => {
     const tag = `${request.op} ${request.action || ''} #${i}`;
@@ -1704,7 +1774,7 @@ let simulateDiffer = 0;
     if (node && viaNode[i] !== wasmAnswers[i]) { simulateDiffer++; console.error(`simulate session: native Node module and WASM differ: ${tag}`); }
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
-  console.log(`${simulateDiffer ? 'DIFFERENT' : 'same     '} simulation session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+  console.log(`${simulateDiffer ? 'DIFFERENT' : 'same     '} simulation session${straight ? ' with straight routes' : ''} (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 // Held revisions (ADR 0057, D1 and D4, provisional): `hold`, reads and a `diffRows` that name it, `release`, a key that is gone, an
 // over-budget hold. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the

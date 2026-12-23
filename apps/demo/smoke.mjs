@@ -105,8 +105,20 @@ for (const step of tour.steps) {
     assert.ok(communities.scene.routes.some(r => r.weight > 1), 'the communities view lifts the edges between communities into weighted routes');
     assert.ok(Object.keys(step.requests[2].options.groups).length === graph.nodes.length, 'every node has a path in the groups option');
   }
-  // The section's drawings of the layered views (ports, side nodes, groups): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
-  if (['import', 'edit', 'query', 'drill-down', 'grouping'].includes(step.id)) {
+  if (step.id === 'swimlanes') {
+    // Plain: pools and lanes are containers. With the option: the lanes of the shop are stripes (membershipLanes with the pool as area), no lane box is in the view,
+    // the stripes have one extent along the flow and do not overlap, and every edge is routed from its source to its target in both drawings.
+    const [, plain, , lanes] = first;
+    for (const id of ['pool:customer', 'pool:shop', 'pool:logistics']) assert.ok(plain.scene.nodes.some(n => n.id === id && !n.parentId), `${id} is a pool`);
+    for (const id of ['lane:sales', 'lane:fulfilment']) assert.equal(plain.scene.nodes.find(n => n.id === id)?.parentId, 'pool:shop', `${id} is a lane box of the shop in the plain drawing`);
+    const stripes = lanes.scene.membershipLanes ?? [];
+    assert.equal(stripes.length, 2, 'two stripes');
+    assert.ok(stripes.every(l => l.area === 'pool:shop'), 'the pool is the area of both stripes');
+    assert.ok(!lanes.scene.nodes.some(n => n.id.startsWith('lane:')), 'no lane is a box in the view');
+    for (const scene of [plain.scene, lanes.scene]) for (const e of graph.edges) assert.ok(scene.routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
+  }
+  // The section's drawings of the layered views (ports, side nodes, groups, lanes): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
+  if (['import', 'edit', 'query', 'drill-down', 'grouping', 'swimlanes'].includes(step.id)) {
     for (const [k, a] of first.entries()) {
       if (!a.scene || step.requests[k].op !== 'scene') continue;
       const drawing = {nodes: a.scene.nodes.map(n => ({id: n.id, parentId: n.parentId ?? null, container: n.container, ...n.bounds})),
@@ -170,6 +182,53 @@ for (const step of tour.steps) {
       const alone = await run({...step.requests[k], graph});
       assert.deepEqual(alone.overview.ids, a.overview.ids, 'a session and a stateless request must give the same members');
     }
+  }
+  if (step.id === 'force') {
+    // The simulation the section drives (ADR 0060, #888): a scattered start cools monotonically, `rest` finishes it with every edge routed in its logical direction and no
+    // box moved by the finish of a settled drawing beyond a conflict, a held box stays where it is pinned while alpha is held up, and an old id or layout version is refused.
+    const {sequence, clampInto} = await import(pathToFileURL(join(dist, 'force-math.js')));
+    const session = engine.openSession();
+    try {
+      const imported = await session.run({...step.requests[0], graph: {...graph, ...step.requests[0].graph.with}});
+      assert.equal(imported.ok, true);
+      const base = (await session.run({op: 'scene'})).scene;
+      const expect = {expectedRevision: imported.revision, expectedLayoutVersion: imported.layoutVersion};
+      const frame0 = await session.run({op: 'simulate', action: 'start', ...expect});
+      assert.equal(frame0.ok, true, JSON.stringify(frame0));
+      const centres = new Map(base.nodes.map(n => [n.id, [n.bounds.x + n.bounds.width / 2, n.bounds.y + n.bounds.height / 2]]));
+      frame0.ids.forEach((id, k) => { assert.ok(Math.abs(frame0.x[k] - centres.get(id)[0]) < 1e-6 && Math.abs(frame0.y[k] - centres.get(id)[1]) < 1e-6, `${id}: the first frame is the drawing`); });
+      const next = sequence(20261222), b = base.bounds, inputs = [];
+      for (const id of frame0.ids) { const at = clampInto({x: b.x + next() * b.width, y: b.y + next() * b.height}, b); inputs.push({pin: {node: id, x: at.x, y: at.y}}, {release: id}); }
+      let alpha = 1, frame = null;
+      for (let calls = 0; calls < 60 && frame?.state !== 'cooled'; calls++) {
+        frame = await session.run({op: 'simulate', action: 'step', id: frame0.id, steps: 14, inputs: calls === 0 ? inputs : undefined, ...expect});
+        assert.equal(frame.ok, true, JSON.stringify(frame));
+        assert.ok(frame.alpha <= alpha, 'alpha rose'); alpha = frame.alpha;
+      }
+      assert.equal(frame.state, 'cooled', 'the simulation cooled');
+      const rest = await session.run({op: 'simulate', action: 'rest', id: frame0.id, ...expect});
+      assert.equal(rest.ok, true, JSON.stringify(rest));
+      assert.equal(rest.scene.routes.length, graph.edges.length, 'every edge is routed after the finish');
+      for (const e of graph.edges) assert.ok(rest.scene.routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
+      // The old simulation and the old layout version are refused, never applied.
+      const old = await session.run({op: 'simulate', action: 'step', id: frame0.id, steps: 1, ...expect});
+      assert.equal(old.ok, false);
+      assert.ok(['unknownSimulation', 'stale'].includes(old.error), `an ended simulation is refused (${old.error})`);
+      const now = {expectedRevision: rest.revision, expectedLayoutVersion: rest.layoutVersion};
+      const again = await session.run({op: 'simulate', action: 'start', replace: true, ...now});
+      assert.equal(again.ok, true);
+      const stale = await session.run({op: 'simulate', action: 'step', id: again.id, steps: 1, ...expect});
+      assert.equal(stale.ok, false); assert.equal(stale.error, 'stale', 'a request on the old layout version is stale');
+      // A held box stays where it is pinned while alpha is held up, and the others move.
+      const held = frame0.ids[0], at = {x: b.x + b.width / 2, y: b.y + b.height / 2};
+      const drag = await session.run({op: 'simulate', action: 'step', id: again.id, steps: 5, inputs: [{options: {alphaTarget: 0.3}}, {reheat: 0.3}, {pin: {node: held, x: at.x, y: at.y}}], ...now});
+      assert.equal(drag.ok, true, JSON.stringify(drag));
+      assert.ok(Math.abs(drag.x[0] - at.x) < 1e-6 && Math.abs(drag.y[0] - at.y) < 1e-6, 'the held box stays pinned');
+      assert.ok(drag.alpha >= 0.29, `alpha is held up (${drag.alpha})`);
+      const stopped = await session.run({op: 'simulate', action: 'stop', id: again.id, ...now});
+      assert.equal(stopped.ok, true);
+    } finally { session.close(); }
+    console.log('step force: the simulation cools, rest routes every edge, held boxes stay pinned, stale requests are refused');
   }
   // The beats (ADR 0047, 9.1): every index and every named node exists in the answers, and each beat's drawing is one of the step's answers.
   assert.ok(step.beats.length >= 2 && step.beats.length <= 6, `${step.id}: two to six beats`);

@@ -223,7 +223,7 @@ pub fn structured<'a>(
     let compact = options.hidden.compacts();
     // The grouping priority first (ADR 0022 §2): a non-default one hands the rest of the projection another tree.
     let prioritized = !arqlet_model::grouping::is_default(&options.grouping_priority);
-    if !derives_groups(options) && !prioritized {
+    if !derives_groups(options) && !prioritized && !options.swimlanes_on() {
         if !compact {
             return Ok(std::borrow::Cow::Borrowed(source));
         }
@@ -236,16 +236,29 @@ pub fn structured<'a>(
     // Provisional (#262): each step hands the graph on as it is when it changes nothing (a copy of a million-node graph
     // for every step otherwise); the result equals what the copying steps gave.
     use std::borrow::Cow;
+    // Provisional (#1115): the lanes of `swimlanes` are taken out of the tree (bands of their pool).
+    let source: Cow<'a, Graph> = match options
+        .swimlanes
+        .as_ref()
+        .filter(|_| options.swimlanes_on())
+    {
+        Some(lanes) => Cow::Owned(arqlet_layout::communities::with_swimlanes(
+            source,
+            lanes,
+            &options.collapsed_lanes,
+        )?),
+        None => Cow::Borrowed(source),
+    };
     let source: Cow<'a, Graph> = if prioritized {
         Cow::Owned(arqlet_layout::communities::with_grouping_priority(
-            source,
+            &source,
             &options.grouping_priority,
         )?)
     } else {
-        Cow::Borrowed(source)
+        source
     };
     // Provisional (#727): the collapsed lanes of the first criterion are containers the projection collapses.
-    let source: Cow<'a, Graph> = if options.collapsed_lanes.is_empty() {
+    let source: Cow<'a, Graph> = if options.collapsed_lanes.is_empty() || options.swimlanes_on() {
         source
     } else {
         Cow::Owned(arqlet_layout::communities::with_collapsed_lanes(
@@ -691,6 +704,7 @@ fn structure_key(options: &LayoutOptions) -> String {
         &options.hidden,
         &options.grouping_priority,
         &options.collapsed_lanes,
+        &options.swimlanes,
         focus_block(options),
     ))
     .expect("options serialize")
@@ -1184,6 +1198,7 @@ fn prepare_selection_searching(
     let plain = base.groups.is_empty()
         && base.partial.is_empty()
         && arqlet_model::grouping::is_default(&base.grouping_priority)
+        && !base.swimlanes_on()
         && !linear_search();
     let divided = |threshold: usize| counts.len() - counts.partition_point(|&c| c <= threshold);
     let first = candidate(None);
@@ -1526,6 +1541,7 @@ fn select_visible(
     // The view's nodes and edges stand where the graph's do (the first of them are the graph's, the edges are the same
     // list) unless a filter removes some or a grouping priority makes another tree.
     let same_order = !options.hidden.compacts()
+        && !options.swimlanes_on()
         && arqlet_model::grouping::is_default(&options.grouping_priority);
     // A view that is the graph itself is indexed through the graph's `Arc` (no copy of the ids, no sort), and the import keeps
     // that index with the structure (#262).
@@ -1868,6 +1884,10 @@ pub(crate) enum PreparedImport {
         detail: Option<arqlet_model::detail::DetailReport>,
         /// Provisional (#481): what a second try needs (`detailSecondGate: simplify`); `None` otherwise.
         retry: Option<std::sync::Arc<Retry>>,
+        /// Provisional (#528): the table of `source`'s edge ids that validation built, kept for the structure's patch cache so
+        /// that the first write in place does not hash them again. Only for a source that is the validated graph with every edge
+        /// still in it (no unresolved edge dropped, no selection).
+        edge_table: Option<arqlet_model::ids::Table>,
     },
     /// The selected graph, laid out as it is.
     Plain {
@@ -2380,9 +2400,13 @@ fn prepare_selection(
     // What the selection structured already: reused below when it keeps every node (the graph is then the same).
     let graph: &Graph = &graph_in;
     let mut prepared: Option<(Option<Graph>, GraphIndex, BTreeSet<String>)> = None;
+    let mut edge_table: Option<arqlet_model::ids::Table> = None;
     let (selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
+        let found = found()?;
+        // (#528) Shares the slots with the one in `found` (a handle, not a copy).
+        edge_table = options.expect_writes.then(|| found.edge_table.clone());
         let (selected, pulled, view, index, collapsed) =
-            select_visible(&graph_in, found()?, limit, options)?;
+            select_visible(&graph_in, found, limit, options)?;
         prepared = Some((view, index, collapsed));
         (selected, pulled)
     } else {
@@ -2533,7 +2557,10 @@ fn prepare_selection(
     // Experimental (global layering, iteration 1): within a node budget the first view collapses containers, the
     // outermost first, and a collapsed container takes the size estimated from its content. A grouping priority other
     // than the parent hierarchy (ADR 0022, M1) projects another tree, so it takes this path too.
-    if aggregates(options) || !arqlet_model::grouping::is_default(&options.grouping_priority) {
+    if aggregates(options)
+        || options.swimlanes_on()
+        || !arqlet_model::grouping::is_default(&options.grouping_priority)
+    {
         // The source graph shared, and its structure kept with the snapshot for the next views (`structure_of`).
         let reuse = prepared.filter(|_| everything);
         // The view is the source graph itself, which `validate` accepted above and the selection did not change (it kept every
@@ -2607,6 +2634,9 @@ fn prepare_selection(
             bounded,
             detail: None,
             retry: None,
+            // The source is the graph validated when the selection kept every node (it is then `graph_in` itself), and the
+            // table lists every edge of it when none was dropped as unresolved.
+            edge_table: edge_table.filter(|_| everything && omitted == 0),
         });
     }
     // Nothing of the selection's index is used: the graph is the only owner.
@@ -2882,6 +2912,7 @@ fn finish_layout(
             omitted,
             bounded,
             detail,
+            edge_table,
             ..
         } => {
             let mut snapshot = snapshot;
@@ -2906,7 +2937,13 @@ fn finish_layout(
                     source_validated: true,
                     partial: BTreeMap::new(),
                     base: None,
-                    cache: None,
+                    // (#528) The edge ids' table validation built: the first patch in place takes it instead of hashing them.
+                    cache: edge_table.map(|table| {
+                        std::sync::Arc::new(arqlet_model::PatchCache {
+                            edge_table: Some(table),
+                            ..Default::default()
+                        })
+                    }),
                 })
             });
             snapshot.collapsed_ids = collapsed.into_iter().collect();
@@ -3073,7 +3110,7 @@ fn view_options(
     let mut options = options.clone();
     // Provisional (#727): a collapsed lane the view does not have as a box (no such lane any more) is no state.
     if !options.collapsed_lanes.is_empty() {
-        let by = options.grouping_priority.first().map(|c| c.by.clone());
+        let by = lane_dimension(&options);
         options.collapsed_lanes.retain(|l| {
             by.as_ref()
                 .is_some_and(|by| collapsed.contains(&arqlet_model::grouping::container_id(by, l)))
@@ -3159,6 +3196,16 @@ pub(crate) fn lane_refusal(source: &Graph, options: &LayoutOptions, id: &str) ->
                 d.id
             )
         })
+}
+
+/// Provisional (#727, #1115): the dimension whose groups `options.collapsed_lanes` names: the first criterion drawn as lanes, or
+/// under `swimlanes` the dimension of the view's lanes.
+fn lane_dimension(options: &LayoutOptions) -> Option<String> {
+    if options.swimlanes_on() {
+        Some(arqlet_model::grouping::SWIM_DIMENSION.to_string())
+    } else {
+        options.grouping_priority.first().map(|c| c.by.clone())
+    }
 }
 
 /// Provisional (#727): the ids of the real nodes of `source` (no lane box), when `options` draws lanes: a node with the id of a
@@ -3317,9 +3364,9 @@ fn with_lane_boxes(
         .map(|n| (n.id.as_str(), n.kind.as_str()))
         .collect();
     collapsed.retain(|id| !id.starts_with(prefix) || present.contains_key(id.as_str()));
-    if let Some(first) = options.grouping_priority.first() {
+    if let Some(by) = lane_dimension(options) {
         for lane in &options.collapsed_lanes {
-            let boxed = arqlet_model::grouping::container_id(&first.by, lane);
+            let boxed = arqlet_model::grouping::container_id(&by, lane);
             if present.get(boxed.as_str()) == Some(&arqlet_layout::communities::LANE_KIND) {
                 collapsed.insert(boxed);
             }
@@ -3338,6 +3385,25 @@ pub fn toggle_container(
     let (source, snapshot) = toggle_base(snapshot, expected, layout)?;
     let snapshot: &Snapshot = &snapshot;
     let source = source.as_ref();
+    // Provisional (#1115): a lane of `swimlanes` (its id, or the id of its box) collapses into one aggregated box of its
+    // stripe, and expands again. The lanes are containers of the snapshot's source graph only.
+    if let Some(lanes) = snapshot
+        .options
+        .swimlanes
+        .as_ref()
+        .filter(|_| snapshot.options.swimlanes_on())
+    {
+        let raw = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+        let by = arqlet_model::grouping::SWIM_DIMENSION;
+        let lane = arqlet_layout::communities::swimlane_ids(raw, lanes)
+            .into_iter()
+            .find(|l| l == id || arqlet_model::grouping::container_id(by, l) == id);
+        if let Some(lane) = lane {
+            let mut options = snapshot.options.clone();
+            set_lane(&mut options, &lane, None);
+            return relayout_collapsed(snapshot, &options, snapshot.collapsed_ids.clone(), &[]);
+        }
+    }
     // Provisional (#727): a lane collapses into one aggregated box of its band, and expands again.
     let real = real_ids(source, &snapshot.options);
     if let Some(lane) = lane_target(source, &snapshot.options, &real, id) {
@@ -3493,8 +3559,8 @@ pub(crate) fn toggle_containers(
             .collapsed_lanes
             .iter()
             .filter_map(|l| {
-                let first = snapshot.options.grouping_priority.first()?;
-                Some(arqlet_model::grouping::container_id(&first.by, l))
+                let by = lane_dimension(&snapshot.options)?;
+                Some(arqlet_model::grouping::container_id(&by, l))
             })
             .collect();
         opened = collapsed

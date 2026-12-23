@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The criterion name of the parent hierarchy. Reserved: no dimension may use it.
 pub const PARENT: &str = "parent";
 
+/// Provisional (#1115): the membership dimension a view makes of the lanes of `LayoutOptions::swimlanes` (one group per lane,
+/// the lanes of a pool in the order they stand across the flow). It exists in the view only, never in the source graph.
+pub const SWIM_DIMENSION: &str = "swimlanes";
+
 /// The prefix of the view containers a group that owns nodes becomes: `membership:<dimension>/<group>`.
 pub const CONTAINER_PREFIX: &str = "membership:";
 

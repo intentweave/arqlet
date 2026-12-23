@@ -6,6 +6,7 @@ import {cameraAt, cameraMoved, boundsOf, fitAspect, viewBoxOf} from './scroll.js
 import {drawScene, drawOverview, drawScope, el} from './views.js';
 import {glideAt, glidePairs, HOLD} from './glide.js';
 import {renderSvg} from './vendor/viewer/svg.js';
+import {metroLinksSheet} from './explorer-style.js';
 import {sceneTransition} from './vendor/viewer/scene-transition.js';
 
 const GITHUB = 'https://github.com/intentweave/arqlet/blob/main/';
@@ -103,8 +104,11 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   }
 
   // --- Drawings -----------------------------------------------------------------------------------------------------------
+  // The sheet of a beat that shows the same scene in the viewer's metro preset (provisional); its colours are CSS variables, so a theme change redraws nothing.
+  const metro = metroLinksSheet();
+  const metroSheet = () => metro;
   const showOf = b => step.beats[b].show;
-  const keyOf = show => show.scene !== undefined ? `scene:${show.scene}:${show.before ?? ''}:${show.refused ?? ''}:${show.highlight ?? ''}:${show.mark ?? ''}` : show.overview !== undefined ? `overview:${show.overview}` : `scope:${show.scope}`;
+  const keyOf = show => show.scene !== undefined ? `scene:${show.scene}:${show.before ?? ''}:${show.refused ?? ''}:${show.highlight ?? ''}:${show.mark ?? ''}${show.style ? ':' + show.style : ''}` : show.overview !== undefined ? `overview:${show.overview}` : `scope:${show.scope}`;
   // A show can be drawn when every answer it names is there (a beat's highlight and refusal come after its scene).
   const have = show => [show.scene ?? show.overview ?? show.scope, show.highlight, show.refused, show.before, show.mark].every(i => i === undefined ? true : answers[i] !== undefined) && (show.scene ?? show.overview ?? show.scope) !== undefined;
   const sceneOf = i => answers[i].scene;
@@ -119,7 +123,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     if (show.scene !== undefined && step.view.type === 'scene') {
       const hitsAnswer = show.highlight === undefined ? null : answers[show.highlight];
       result = drawScene(svg, sceneOf(show.scene), {title, nodeCount: record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
-        hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: look.sheetOf(step.id), grouped: step.view.grouped,
+        hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: show.style === 'metro' ? metroSheet() : look.sheetOf(step.id), grouped: step.view.grouped,
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : show.mark === undefined ? [] : [answers[show.mark].node.shownAs],
         query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
       // A beat that marks a node (the `details` answer, #1058): what the engine says about it goes into the summary and the text view.

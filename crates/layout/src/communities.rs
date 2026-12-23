@@ -175,6 +175,177 @@ pub fn with_grouping_priority(
     Ok(out)
 }
 
+/// Provisional (#1115): the ids of the lanes `lanes` marks in `graph`: a container named in `lanes.containers` or of a kind in
+/// `lanes.kinds` whose parent is no lane.
+pub fn swimlane_ids(
+    graph: &Graph,
+    lanes: &arqlet_model::Swimlanes,
+) -> std::collections::BTreeSet<String> {
+    let parents: std::collections::BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let marked = |n: &Node| {
+        parents.contains(n.id.as_str())
+            && (lanes.containers.contains(&n.id) || lanes.kinds.contains(&n.kind))
+    };
+    let marked_ids: std::collections::BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| marked(n))
+        .map(|n| n.id.as_str())
+        .collect();
+    // A lane inside a lane stays a container.
+    let is_lane = |n: &Node| {
+        marked(n)
+            && !n
+                .parent_id
+                .as_deref()
+                .is_some_and(|p| marked_ids.contains(p))
+    };
+    graph
+        .nodes
+        .iter()
+        .filter(|n| is_lane(n))
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+/// Provisional (#1115, `swimlanes`): `graph` with its lanes taken out of the tree. A lane is a container named in
+/// `lanes.containers` or of a kind in `lanes.kinds` that has children and whose parent is no lane; its children become the
+/// children of its pool (the lane's parent), and the lane is a group of the membership dimension `swimlanes`
+/// (`arqlet_model::grouping::SWIM_DIMENSION`) that has those children as members. The groups follow the pools' lane order
+/// (the data's, or `lanes.order[pool]` with `<root>` for the top level; a lane the order does not name follows the named
+/// ones). The pool is then one layered area over all its lanes' nodes, and the layout cuts its orders into bands by lane
+/// (`lanes::of_area`). An edge that ends at a lane is refused. Only the view sees the result.
+///
+/// Provisional (#1115, collapsing): a lane of `collapsed` (lane ids) that has members is a container
+/// `membership:swimlanes/<lane>` of kind `lane` in its pool, that holds the members and is the lane's only member, so the
+/// projection collapses it like any container (one aggregate node in the stripe, edges to other lanes aggregated). A lane of
+/// `collapsed` without members, or that is no lane, is left open.
+pub fn with_swimlanes(
+    graph: &Graph,
+    lanes: &arqlet_model::Swimlanes,
+    collapsed: &[String],
+) -> Result<Graph, String> {
+    use arqlet_model::grouping::SWIM_DIMENSION;
+    let lane_set = swimlane_ids(graph, lanes);
+    let lane_ids: std::collections::BTreeSet<&str> = lane_set.iter().map(String::as_str).collect();
+    let is_lane = |n: &Node| lane_set.contains(&n.id);
+    if graph.memberships.dimension(SWIM_DIMENSION).is_some() {
+        return Err(format!(
+            "The graph has a membership dimension {SWIM_DIMENSION:?}, which swimlanes uses"
+        ));
+    }
+    for e in &graph.edges {
+        for end in std::iter::once(e.source.as_str()).chain(e.target.as_deref()) {
+            if lane_ids.contains(end) {
+                return Err(format!(
+                    "swimlanes: edge {} ends at the lane {end}; a lane is a band, not a node",
+                    e.id
+                ));
+            }
+        }
+    }
+    if lane_ids.is_empty() {
+        return Ok(graph.clone());
+    }
+    // The lanes of each pool in the data's order, then in the order given.
+    let mut pools: BTreeMap<String, Vec<&Node>> = BTreeMap::new();
+    for n in graph.nodes.iter().filter(|n| is_lane(n)) {
+        let pool = n.parent_id.clone().unwrap_or_else(|| "<root>".to_string());
+        pools.entry(pool).or_default().push(n);
+    }
+    for (pool, list) in &mut pools {
+        if let Some(order) = lanes.order.get(pool) {
+            let place = |n: &&Node| {
+                order
+                    .iter()
+                    .position(|id| *id == n.id)
+                    .unwrap_or(order.len())
+            };
+            list.sort_by_key(place);
+        }
+    }
+    let lane_parent: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .filter(|n| is_lane(n))
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let mut out = graph.clone();
+    out.nodes.retain(|n| !lane_ids.contains(n.id.as_str()));
+    let boxes: BTreeMap<&str, String> = collapsed
+        .iter()
+        .filter(|l| lane_ids.contains(l.as_str()))
+        .map(|l| {
+            (
+                l.as_str(),
+                arqlet_model::grouping::container_id(SWIM_DIMENSION, l),
+            )
+        })
+        .collect();
+    if let Some(b) = boxes
+        .values()
+        .find(|b| graph.nodes.iter().any(|n| n.id == **b))
+    {
+        return Err(format!(
+            "A node of the graph has the id {b} of the box of a collapsed lane"
+        ));
+    }
+    let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for n in &mut out.nodes {
+        let Some(lane) = n.parent_id.clone() else {
+            continue;
+        };
+        if let Some(&pool) = lane_parent.get(lane.as_str()) {
+            members.entry(lane.clone()).or_default().push(n.id.clone());
+            n.parent_id = match boxes.get(lane.as_str()) {
+                Some(b) => Some(b.clone()),
+                None => pool.map(str::to_string),
+            };
+        }
+    }
+    let mut added = Vec::new();
+    for (lane, boxed) in &boxes {
+        if !members.contains_key(*lane) {
+            continue;
+        }
+        let n = graph.nodes.iter().find(|n| n.id == *lane).expect("a lane");
+        added.push(Node {
+            apex: Default::default(),
+            points: None,
+            id: boxed.clone(),
+            kind: LANE_KIND.into(),
+            label: n.label.clone(),
+            parent_id: n.parent_id.clone(),
+            shape: Default::default(),
+        });
+        // The box stands in the lane of the group, instead of the members.
+        members.insert(lane.to_string(), vec![boxed.clone()]);
+    }
+    out.nodes.extend(added);
+    let groups = pools
+        .values()
+        .flatten()
+        .map(|n| arqlet_model::MembershipGroup {
+            id: n.id.clone(),
+            label: n.label.clone(),
+            members: members.get(n.id.as_str()).cloned().unwrap_or_default(),
+            ..Default::default()
+        })
+        .collect();
+    out.memberships
+        .dimensions
+        .push(arqlet_model::MembershipDimension {
+            id: SWIM_DIMENSION.to_string(),
+            label: "Swimlanes".to_string(),
+            groups,
+        });
+    Ok(out)
+}
+
 /// The node kind of the containers a collapsed lane becomes (`with_collapsed_lanes`).
 pub const LANE_KIND: &str = "lane";
 
