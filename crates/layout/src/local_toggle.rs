@@ -97,6 +97,40 @@ pub(crate) fn set_total_override(total: Option<u64>) {
     TOTAL_OVERRIDE.with(|c| c.set(total));
 }
 
+/// What the nudge did, in elementary operations (a point or segment compared, copied or looked up), and the most it may do
+/// (#1092): the nudge charges the budget per candidate check, not per call. `NUDGE_OPS_PER_STEP` operations are one step of the
+/// budget (the steps stand for about 8 ns each; an operation here takes a little less than that on the reference host).
+pub(crate) struct Work {
+    done: std::cell::Cell<u64>,
+    cap: u64,
+}
+
+/// Provisional (#1092): the operations of the nudge that stand for one step of the budget.
+pub(crate) const NUDGE_OPS_PER_STEP: u64 = 1;
+
+impl Work {
+    pub(crate) fn new(cap_in_steps: u64) -> Self {
+        Work {
+            done: std::cell::Cell::new(0),
+            cap: cap_in_steps.saturating_mul(NUDGE_OPS_PER_STEP),
+        }
+    }
+
+    fn add(&self, ops: u64) {
+        self.done.set(self.done.get().saturating_add(ops));
+    }
+
+    /// The cap is passed: the nudge stops looking (and fails), the budget declines the completion.
+    fn over(&self) -> bool {
+        self.done.get() > self.cap
+    }
+
+    /// The steps the operations stand for, at least one.
+    fn steps(&self) -> u64 {
+        (self.done.get() / NUDGE_OPS_PER_STEP).max(1)
+    }
+}
+
 /// The steps taken since the completion began, against its budget.
 struct Budget {
     total: u64,
@@ -1096,9 +1130,8 @@ fn complete_within(
                         };
                         // The later route moves; the earlier one when the later one cannot.
                         for (mover, other) in [(ib, ia), (ia, ib)] {
-                            budget.nudges =
-                                budget.nudges.saturating_add(in_touched.len().max(1) as u64);
                             budget.check(search)?;
+                            let work = Work::new(budget.remaining(search));
                             let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                             let boxes_cow = edge_of_id
                                 .get(routes[mover].id.as_str())
@@ -1107,7 +1140,7 @@ fn complete_within(
                             let boxes = &boxes_cow[..];
                             let within = area.and_then(|a| new.get(a));
                             let was = was.as_ref().expect("pairs were computed");
-                            if nudge_apart(
+                            let nudged = nudge_apart(
                                 &mut routes,
                                 mover,
                                 other,
@@ -1119,7 +1152,11 @@ fn complete_within(
                                 &in_touched,
                                 was,
                                 relaxed,
-                            ) {
+                                &work,
+                            );
+                            budget.nudges = budget.nudges.saturating_add(work.steps());
+                            budget.check(search)?;
+                            if nudged {
                                 fresh_ids.insert(routes[mover].id.clone());
                                 break;
                             }
@@ -1198,8 +1235,8 @@ fn complete_within(
                 continue;
             };
             for (mover, other) in [(ib, ia), (ia, ib)] {
-                budget.nudges = budget.nudges.saturating_add(in_touched.len().max(1) as u64);
                 budget.check(search)?;
+                let work = Work::new(budget.remaining(search));
                 let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                 let boxes_cow = edge_of_id
                     .get(routes[mover].id.as_str())
@@ -1208,7 +1245,7 @@ fn complete_within(
                 let boxes = &boxes_cow[..];
                 let within = area.and_then(|a| new.get(a));
                 let track = crate::constructive_spacing(options).track;
-                if nudge_apart(
+                let nudged = nudge_apart(
                     &mut routes,
                     mover,
                     other,
@@ -1220,7 +1257,11 @@ fn complete_within(
                     &in_touched,
                     &inherited,
                     options.routing_track_separation && in_place,
-                ) {
+                    &work,
+                );
+                budget.nudges = budget.nudges.saturating_add(work.steps());
+                budget.check(search)?;
+                if nudged {
                     fresh_ids.insert(routes[mover].id.clone());
                     break;
                 }
@@ -1661,8 +1702,11 @@ fn nudge_apart(
     in_touched: &[usize],
     was: &BTreeSet<(String, String)>,
     relaxed: bool,
+    work: &Work,
 ) -> bool {
     let overlapping = |a: &Route, b: &Route| -> Vec<usize> {
+        // Every segment of `a` against every segment of `b`.
+        work.add(a.points.len() as u64 * b.points.len() as u64);
         let mut found = Vec::new();
         for (k, w) in a.points.windows(2).enumerate() {
             let horizontal = (w[0].y - w[1].y).abs() <= EPS && (w[0].x - w[1].x).abs() > EPS;
@@ -1705,6 +1749,12 @@ fn nudge_apart(
         )
     };
     // The routes the candidate can share a line with, with their bounds (once per call).
+    work.add(
+        in_touched
+            .iter()
+            .map(|&i| routes[i].points.len() as u64)
+            .sum::<u64>(),
+    );
     let neighbours: Vec<(usize, [f64; 4])> = in_touched
         .iter()
         .filter(|&&i| i != mover)
@@ -1743,6 +1793,12 @@ fn nudge_apart(
     // A candidate is taken when it is clear of the boxes and adds no shared line that was not there. The cheap tests come
     // first; a candidate is compared only with the routes whose bounds meet its own.
     let acceptable = |routes: &[Route], candidate: &Route| -> bool {
+        let segments = candidate.points.len() as u64;
+        // The candidate's points, its segments against the boxes, the bounds of every neighbour.
+        work.add(segments * (1 + boxes.len() as u64) + neighbours.len() as u64);
+        if work.over() {
+            return false;
+        }
         // The route stays inside the box of its area: it must not run over the nodes of other areas.
         if let Some(r) = within {
             let m = 1e-3;
@@ -1783,6 +1839,13 @@ fn nudge_apart(
         };
         let mut refs: Vec<&Route> = vec![candidate];
         refs.extend(near);
+        // The neighbours' segments against the candidate's (filter), their lines against its lines (shared_with_first), twice
+        // with `relaxed`; the grazed and hit tests once per candidate that gets here.
+        let others: u64 = refs[1..].iter().map(|r| r.points.len() as u64).sum();
+        work.add(
+            (others * segments + others + segments) * if relaxed { 2 } else { 1 }
+                + segments * (1 + boxes.len() as u64) * 2,
+        );
         // An append: the lines the mover shared with a route before stay for another pair to separate; only a new one is refused.
         let shared_before: BTreeSet<&str> = if relaxed {
             let mut with_original: Vec<&Route> = vec![&original];
@@ -1828,6 +1891,10 @@ fn nudge_apart(
                     continue;
                 }
                 'candidates: for d in offsets.iter().flat_map(|d| [*d, -*d]) {
+                    if work.over() {
+                        return false;
+                    }
+                    work.add(cur.points.len() as u64);
                     let mut candidate = cur.clone();
                     for j in [s, s + 1] {
                         if sh {
@@ -1895,6 +1962,10 @@ fn nudge_apart(
                 (second, first)
             };
             for d in offsets.iter().flat_map(|d| [*d, -*d]) {
+                if work.over() {
+                    return false;
+                }
+                work.add(cur.points.len() as u64);
                 let at = |t: f64, off: f64| {
                     if horizontal {
                         Point { x: t, y: a.y + off }
@@ -2694,7 +2765,8 @@ mod tests {
             0.,
             &[0, 1],
             &was,
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert_eq!(pairs(&routes), 0);
         assert!(routes.iter().all(orthogonal));
@@ -2723,7 +2795,8 @@ mod tests {
             0.,
             &[0, 1],
             &BTreeSet::new(),
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert_eq!(pairs(&routes), 0);
         assert!((routes[1].points[1].x - 32.).abs() < EPS);
@@ -2766,7 +2839,8 @@ mod tests {
             0.,
             &[0, 1],
             &BTreeSet::new(),
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert!(routes.iter().all(orthogonal));
     }
@@ -2808,7 +2882,8 @@ mod tests {
             0.,
             &[0, 1],
             &BTreeSet::new(),
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert_ne!(easy[1].points, stairs().points);
         // Sharing the whole end segment too: the first step is possible, the last one is not.
@@ -2825,7 +2900,8 @@ mod tests {
             0.,
             &[0, 1],
             &BTreeSet::new(),
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert_eq!(routes[1].points, stairs().points);
         assert_eq!(routes[0].points, other.points);
@@ -2849,7 +2925,8 @@ mod tests {
             0.,
             &[0, 1, 2],
             &BTreeSet::new(),
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert!((refused[1].points[1].x - 38.).abs() < EPS);
         let was: BTreeSet<(String, String)> = [("b".to_string(), "c".to_string())].into();
@@ -2864,7 +2941,8 @@ mod tests {
             0.,
             &[0, 1, 2],
             &was,
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert!((routes[1].points[1].x - 32.).abs() < EPS);
     }
@@ -2890,7 +2968,8 @@ mod tests {
             0.,
             &[0, 1],
             &BTreeSet::new(),
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert!((routes[1].points[1].x - 44.).abs() < EPS);
     }
@@ -2916,7 +2995,8 @@ mod tests {
             0.,
             &[0, 1],
             &BTreeSet::new(),
-            false
+            false,
+            &Work::new(u64::MAX)
         ));
         assert_eq!(routes[1].points, z_pair()[1].points);
     }
