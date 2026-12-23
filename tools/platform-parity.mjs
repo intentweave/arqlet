@@ -1510,9 +1510,9 @@ if (node) {
     {op: 'layout'},
     // #1046: removals in place on a flat session (and the same graph with communities that no container needs): edges, a leaf with edges,
     // a subtree, a container and its member, the symbols of a file one by one, a payload between, refusals, a removal together with a
-    // write (the copying path's); the layout, and the content. (The session's `memory` is compared at the end of the script: after in-place writes the native Node module's `memory`
-    // differs from layout-command's (no patch cache kept, id tables that layout-command does not hold), seen with additions alone as
-    // well, so an import that starts afresh follows.)
+    // write (the copying path's); the layout, and the content. (The default session's `memory` is compared at the end of the script, after an import that starts afresh:
+    // a `copy` session holds the form of the copying path after deferred writes, so its `memory` differs from layout-command's until then (#1081, `writes` in the answer);
+    // the comparison right after in-place writes is made with a session opened `writes: 'inPlace'`, below.)
     ...[0, 40].flatMap(communities => [
       {op: 'import', graph: (() => {
         const nodes = [];
@@ -1594,12 +1594,38 @@ if (node) {
   }
   // The session's memory estimate, against the native binary's session of the same requests (the module's own heap count,
   // `heapBytes` and `heapPeakBytes`, is the adapter's and left out).
-  const memory = (await session.text('{"op":"memory"}')).replace(/,"heapBytes":\d+/, '').replace(/,"heapPeakBytes":\d+/, '');
+  const hostFields = text => text.replace(/,"heapBytes":\d+/, '').replace(/,"heapPeakBytes":\d+/, '').replace(/,"writes":"\w+"/, '');
+  const memory = hostFields(await session.text('{"op":"memory"}'));
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request})), {session: 1, request: {op: 'memory'}}];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
     .toString().trim().split('\n').at(-1);
   if (memory !== binary) { sessionDiffer++; console.error('native Node module and layout-command differ in a session: memory'); }
   await session.close();
+  // #1081: `memory` right after a stretch of in-place writes (additions, removals), where a fresh import does not hide it: a Node session
+  // opened with `writes: 'inPlace'` holds what `layout-command`'s session does, and the default (`copy`) session says it does not (`writes`).
+  {
+    const stretch = [
+      {op: 'import', graph: {nodes: ['fa', 'fb', 'fc'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
+        edges: [{id: 'fe1', kind: 'calls', source: 'fa', target: 'fb'}, {id: 'fe2', kind: 'calls', source: 'fb', target: 'fc'}]}, limit: 100, scene: false, options: {levelOfDetail: {depth: 1}}},
+      {op: 'patch', layout: 'now', scene: false, patch: {nodes: [{id: 'fwarm', kind: 'fn', label: 'warm', parentId: 'fa'}]}},
+      ...Array.from({length: 7}, (_, k) => ({op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: `fn${k}`, kind: 'fn', label: `n${k}`, parentId: k % 2 ? 'fb' : 'fa'}],
+        edges: [{id: `fx${k}`, kind: 'calls', source: `fn${k}`, target: k ? `fn${k - 1}` : 'fc'}, {id: `fs${k}`, kind: 'calls', source: `fn${k}`, target: `fn${k}`}]}})),
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['fx3']}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['fn5']}},
+    ];
+    const memoryAfter = async writes => {
+      const s = await node.openSession(writes ? {writes} : undefined);
+      for (const request of stretch) await s.text(JSON.stringify(request));
+      const text = await s.text('{"op":"memory"}');
+      await s.close();
+      return text;
+    };
+    const stretchLines = [{session: 'open'}, ...stretch.map(request => ({session: 1, request})), {session: 1, request: {op: 'memory'}}];
+    const reference = execFileSync(native, ['--sessions'], {input: stretchLines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30}).toString().trim().split('\n').at(-1);
+    const inPlace = await memoryAfter('inPlace');
+    if (!inPlace.includes('"writes":"inPlace"') || hostFields(inPlace) !== reference) { sessionDiffer++; console.error('native Node module (writes: inPlace) and layout-command differ after in-place writes: memory'); }
+    if (!(await memoryAfter()).includes('"writes":"copy"')) { sessionDiffer++; console.error('native Node module: the default session does not say writes: copy in memory'); }
+  }
   wasmText.close(handle);
   nodeSessionsDiffer = sessionDiffer;
   console.error(`native Node module: ${requests.length} requests and ${script.length} session requests compared with WASM byte for byte (memory with layout-command), ${sessionDiffer ? 'DIFFERENT' : 'same'}`);
