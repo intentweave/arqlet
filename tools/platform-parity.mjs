@@ -320,6 +320,12 @@ requests.push(['import bpmn-pools, swimlanes', {op: 'import', graph: graph('benc
   options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment']}}}]);
 requests.push(['import bpmn-pools, swimlanes in another order', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment'], order: {'pool:shop': ['lane:fulfilment', 'lane:sales']}}}}]);
+// Statecharts (#1007): an order lifecycle with regions in a nested state, pseudostates (circle and polygon shapes), rows, transition labels,
+// `layerHints` with a cycle and `markBackEdges`; the drawing, the marked back edges and the labels must be the same natively and in WASM.
+{
+  const sm = graph('packages/viewer/fixtures/state-machine.graph.json');
+  requests.push(['import state machine (regions, pseudostates, labels)', {op: 'import', graph: sm.graph, limit: 200, options: graph('packages/viewer/fixtures/state-machine.options.json')}]);
+}
 // Collapsing a lane (#1115): a toggle of a lane collapses it to one aggregate node of its stripe, a second one and a toggle of
 // the box open it; two lanes at once, the scene read from the collapsed view, and a refinement must be the same natively and in WASM.
 {
