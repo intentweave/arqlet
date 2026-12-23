@@ -86,6 +86,31 @@ MATCH (r:rule)-[:writes|reads*2..20]->(r) RETURN DISTINCT r.id AS rule ORDER BY 
 Not built: binding a style rule to a query's result set directly (a host maps rows to `elements` itself), and the analysis
 (trigger relation, overlapping conditions), which belongs in the helper crate of #1006.
 
+## Cause-effect graphs and the decision table (provisional, #1006, part a)
+
+Causes on the left, effects on the right, gates between, drawn by the ordinary layered layout: no engine change. A host puts nodes of
+kind `cause`, `gate` (label `AND`, `OR` or `NOT`, `"shape": "circle"`) and `effect` in a graph with `"defaultDirection": "lr"`, edges of kind
+`flow` and `negated`, and passes `causeEffectOptions(graph)` (the `layerHints` option: causes `first`, effects `last`) to the import.
+`STYLE_PRESETS.causeEffect` styles the kinds; a negated edge is red and dotted with a red arrowhead at its gate end (a negation circle
+as a marker of its own is not built, a NOT gate is the node form).
+
+```js
+import {causeEffectOptions, constraintEdges, decisionTable, renderDecisionTable, combinationOverlay} from '@arqlet/viewer/cause-effect.js';
+const {scene: withConstraints} = constraintEdges(scene, [{id: 'k1', type: 'E', members: ['C1', 'C2', 'C3']}, {id: 'k2', type: 'M', members: ['E1', 'E3']}]);
+const model = decisionTable({causes, effects, columns}, findings);   // findings: {kind: 'gap' | 'conflict', elements: [column, row, 'column/row'], text}
+const view = renderDecisionTable(host, model, {onHover: h => { /* {column} or {row} or null */ }});
+const {scene: lit, style} = combinationOverlay(withConstraints, columns[0], {base: STYLE_PRESETS.causeEffect});   // a column's `path` ids
+```
+
+- Constraint edges (`E`, `I`, `O`, `R` between causes, `M` between effects) are not graph edges: the engine never sees them, so ranks, order
+  and the routes of the flow edges stay the very same objects. `constraintEdges` lays them over the finished scene as dashed brackets
+  (routes of kind `constraint`, with a label) in a track outside the causes' or effects' column, so they meet no node.
+- The decision table is data in, data out: the host gives the combinations (`true`, `false` or `null` for a cause; an effect set, not set,
+  `'both'` or untouched) and the findings that mark gaps and conflicts. Nothing is evaluated here (that is part b, the helper crate).
+- Not built: a stable order of causes and effects from a field (the layout's own order happened to follow the list in the example), a negation
+  circle marker, hover coupling wired into a page (the table calls `onHover`, `highlight` and `combinationOverlay` are the two ends), constraint
+  edges in the GPU path beyond ordinary routes and labels.
+
 ## The sketch preset (provisional)
 
 `STYLE_PRESETS.sketch` draws boxes, discs and routes as if by hand: every outline and route is drawn twice, a little

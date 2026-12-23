@@ -27,6 +27,7 @@ pub(crate) fn structure_is_source(options: &LayoutOptions, tree: &Tree) -> bool 
     options.groups.is_empty()
         && options.partial.is_empty()
         && arqlet_model::grouping::is_default(&options.grouping_priority)
+        && !options.swimlanes_on()
         && !options.hidden.compacts()
         && (options.communities == 0 || !tree.has_container_over(options.communities))
 }

@@ -22,7 +22,7 @@ for (const file of ['index.html', 'notices.html', 'demo.js', 'demo.css', 'theme.
   // the try-it page (#986)
   'tryit.html', 'tryit.js', 'tryit.css', 'flowchart.js', 'live.js', 'share.js', 'examples.js',
   // the explorer (#706, taken over in #1058)
-  'engine-host.js', 'scroll.js', 'glide.js', 'round.js', 'look.js', 'story.js', 'galaxy.js', 'views.js', 'explorer.js', 'explorer-model.js', 'explorer-style.js', 'explorer.json']) cpSync(join(demo, file), join(out, file));
+  'engine-host.js', 'scroll.js', 'glide.js', 'round.js', 'look.js', 'story.js', 'diagrams.js', 'galaxy.js', 'force.js', 'force-math.js', 'views.js', 'explorer.js', 'explorer-model.js', 'explorer-style.js', 'explorer.json']) cpSync(join(demo, file), join(out, file));
 
 // Datasets: each is made by its generator (deterministic) and must match the recorded SHA-256 and counts.
 const scratch = join(root, 'target', `tmp-demo-build-${process.pid}`);
@@ -45,7 +45,9 @@ for (const d of datasets) {
     writeFileSync(join(out, 'data', d.file), bytes);
     continue;
   }
-  if (graph.nodes.length !== d.nodes || graph.edges.length !== d.edges) throw Error(`dataset ${d.id}: counts differ from the record`);
+  // A file of several graphs (`graphs`, as diagram-types): the record counts them together.
+  const parts = graph.graphs ? Object.values(graph.graphs) : [graph];
+  if (parts.reduce((n, g) => n + g.nodes.length, 0) !== d.nodes || parts.reduce((n, g) => n + g.edges.length, 0) !== d.edges) throw Error(`dataset ${d.id}: counts differ from the record`);
   writeFileSync(join(out, 'data', d.file), bytes);
 }
 rmSync(scratch, {recursive: true, force: true});

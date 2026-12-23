@@ -6,6 +6,9 @@ import {cameraAt, cameraMoved, boundsOf, fitAspect, viewBoxOf} from './scroll.js
 import {drawScene, drawOverview, drawScope, el} from './views.js';
 import {glideAt, glidePairs, HOLD} from './glide.js';
 import {renderSvg} from './vendor/viewer/svg.js';
+import {metroLinksSheet} from './explorer-style.js';
+import {decorate} from './diagrams.js';
+import {renderDecisionTable} from './vendor/viewer/cause-effect.js';
 import {sceneTransition} from './vendor/viewer/scene-transition.js';
 
 const GITHUB = 'https://github.com/intentweave/arqlet/blob/main/';
@@ -27,6 +30,7 @@ export function buildSection(step, index, record) {
     el('div', {class: 'story-grid'},
       el('div', {class: 'stage', 'data-section': id, 'data-beat': '0', 'data-camera': '', 'aria-busy': 'false'},
         el('div', {class: 'view'}, svg),
+        ...(step.view?.decor ? [el('div', {class: 'diagram-table', hidden: ''})] : []),
         ...(step.view?.style === 'liquid' ? [el('div', {class: 'style-toggle', role: 'group', 'aria-label': 'Edge style'},
           el('button', {type: 'button', 'data-style': 'rounded', 'aria-pressed': 'false', text: 'Rounded routes'}),
           el('button', {type: 'button', 'data-style': 'liquid', 'aria-pressed': 'true', text: 'Liquid bridges'}),
@@ -47,9 +51,11 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   const {section, beats, svg: firstSvg} = built;
   const stage = section.querySelector('.stage');
   const summary = section.querySelector('.summary');
+  const tableHost = section.querySelector('.diagram-table');
   const text = section.querySelector('.text');
   const view = section.querySelector('.view');
   const answers = new Array(step.requests.length).fill(undefined);
+  let dataset = null;       // the dataset, once fetched (a diagram's decoration reads what the file holds besides the graph)
   let chain = Promise.resolve();
   let session = null;       // {run, close} while the section holds a session, or null
   let lost = false;         // a session that was closed: a request not yet answered needs the earlier ones again
@@ -78,6 +84,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
       const missing = wanted.filter(i => answers[i] === undefined);
       if (!missing.length) return true;
       const g = await graph();
+      dataset = g;
       if (step.session) {
         await ensureSession();
         // A session that was closed has lost its state: the earlier requests run again, and only the missing answers are kept.
@@ -103,10 +110,13 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   }
 
   // --- Drawings -----------------------------------------------------------------------------------------------------------
+  // The sheet of a beat that shows the same scene in the viewer's metro preset (provisional); its colours are CSS variables, so a theme change redraws nothing.
+  const metro = metroLinksSheet();
+  const metroSheet = () => metro;
   const showOf = b => step.beats[b].show;
-  const keyOf = show => show.scene !== undefined ? `scene:${show.scene}:${show.before ?? ''}:${show.refused ?? ''}:${show.highlight ?? ''}:${show.mark ?? ''}` : show.overview !== undefined ? `overview:${show.overview}` : `scope:${show.scope}`;
+  const keyOf = show => show.scene !== undefined ? `scene:${show.scene}:${show.before ?? ''}:${show.refused ?? ''}:${show.highlight ?? ''}:${show.mark ?? ''}${show.style ? ':' + show.style : ''}${show.with ? ':with' + show.with.join('-') : ''}` : show.overview !== undefined ? `overview:${show.overview}` : `scope:${show.scope}`;
   // A show can be drawn when every answer it names is there (a beat's highlight and refusal come after its scene).
-  const have = show => [show.scene ?? show.overview ?? show.scope, show.highlight, show.refused, show.before, show.mark].every(i => i === undefined ? true : answers[i] !== undefined) && (show.scene ?? show.overview ?? show.scope) !== undefined;
+  const have = show => [show.scene ?? show.overview ?? show.scope, show.highlight, show.refused, show.before, show.mark, ...(show.with ?? [])].every(i => i === undefined ? true : answers[i] !== undefined) && (show.scene ?? show.overview ?? show.scope) !== undefined;
   const sceneOf = i => answers[i].scene;
 
   function drawing(show) {
@@ -118,10 +128,19 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     const title = step.title;
     if (show.scene !== undefined && step.view.type === 'scene') {
       const hitsAnswer = show.highlight === undefined ? null : answers[show.highlight];
-      result = drawScene(svg, sceneOf(show.scene), {title, nodeCount: record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
-        hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: look.sheetOf(step.id), grouped: step.view.grouped,
+      // A diagram type (section diagram-types): the page lays the host's marks and its style preset over the engine's scene (diagrams.js); the layout stays the engine's.
+      const decor = step.view.decor?.[show.scene] ? decorate(step.view.decor[show.scene], {scene: sceneOf(show.scene), sheet: look.sheetOf(step.id), dataset, answers, show}) : null;
+      result = drawScene(svg, decor?.scene ?? sceneOf(show.scene), {title, nodeCount: decor?.nodeCount ?? record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
+        hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: decor?.sheet ?? (show.style === 'metro' ? metroSheet() : look.sheetOf(step.id)), grouped: step.view.grouped,
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : show.mark === undefined ? [] : [answers[show.mark].node.shownAs],
         query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
+      delete svg.dataset.preset;
+      if (decor) {
+        svg.dataset.preset = decor.preset;
+        result.summary += ` ${decor.summary}`;
+        result.text.push(...decor.text.map(t => el('p', {text: t})));
+        if (decor.table) { const host = el('div'); renderDecisionTable(host, decor.table); result.table = host.firstChild; result.table.setAttribute('aria-label', decor.tableLabel); }
+      }
       // A beat that marks a node (the `details` answer, #1058): what the engine says about it goes into the summary and the text view.
       if (show.mark !== undefined) {
         const n = answers[show.mark].node;
@@ -150,6 +169,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     if (was && was !== next && !reduced()) { next.svg.classList.remove('swap'); void next.svg.getBoundingClientRect(); next.svg.classList.add('swap'); }
     shown = next;
     summary.textContent = next.summary;
+    if (tableHost) { tableHost.replaceChildren(...(next.table ? [next.table] : [])); tableHost.toggleAttribute('hidden', !next.table); }
     text.replaceChildren(...next.text.map(n => n.cloneNode(true)));
     return next;
   }

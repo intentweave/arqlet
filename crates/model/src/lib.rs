@@ -1581,6 +1581,10 @@ pub struct RouteConflict {
 #[derive(Debug, Clone)]
 pub struct Resolved {
     pub table: ids::Table,
+    /// Provisional (#528): the table of the graph's edge ids by position, which validation built to check them unique, kept for
+    /// whoever indexes the same edge list next (`PatchCache::edge_table`). For the list validated; a caller that drops edges
+    /// afterwards (`resolved_source`) does not use it.
+    pub edge_table: ids::Table,
     pub parent: Vec<Option<usize>>,
     pub ends: Vec<(Option<usize>, Option<usize>)>,
 }
@@ -1781,6 +1785,7 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
     }
     Ok(collect.then(|| Resolved {
         table: nodes.into_table(),
+        edge_table: edges.into_table(),
         parent: parents,
         ends,
     }))
@@ -3103,6 +3108,7 @@ impl GraphIndex {
             table,
             parent,
             ends,
+            ..
         } = found;
         let ends: Vec<_> = if ends.len() == graph.edges.len() {
             ends
@@ -3651,6 +3657,12 @@ pub struct LayoutOptions {
     /// `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bundle_labels: bool,
+    /// Provisional (#528): the host says it will write (edit in place) to this session. Import then keeps the table of the
+    /// edge ids that validation built (13 to 19 bytes per edge held from import on), so that the first write does not hash
+    /// every edge id again; without it import drops the table and the first write builds it. It changes no answer: only what
+    /// is held and when it is made. Off by default (omitted), so every serialized snapshot is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub expect_writes: bool,
     /// Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
     /// before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
     /// self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
@@ -3691,6 +3703,14 @@ pub struct LayoutOptions {
     /// Omitted when empty, so default output does not change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_orientation: BTreeMap<String, NodeOrientation>,
+    /// Provisional (#1138): the name of a block outside its box, per leaf node: the host's text with the size it measured
+    /// (`NodeName`). The layout reserves the room next to the box (below it, or on the side the node's orientation gives), so
+    /// that spacing and routes keep the name free like the box; the box and its declared ports keep their size and offsets. The
+    /// scene lists the name as a label of kind `name` and gives the box's own bounds. Refused by name for a node the graph lacks,
+    /// a container, a shape other than a rectangle, a node with rows, text or a collapsed size, and a declared port on the
+    /// side the name takes. Omitted when empty, so default output does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_names: BTreeMap<String, NodeName>,
     /// Provisional (#967, off): with `nodeOrientation`, an edge into a declared port on the trailing side of the flow (or out of
     /// one on the leading side) is ranked as a back edge. Without it only the port sides and the box turn. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -3745,6 +3765,12 @@ pub struct LayoutOptions {
     /// when turned off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub uncross_tracks: bool,
+    /// Provisional (#1136): a node whose ports are declared with a side and an offset (`ports` of the graph, bound by
+    /// `edgePorts`) has them in a fixed order, so the crossing reduction orders the neighbouring layer by the positions of
+    /// those ports along the node's side (the sweep takes the declared offset as the place of the neighbour's end at the
+    /// node), not by the place of the node. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub order_by_fixed_ports: bool,
     /// Provisional (#1072): after the routes of single pass are built, a route that takes a short step (a jog) between the
     /// stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
     /// port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
@@ -3781,6 +3807,16 @@ pub struct LayoutOptions {
     /// crossings. Omitted when off, so the default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub side_nodes_by_peers: bool,
+    /// Provisional (#1115): the lanes of a pool as parallel stripes across its flow. The containers named in `containers` or of
+    /// a kind in `kinds` are lanes; the parent of a lane is its pool (the root for a lane at the top level). In the view a
+    /// lane is no container: its children are children of the pool, ranked together with those of its sister lanes in one rank
+    /// grid, and the lane is a band across the flow (a membership dimension `swimlanes`, drawn as the scene's `membershipLanes`
+    /// with the pool as `area`). The lanes of a pool stand in the data's order, or in `order[pool]` (the root is `<root>`);
+    /// a lane it does not name follows the ones it names. The source graph keeps the lanes as containers. Not together with a
+    /// `groupingPriority` other than `parent`. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub swimlanes: Option<Swimlanes>,
     /// Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
     /// closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
     /// side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
@@ -4314,7 +4350,7 @@ pub struct LayoutOptions {
     pub partial: BTreeMap<String, Vec<String>>,
     /// Provisional (view state, set by `toggle` of a lane, #727): the groups of the first criterion drawn as lanes
     /// (`groupingPriority` `as: lanes`) that are collapsed, sorted. A collapsed lane is one aggregated box of the view in its
-    /// band. Omitted when empty.
+    /// band. Under `swimlanes` (#1115) the ids of the lane containers that are collapsed. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_lanes: Vec<String>,
     /// Experimental (plan section 4a, global layering, iteration 2; needs `layered_construction`): in a layered area with a
@@ -4809,6 +4845,7 @@ impl Default for LayoutOptions {
             appearance: AppearanceConfig::default(),
             edge_labels: BTreeMap::new(),
             bundle_labels: false,
+            expect_writes: false,
             mark_back_edges: false,
             port_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],
@@ -4822,6 +4859,7 @@ impl Default for LayoutOptions {
             node_rows: BTreeMap::new(),
             node_text: BTreeMap::new(),
             node_orientation: BTreeMap::new(),
+            node_names: BTreeMap::new(),
             orientation_back_edges: false,
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
@@ -4835,11 +4873,13 @@ impl Default for LayoutOptions {
             component_packing: false,
             border_order_by_peers: true,
             uncross_tracks: true,
+            order_by_fixed_ports: false,
             align_ports: false,
             order_ports_by_approach: false,
             spread_ports: false,
             separate_tracks: false,
             side_nodes_by_peers: false,
+            swimlanes: None,
             keep_ports_off_corners: false,
             pack_components: None,
             lens_scene: None,
@@ -4976,6 +5016,12 @@ impl LayoutOptions {
     /// Provisional (#727): the collapsed lanes that are groups of the first criterion's dimension, sorted and without repeats; a
     /// group of no dimension, or a first criterion that draws no lanes, leaves no state.
     pub fn normalize_lanes(&mut self, memberships: &Memberships) {
+        // Provisional (#1115): under `swimlanes` the lanes are containers of the graph; the view drops what is none.
+        if self.swimlanes_on() {
+            self.collapsed_lanes.stable_sort();
+            self.collapsed_lanes.dedup();
+            return;
+        }
         let dimension = self
             .grouping_priority
             .first()
@@ -4995,6 +5041,13 @@ impl LayoutOptions {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Provisional (#1115): whether the view makes lanes of containers (`swimlanes` names at least one container or kind).
+    pub fn swimlanes_on(&self) -> bool {
+        self.swimlanes
+            .as_ref()
+            .is_some_and(|s| !s.containers.is_empty() || !s.kinds.is_empty())
     }
 
     /// Drops container entries that follow their content, so that they are stored only when they differ from content.
@@ -5030,6 +5083,11 @@ impl LayoutOptions {
             return Err(format!(
                 "groupingPriority has {lanes} criteria as lanes; two at most (across and along the flow)"
             ));
+        }
+        if self.swimlanes_on() && !grouping::is_default(&self.grouping_priority) {
+            return Err(
+                "swimlanes and a groupingPriority other than parent cannot be used together".into(),
+            );
         }
         if !self.groups.is_empty() && !grouping::is_default(&self.grouping_priority) {
             return Err(
@@ -5111,6 +5169,28 @@ pub enum EdgeRouting {
     #[default]
     Orthogonal,
     Straight,
+}
+
+/// Provisional (#1115): which containers are lanes (`LayoutOptions::swimlanes`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", default)]
+pub struct Swimlanes {
+    /// The ids of the containers that are lanes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub containers: Vec<String>,
+    /// The kinds of the containers that are lanes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub kinds: Vec<String>,
+    /// By pool (`<root>` for the top level), the lanes in the order they stand across the flow.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(optional, as = "Option<BTreeMap<String, Vec<String>>>")
+    )]
+    pub order: BTreeMap<String, Vec<String>>,
 }
 
 /// Provisional: which edges share a track in a channel (`LayoutOptions::shared_tracks`).
@@ -5538,6 +5618,191 @@ impl NodeOrientation {
     }
 }
 
+/// Provisional (#1138): where a node's name (`LayoutOptions::node_names`) lies in relation to its box.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum NamePlacement {
+    /// Below the box in the scene.
+    #[default]
+    Below,
+    /// Below the box in the block's own frame: on the side `nodeOrientation` turns the bottom to (mirror, then clockwise
+    /// rotation); the same as `below` for a block that is not turned.
+    Orientation,
+}
+
+impl NamePlacement {
+    pub fn is_default(&self) -> bool {
+        *self == NamePlacement::Below
+    }
+}
+
+/// Provisional (#1138): the name of a block outside its box: the text (lines separated by `\n`), the size the host measured for
+/// all of it, and where it lies. The engine reads no font.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeName {
+    pub text: String,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default, skip_serializing_if = "NamePlacement::is_default")]
+    pub placement: NamePlacement,
+}
+
+/// Provisional (#1138): the room between a box and its name, in layout units.
+pub const NAME_GAP: f64 = 4.;
+
+/// Provisional (#1138): the box of a node with an outside name and the rectangle of its name, in the frame of the node's
+/// footprint (`NameLayout::frame`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameFrame {
+    pub node: Rect,
+    pub label: Rect,
+    pub side: PortSide,
+}
+
+/// Provisional (#1138): what turns a footprint (the rectangle the layout places for a node with an outside name: the box and its
+/// name) into the box and the name. Pure of the options it reads (`nodeNames`, `nodeSizes`, `nodeOrientation`), so the layout,
+/// the ports and the scene agree without a record of their own.
+#[derive(Clone, Debug)]
+pub struct NameLayout {
+    names: BTreeMap<String, NodeName>,
+    sizes: BTreeMap<String, NodeSize>,
+    orientation: BTreeMap<String, NodeOrientation>,
+}
+
+/// The size of a leaf box without a name, as the layout takes it: the measured size, else the default, turned with a block
+/// turned by 90 or 270.
+const DEFAULT_LEAF: (f64, f64) = (180., 54.);
+
+impl NameLayout {
+    /// `None` when the options give no names.
+    pub fn of(options: &LayoutOptions) -> Option<Self> {
+        (!options.node_names.is_empty()).then(|| Self {
+            names: options.node_names.clone(),
+            sizes: options.node_sizes.clone(),
+            orientation: options.node_orientation.clone(),
+        })
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.names.contains_key(id)
+    }
+
+    /// The side of the box the name of `id` lies on.
+    pub fn side(&self, id: &str) -> Option<PortSide> {
+        let name = self.names.get(id)?;
+        Some(match name.placement {
+            NamePlacement::Below => PortSide::Bottom,
+            NamePlacement::Orientation => self
+                .orientation
+                .get(id)
+                .map_or(PortSide::Bottom, |o| o.turn(PortSide::Bottom, 0.5).0),
+        })
+    }
+
+    /// The box's own size (without the name) of a leaf the layout did not size otherwise.
+    fn base(&self, id: &str) -> (f64, f64) {
+        match self.sizes.get(id) {
+            Some(size) => (size.width, size.height),
+            None => {
+                let (w, h) = DEFAULT_LEAF;
+                if self.orientation.get(id).is_some_and(|o| o.swaps()) {
+                    (h, w)
+                } else {
+                    (w, h)
+                }
+            }
+        }
+    }
+
+    /// The size of the footprint of `id` for a box of `(width, height)`: the box and its name with `NAME_GAP` between.
+    pub fn grow(&self, id: &str, (width, height): (f64, f64)) -> Option<(f64, f64)> {
+        let name = self.names.get(id)?;
+        Some(match self.side(id)? {
+            PortSide::Top | PortSide::Bottom => {
+                (width.max(name.width), height + NAME_GAP + name.height)
+            }
+            PortSide::Left | PortSide::Right => {
+                (width + NAME_GAP + name.width, height.max(name.height))
+            }
+        })
+    }
+
+    /// The box and the name inside the footprint `footprint` of `id`: the box on the side away from the name (centred across
+    /// it), the name against the footprint's edge on its side (centred along it).
+    pub fn frame(&self, id: &str, footprint: &Rect) -> Option<NameFrame> {
+        let name = self.names.get(id)?;
+        let side = self.side(id)?;
+        let (base_w, base_h) = self.base(id);
+        let f = footprint;
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let (node, label) = match side {
+            PortSide::Top | PortSide::Bottom => {
+                let h = f.height - NAME_GAP - name.height;
+                let w = if f.width > name.width + 1e-9 {
+                    f.width
+                } else {
+                    base_w.min(f.width)
+                };
+                let below = side == PortSide::Bottom;
+                (
+                    rect(
+                        f.x + (f.width - w) / 2.,
+                        if below { f.y } else { f.y + f.height - h },
+                        w,
+                        h,
+                    ),
+                    rect(
+                        f.x + (f.width - name.width) / 2.,
+                        if below {
+                            f.y + f.height - name.height
+                        } else {
+                            f.y
+                        },
+                        name.width,
+                        name.height,
+                    ),
+                )
+            }
+            PortSide::Left | PortSide::Right => {
+                let w = f.width - NAME_GAP - name.width;
+                let h = if f.height > name.height + 1e-9 {
+                    f.height
+                } else {
+                    base_h.min(f.height)
+                };
+                let right = side == PortSide::Right;
+                (
+                    rect(
+                        if right { f.x } else { f.x + f.width - w },
+                        f.y + (f.height - h) / 2.,
+                        w,
+                        h,
+                    ),
+                    rect(
+                        if right {
+                            f.x + f.width - name.width
+                        } else {
+                            f.x
+                        },
+                        f.y + (f.height - name.height) / 2.,
+                        name.width,
+                        name.height,
+                    ),
+                )
+            }
+        };
+        Some(NameFrame { node, label, side })
+    }
+}
+
 /// Measured text rectangle. Hosts may supply exact font measurements.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -5673,7 +5938,7 @@ pub struct CorridorGap {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlacedLabel {
     pub id: String,
-    /// `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box.
+    /// `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box, or (#1138) `name`: the name of a node outside its box (`LayoutOptions::node_names`).
     pub kind: String,
     pub text: String,
     pub bounds: Rect,
@@ -8260,7 +8525,19 @@ mod validate_tests {
                 // Validated with the unresolved edge, as an import does, then the graph without it.
                 let mut with: Graph = serde_json::from_value(value.clone()).unwrap();
                 with.nodes = graph.nodes.clone();
-                validate_resolved(&with).unwrap()
+                let found = validate_resolved(&with).unwrap();
+                // (#528) The table of the edge ids that validation built is the list's, by position.
+                for (at, e) in with.edges.iter().enumerate() {
+                    assert_eq!(
+                        found.edge_table.get(&e.id, |p| with.edges[p].id.as_str()),
+                        Some(at)
+                    );
+                }
+                assert_eq!(
+                    found.edge_table.get("e9", |p| with.edges[p].id.as_str()),
+                    None
+                );
+                found
             };
             let graph = std::sync::Arc::new(graph);
             let made = GraphIndex::resolved(graph.clone(), found);

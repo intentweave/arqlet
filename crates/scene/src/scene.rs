@@ -47,6 +47,10 @@ pub struct Scene {
     /// whole, so a host that ignores nets draws every edge as before. Omitted without the option or when no net is drawn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets: Vec<crate::nets::SceneNet>,
+    /// Provisional (#1137): how many edges of the nets run ahead (no feedback edges) and run away from their target's row and back (a branch that
+    /// leaves its junction away from its target). Omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub junction_detours: usize,
     /// Provisional: the bus lines of the view (a bus kept as a node of shape `busLine` in the source graph): each a bar with
     /// its taps, one per edge of the bus, in the edge's direction. Omitted when there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -597,14 +601,20 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         .filter(|keep| !keep.is_empty());
     let mut positions: BTreeMap<&str, Rect> = BTreeMap::new();
     let mut nodes = Vec::with_capacity(graph.nodes.len());
+    // Provisional (#1138): a node with a name outside its box is placed (and `positions` hold it) with its footprint; the
+    // scene's node is the box inside it.
+    let names = arqlet_model::NameLayout::of(&snapshot.options);
     for node in &graph.nodes {
-        let bounds = absolute(
+        let mut bounds = absolute(
             &node.id,
             &by_id,
             snapshot,
             &mut positions,
             &mut BTreeSet::new(),
         )?;
+        if let Some(frame) = names.as_ref().and_then(|n| n.frame(&node.id, &bounds)) {
+            bounds = frame.node;
+        }
         let rows = node_rows(snapshot, &node.id, &bounds);
         nodes.push(SceneNode {
             node: node.clone(),
@@ -944,6 +954,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             route.points = p;
         }
     }
+    let junction_detours = crate::nets::junction_detours(&nets, &nodes, &routes);
     Ok(Scene {
         schema_version: 1,
         revision: snapshot.revision,
@@ -964,6 +975,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             .collect(),
         junctions,
         nets,
+        junction_detours,
         bus_lines,
         hub_refs,
         open_ends: Vec::new(),
@@ -1147,11 +1159,12 @@ fn banded(snapshot: &Snapshot, rank: usize) -> bool {
 /// not drawn as lanes.
 fn inner_lanes(snapshot: &Snapshot) -> bool {
     let p = &snapshot.options.grouping_priority;
-    p.first().is_some_and(|c| {
-        c.render != GroupingRendering::Lanes || c.by == arqlet_model::grouping::PARENT
-    }) && p.get(1).is_some_and(|c| {
-        c.render == GroupingRendering::Lanes && c.by != arqlet_model::grouping::PARENT
-    })
+    snapshot.options.swimlanes_on()
+        || p.first().is_some_and(|c| {
+            c.render != GroupingRendering::Lanes || c.by == arqlet_model::grouping::PARENT
+        }) && p.get(1).is_some_and(|c| {
+            c.render == GroupingRendering::Lanes && c.by != arqlet_model::grouping::PARENT
+        })
 }
 
 /// The flow of an area of the view: `Some(true)` along y; `None` where it has none.
@@ -1177,9 +1190,16 @@ fn inner_bands(
     if !inner_lanes(snapshot) {
         return (Vec::new(), None);
     }
-    let criterion = &snapshot.options.grouping_priority[1];
-    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-    let Some(dimension) = source.memberships.dimension(&criterion.by) else {
+    // Provisional (#1115): the lanes of `swimlanes` are a dimension of the view, which the source graph does not have.
+    let (by, source) = if snapshot.options.swimlanes_on() {
+        (arqlet_model::grouping::SWIM_DIMENSION, &snapshot.graph)
+    } else {
+        (
+            snapshot.options.grouping_priority[1].by.as_str(),
+            snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph),
+        )
+    };
+    let Some(dimension) = source.memberships.dimension(by) else {
         return (Vec::new(), None);
     };
     let mut areas: Vec<Option<&str>> = vec![None];
@@ -1198,7 +1218,7 @@ fn inner_bands(
             continue;
         };
         any = true;
-        let groups = arqlet_model::grouping::area_groups(&snapshot.graph, &criterion.by, area);
+        let groups = arqlet_model::grouping::area_groups(&snapshot.graph, by, area);
         let mut extent: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
         for (id, &i) in &groups {
             let Some(r) = positions.get(id.as_str()) else {
@@ -1281,7 +1301,7 @@ fn inner_bands(
             };
             let group = &dimension.groups[i];
             out.push(SceneLane {
-                dimension: criterion.by.clone(),
+                dimension: by.to_string(),
                 dimension_label: dimension.label.clone(),
                 group: group.id.clone(),
                 label: if group.label.is_empty() {

@@ -46,6 +46,11 @@ junctions?: Array<Point>,
  */
 nets?: Array<SceneNet>,
 /**
+ * Provisional (#1137): how many edges of the nets run ahead (no feedback edges) and run away from their target's row and back (a branch that
+ * leaves its junction away from its target). Omitted when 0.
+ */
+junctionDetours?: number,
+/**
  * Provisional: the bus lines of the view (a bus kept as a node of shape `busLine` in the source graph): each a bar with
  * its taps, one per edge of the bus, in the edge's direction. Omitted when there is none.
  */

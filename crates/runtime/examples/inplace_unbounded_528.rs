@@ -10,6 +10,9 @@
 //! of taking 10 edges out of the flat edge list and of the positional `ends` list (O(E) moves, nothing renumbered else). The last line is
 //! the digest of the answers and of the state after the layouts, which a build that edits in place and one that copies must give alike.
 //!
+//! With STRETCHES `first` the driver measures the first write in place of the session alone (the `now` write that makes the patch cache)
+//! and the bytes the session holds after import and layout (allocated less freed).
+//!
 //! With STRETCHES (a list such as `1,4,10,100`) the driver measures stretches instead: W deferred writes (10 nodes and 10 edges each)
 //! and then the layout, REPS times for each W; one line per W with the bytes, calls and instructions of the writes and of the layout.
 //!
@@ -25,20 +28,25 @@ use std::time::Instant;
 
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
+/// Bytes held now (allocated less freed), for the memory a session keeps.
+static LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 struct Counting;
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         BYTES.fetch_add(layout.size() as u64, Relaxed);
+        LIVE.fetch_add(layout.size() as i64, Relaxed);
         CALLS.fetch_add(1, Relaxed);
         System.alloc(layout)
     }
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as i64, Relaxed);
         System.dealloc(p, layout);
     }
     unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         BYTES.fetch_add(size as u64, Relaxed);
+        LIVE.fetch_add(size as i64 - layout.size() as i64, Relaxed);
         CALLS.fetch_add(1, Relaxed);
         System.realloc(p, layout, size)
     }
@@ -391,7 +399,13 @@ fn main() {
     let reps: usize = args.get(3).and_then(|r| r.parse().ok()).unwrap_or(5);
     let communities: usize = args.get(4).and_then(|r| r.parse().ok()).unwrap_or(40);
     let (text, shape) = graph(nodes, edges, &[]);
-    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{communities}}},\"layout\":\"defer\",\"scene\":false}}");
+    // A 7th argument `expect` sets `expectWrites` (#528): import keeps the edge id table for the first write.
+    let expect = if args.get(6).is_some_and(|a| a == "expect") {
+        ",\"expectWrites\":true"
+    } else {
+        ""
+    };
+    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{communities}{expect}}},\"layout\":\"defer\",\"scene\":false}}");
     drop(text);
     println!(
         "{}",
@@ -407,17 +421,27 @@ fn main() {
     assert_eq!(a["ok"], true);
     drop(import);
     run(&mut s, &json!({"op": "layout", "scene": false}));
-    // One immediate write: the session keeps the structure of its source graph from then on.
-    run(
-        &mut s,
-        &json!({"op": "patch", "layout": "now", "scene": false,
-        "patch": {"nodes": [{"id": "warm", "kind": "fn", "label": "warm", "parentId": "n1"}]}}),
-    );
+    let first = args.get(5).is_some_and(|a| a == "first");
+    if first {
+        println!(
+            "{}",
+            json!({"measure": "liveBytesAfterImportAndLayout", "bytes": LIVE.load(Relaxed)})
+        );
+    }
+    // One immediate write: the session keeps the structure of its source graph from then on. It is the first write in place of
+    // the session (the patch cache is made by it): `first` measures it alone.
+    let warm = json!({"op": "patch", "layout": "now", "scene": false,
+        "patch": {"nodes": [{"id": "warm", "kind": "fn", "label": "warm", "parentId": "n1"}]}});
+    if first {
+        measure("first_write_now_add_node", &mut s, 1, |_| warm.clone());
+    } else {
+        run(&mut s, &warm);
+    }
     if args.get(5).is_some_and(|a| a == "removals") {
         removals(&mut s, reps, &shape);
         return;
     }
-    if let Some(list) = args.get(5) {
+    if let Some(list) = args.get(5).filter(|a| *a != "first") {
         let mut counter = 0;
         for w in list.split(',') {
             stretch(&mut s, w.parse().unwrap(), reps, &mut counter);

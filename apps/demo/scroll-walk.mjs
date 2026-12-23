@@ -69,7 +69,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check((await cameraOf('top')) === whole, 'top: back at the first beat the camera is the whole object again');
   } catch (error) { check(false, `top: ${error.message}`); }
 
-  for (const step of tour.steps.filter(x => x.view?.type !== 'galaxy').filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
+  for (const step of tour.steps.filter(x => !['galaxy', 'force'].includes(x.view?.type)).filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
     const id = step.id;
     try {
       await load(id);
@@ -259,7 +259,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
   // with reduced motion it is never one, only the two scenes of the beats.
   // The request that the first transition of each section needs, and how many of it the page has sent when beat 1 is prefetched.
-  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
+  const ahead = {strategies: ['import', 2], grouping: ['toggle', 1], swimlanes: ['import', 2], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
   for (const id of Object.keys(ahead)) {
     try {
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
@@ -269,9 +269,9 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
       const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
       const visible = () => evaluate(`JSON.stringify([...${stage(id)}.querySelectorAll('svg.drawing:not([hidden])')].map(s => [s.dataset.drawing, s.dataset.glide ?? '', s.querySelectorAll('g[data-node-id]').length, s.getAttribute('viewBox')]))`).then(JSON.parse);
-      const sent = await count(op);
+      const sent = await count(op); let during = sent;
       await at(0.8); await sleep(400);
-      let now = await visible();
+      let now = await visible(); during = await count(op);
       if (reduced) {
         check(now.length === 1 && now[0][0] !== 'transition', `${id}: reduced motion draws no intermediate scene between the beats (${now[0]?.[0]})`);
       } else {
@@ -292,16 +292,61 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);
         await at(0.8); await sleep(300);
         check((await visible())[0][1] === first[1], `${id}: the same position gives the same frame (scrolling back plays it in reverse)`);
+        // Counted before the scroll back toward the section above, which may start that section's own prefetch (swimlanes follows grouping).
+        during = await count(op);
         await shot(`transition-${id}`);
         await at(0.2); await sleep(400);
         const rest = await visible();
         check(rest.length === 1 && rest[0][0] !== 'transition', `${id}: at rest before the window the drawing is beat 0's (${rest[0]?.[0]})`);
       }
-      check((await count(op)) === sent, `${id}: no ${op} request during the transition (the answer of beat 1 was prefetched)`);
+      check(during === sent, `${id}: no ${op} request during the transition (the answer of beat 1 was prefetched; ${sent} before, ${during} after)`);
     } catch (error) {
       fail(`${label}, ${id} transition: ${error.message}`);
     }
   }
+
+  // --- The diagram types (section 13): each beat draws its preset (the call graph's back calls dashed and its calls of several widths, the rule graph's findings in red and grey
+  // with the label at the conflict, the cause-effect graph's constraint bracket and the decision table below it), and the table is there only in the last beat.
+  if (!process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes('diagram-types')) try {
+    const id = 'diagram-types';
+    await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)) && (await cameraOf(id)).length > 0, `${label}: ${id} b0`, 90000);
+    const drawn = () => evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#${id} svg.drawing:not([hidden])'); if (!s) return null;
+      const lines = [...s.querySelectorAll('polyline[data-route-id]')], dashed = lines.filter(l => l.getAttribute('stroke-dasharray')), widths = new Set(lines.map(l => l.getAttribute('stroke-width')));
+      const table = document.querySelector('#${id} .diagram-table'), t = table?.querySelector('table.lw-decision-table');
+      const strokes = lines.map(l => l.getAttribute('stroke'));
+      return {preset: s.dataset.preset, lines: lines.length, dashed: dashed.length, widths: widths.size, red: strokes.filter(c => c === '#e5484d').length, labels: [...s.querySelectorAll('text')].map(x => x.textContent).filter(x => x === 'two writers'),
+        tableShown: !!table && !table.hidden && !!t && t.getClientRects().length > 0, rows: t?.querySelectorAll('tr').length ?? 0, columns: t?.querySelectorAll('tr:first-child th[data-column]').length ?? 0, circles: s.querySelectorAll('ellipse, circle').length,
+        constraint: dashed.filter(l => l.dataset.routeId === 'k1').length, text: document.querySelector('#${id} .text').textContent.length}; })())`).then(JSON.parse);
+    await goBeat(id, 0);
+    await until(async () => (await drawn())?.preset === 'callGraph', `${label}: callGraph is drawn`, 30000); await sleep(200);
+    const calls = await drawn();
+    check(calls.preset === 'callGraph' && calls.dashed >= 2 && calls.widths >= 3 && !calls.tableShown, `${id}, beat 0: the call graph's back calls are dashed (${calls.dashed} of ${calls.lines}) and its calls have ${calls.widths} widths, no table`);
+    // The meta information of the functions: every box has its three rows (name, parameters, namespace and async and calls), the async ones their blue border, each count is written once, and the drawing is inside the stage.
+    const meta = await evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#${id} svg.drawing:not([hidden])'), t = [...s.querySelectorAll('text')].map(x => x.textContent);
+      return {rows: t.filter(x => /^[a-z]+ · (sync|async) · \\d+ calls?$/.test(x)).length, params: t.filter(x => /^\\(.*: .*\\)$/.test(x)).length, asyncRows: t.filter(x => / · async · /.test(x)).length,
+        blue: [...s.querySelectorAll('rect')].filter(r => r.getAttribute('stroke') === '#7aa7d9').length, c240: t.filter(x => x === '240').length, c900: t.filter(x => x === '900').length}; })())`).then(JSON.parse);
+    check(meta.rows === 11 && meta.params === 11 && meta.asyncRows === 3 && meta.blue === 3 && meta.c240 === 1 && meta.c900 === 2, `${id}, beat 0: every function shows its parameters, namespace, sync or async and calls (${JSON.stringify(meta)}), the async ones with a blue border, each count once`);
+    check((await outside(id)).length === 0, `${id}, beat 0: the call graph is inside the stage`);
+    await shot('diagram-types-calls');
+    await goBeat(id, 1);
+    await until(async () => (await drawn())?.preset === 'ruleDependencies', `${label}: ruleDependencies is drawn`, 30000); await sleep(200);
+    const rules = await drawn();
+    check(rules.preset === 'ruleDependencies' && rules.red >= 2 && rules.labels.length === 2 && !rules.tableShown, `${id}, beat 1: the findings are drawn (${rules.red} conflict lines, ${rules.labels.length} labels "${rules.labels[0]}"), no table ${JSON.stringify(rules)}`);
+    await shot('diagram-types-rules');
+    await goBeat(id, 2);
+    await until(async () => (await drawn())?.preset === 'causeEffect', `${label}: causeEffect is drawn`, 30000); await sleep(200);
+    const ce = await drawn();
+    check(ce.preset === 'causeEffect' && ce.tableShown && ce.rows === 8 && ce.columns === 6 && ce.constraint === 1 && ce.circles >= 4, `${id}, beat 2: the cause-effect graph with its constraint bracket and the decision table (${ce.rows} rows, ${ce.columns} combinations, ${ce.circles} gates)`);
+    const inside = await evaluate(`(() => { const v = document.querySelector('#${id} .view').getBoundingClientRect(), t = document.querySelector('#${id} .diagram-table').getBoundingClientRect(); return t.top >= v.bottom - 1 && t.bottom <= innerHeight + 1; })()`);
+    check(inside, `${id}, beat 2: the table lies below the drawing and inside the window`);
+    check((await outside(id)).length === 0, `${id}, beat 2: the whole drawing is inside the stage beside the table`);
+    await shot('diagram-types-cause-effect');
+    await goBeat(id, 1); await sleep(300);
+    check(!(await drawn()).tableShown, `${id}: the table goes away with the beat`);
+    check(ce.text > 0, `${id}: the text view lists the combinations`);
+  } catch (error) { fail(`${label}, diagram-types: ${error.message}`); }
 
   // --- The organic beat of `strategies` (#1107, #1110): the groups are soft hulls under the edges and boxes, every member lies inside its hull (the corners of its box,
   // by the browser's own hit test), no frame is drawn there, and the edges are curves (the sampled curve has diagonal segments, the orthogonal routes of the other beats have none).
@@ -346,6 +391,17 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check(octi.hulls === 0 && octi.frames >= 6, `strategies b2: octilinear keeps its frames (${octi.frames})`);
     check(!/hull/i.test(octi.summary) && /octilinear/i.test(octi.summary), `strategies b2: the summary matches the octilinear drawing, not the hulls ("${octi.summary.slice(0, 120)}")`);
     await shot('strategies-octilinear');
+    // The metro beat (same scene, the viewer's metro preset): thicker lines than the octilinear beat, the same routes and boxes, no new request, the colours from the theme's variables.
+    const lines = () => evaluate(`JSON.stringify((() => { const s = document.querySelector('#strategies svg.drawing:not([hidden])'); const r = [...s.querySelectorAll('polyline[data-route-id]')];
+      return {routes: r.length, nodes: s.querySelectorAll('g[data-node-id]').length, width: Math.min(...r.map(l => parseFloat(getComputedStyle(l).strokeWidth) || 0)), strokes: [...new Set(r.map(l => getComputedStyle(l).stroke))].length}; })())`).then(JSON.parse);
+    const flat = await lines(); const sentBefore = (await stats()).requests.length;
+    await goBeat('strategies', 3); await sleep(400);
+    const metro = await lines();
+    check(metro.routes === flat.routes && metro.nodes === flat.nodes, `strategies b3: the metro beat draws the octilinear scene (${metro.routes} routes and ${metro.nodes} boxes against ${flat.routes} and ${flat.nodes})`);
+    check(metro.width >= 4 && metro.width > flat.width, `strategies b3: the metro lines are thicker (${metro.width} against ${flat.width})`);
+    check(metro.strokes >= 2, `strategies b3: the metro lines have a colour for each kind of edge (${metro.strokes})`);
+    check((await stats()).requests.length === sentBefore, 'strategies b3: the metro style sends no request');
+    await shot('strategies-metro');
     await goBeat('strategies', 1); await sleep(400);
     await shot('strategies-organic');
   } catch (error) {
@@ -446,6 +502,118 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     } finally { await send('Page.removeScriptToEvaluateOnNewDocument', {identifier: hide.identifier}); }
   } catch (error) {
     fail(`${label}, galaxy: ${error.message}`);
+  }
+
+  // --- The force section (#888, ADR 0060): frames of the simulation arrive and the drawing changes, it cools and the boxes then hold still, a drag pins a box and reheats the
+  // simulation, the keyboard does the same, Reset restores the first drawing, nothing runs while the section is off screen, and with reduced motion there are no frames.
+  try {
+    const id = 'force';
+    const simCount = async () => (await stats()).requests.filter(o => o === 'simulate').length;
+    const data = key => evaluate(`${stage(id)}.dataset[${JSON.stringify(key)}] ?? ''`);
+    const positions = () => evaluate(`JSON.stringify([...document.querySelectorAll('#${id} g.force-box')].map(g => g.getAttribute('transform')))`).then(JSON.parse);
+    const centre = nodeId => evaluate(`JSON.stringify((() => { const r = document.querySelector('#${id} g.force-box[data-node-id=${JSON.stringify(nodeId)}] rect').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })())`).then(JSON.parse);
+    const moveOf = (a, b) => a.map((t, k) => t === b[k] ? 0 : 1).reduce((x, y) => x + y, 0);
+    const toBeat = k => evaluate(`document.getElementById(${JSON.stringify(`${id}-b${k}`)}).scrollIntoView({block: 'center', behavior: 'instant'})`);
+    const settled = () => until(async () => (await data('mode')) === 'settled' && !(await busy(id)), `${label}: force settles`, 60000);
+    const drawn = () => evaluate(`document.querySelector('#${id} svg.drawing').dataset.drawn`);
+    await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)) && (await cameraOf(id)).length > 0, `${label}: force b0`, 90000);
+    await sleep(300);
+    const first = await positions();
+    check(first.length === 40 && first.every(t => /^translate\(/.test(t)), `force: the first drawing has ${first.length} boxes`);
+    check((await evaluate(`document.querySelectorAll('#${id} line.force-line').length`)) >= 50 && (await evaluate(`document.querySelectorAll('#${id} polyline').length`)) === 0 && (await drawn()) === 'settled', 'force: the first drawing is the engine\'s placement with straight lines only');
+    check(await evaluate(`/Press Play/.test(${stage(id)}.querySelector('.summary').textContent) && document.querySelectorAll('#${id} .text table tbody tr').length === 40 && document.querySelector('#${id} svg.drawing').getAttribute('role') === 'group'`), 'force: the summary, the text view (a row for each box) and the role of the drawing');
+    check((await simCount()) === 0, 'force: no simulation request before the visitor or the beat asks for one');
+    await shot('force-b0');
+    // Beat 1: the page scatters the boxes and asks for frames.
+    await toBeat(1);
+    if (!reduced) {
+      await until(async () => Number(await data('frames')) >= 4, `${label}: force frames arrive`, 30000);
+      check((await data('mode')) === 'running', 'force: the simulation runs at beat 1');
+      const a = await positions(); await sleep(120); const b = await positions();
+      check(moveOf(a, b) >= 5 && (await drawn()) === 'frame' && (await evaluate(`document.querySelectorAll('#${id} line.force-line').length`)) >= 50, `force: the drawing changes from frame to frame (${moveOf(a, b)} boxes moved in 120 ms) and the lines of the frames are drawn`);
+      const alpha = Number(await data('alpha'));
+      check(alpha > 0 && alpha < 1 && (await data('simState')) === 'running', `force: alpha falls while it runs (${alpha})`);
+      await shot('force-running');
+    } else {
+      await until(async () => (await data('mode')) === 'settled', `${label}: force settles at once (reduced motion)`, 60000);
+      check(Number(await data('frames')) <= 1, `force: reduced motion draws no frames (${await data('frames')})`);
+    }
+    await settled();
+    const rested = await positions();
+    check(moveOf(first, rested) >= 20 && (await drawn()) === 'settled' && (await evaluate(`document.querySelectorAll('#${id} polyline').length`)) === 0, `force: the simulation cooled and the engine's finish is drawn, with straight lines only (${moveOf(first, rested)} boxes differ from the first drawing)`);
+    check(/Settled after \d+ steps/.test(await evaluate(`${stage(id)}.querySelector('.summary').textContent`)) && (await data('simState')) === 'none', 'force: the summary reports the finish');
+    const n1 = await simCount(); await sleep(700); const still = await positions();
+    check(moveOf(rested, still) === 0 && (await simCount()) === n1, 'force: once cooled the boxes hold still and no request is sent');
+    await shot('force-settled');
+    // A drag with the mouse: the box follows the pointer, the simulation heats up, the other boxes move, and after release it cools and settles.
+    await toBeat(2); await sleep(300);
+    const box = 'gateway', [x0, y0] = await centre(box);
+    await send('Input.dispatchMouseEvent', {type: 'mousePressed', x: x0, y: y0, button: 'left', buttons: 1, clickCount: 1});
+    for (let k = 1; k <= 8; k++) { await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: x0 + k * 14, y: y0 + k * 9, button: 'left', buttons: 1}); await sleep(40); }
+    await sleep(reduced ? 100 : 300);
+    const [x1, y1] = await centre(box);
+    check(Math.hypot(x1 - (x0 + 112), y1 - (y0 + 72)) < 25, `force: the held box is at the pointer (${Math.round(x1 - x0)}, ${Math.round(y1 - y0)} from its start)`);
+    const mid = await positions();
+    if (!reduced) {
+      check((await data('mode')) === 'running' && Number(await data('alpha')) >= 0.2, `force: dragging reheats the simulation (alpha ${await data('alpha')})`);
+      await sleep(400);
+      check(moveOf(mid, await positions()) >= 3, 'force: the other boxes move around the held one');
+      await shot('force-drag');
+    }
+    await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: x0 + 112, y: y0 + 72, button: 'left', buttons: 0, clickCount: 1});
+    await settled();
+    const [x2, y2] = await centre(box);
+    check(Math.hypot(x2 - x0, y2 - y0) > 40, `force: after the drag the box settled elsewhere (${Math.round(x2 - x0)}, ${Math.round(y2 - y0)})`);
+    const after = await positions(); await sleep(500);
+    check(moveOf(after, await positions()) === 0, 'force: after the drag the drawing holds still again');
+    await shot('force-after-drag');
+    // The keyboard: a focused box moves with the arrow keys.
+    const key = async (name, code) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', {type, key: name, code: name, windowsVirtualKeyCode: code}); };
+    await evaluate(`document.querySelector('#${id} g.force-box[data-node-id="cart"]').focus()`);
+    const [kx] = await centre('cart');
+    for (let k = 0; k < 3; k++) { await key('ArrowRight', 39); await sleep(60); }
+    await sleep(200);
+    const [kx1] = await centre('cart');
+    check(kx1 - kx > 20, `force: arrow keys move the focused box (${Math.round(kx1 - kx)} px to the right)`);
+    check(reduced || (await data('mode')) === 'running', 'force: a key press heats the simulation up');
+    await settled();
+    check((await evaluate(`document.activeElement?.dataset?.nodeId`)) === 'cart', 'force: the focus stays on the box');
+    // Touch: the same drag by a finger.
+    try {
+      await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+      const [tx, ty] = await centre('pricing');
+      await send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: tx, y: ty}]});
+      for (let k = 1; k <= 6; k++) { await send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: tx - k * 12, y: ty + k * 8}]}); await sleep(40); }
+      await sleep(150);
+      const [tx1, ty1] = await centre('pricing');
+      await send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+      check(Math.hypot(tx1 - (tx - 72), ty1 - (ty + 48)) < 30, `force: a touch drag moves a box (${Math.round(tx1 - tx)}, ${Math.round(ty1 - ty)})`);
+      await settled();
+    } finally { await send('Emulation.setTouchEmulationEnabled', {enabled: false}); }
+    // Reset restores the first drawing; a reset during a run leaves no frame of the old run on screen.
+    await evaluate(`document.querySelector('#${id} button[data-force="reset"]').click()`);
+    await until(async () => (await data('mode')) === 'idle' && !(await busy(id)), `${label}: force resets`, 60000);
+    check(moveOf(first, await positions()) === 0, 'force: Reset restores the first drawing');
+    await evaluate(`document.querySelector('#${id} button[data-force="play"]').click()`);
+    await until(async () => (await data('mode')) === 'running', `${label}: force plays again`, 30000);
+    await evaluate(`document.querySelector('#${id} button[data-force="reset"]').click()`);
+    await until(async () => (await data('mode')) === 'idle' && !(await busy(id)), `${label}: force resets during a run`, 60000);
+    await sleep(500);
+    check(moveOf(first, await positions()) === 0 && (await data('simState')) === 'none', 'force: a reset during a run drops the answers of the old run (the first drawing stays)');
+    // Not running while scrolled away: play, scroll to the top, and the count of requests stops; back, and it goes on.
+    if (!reduced) {
+      await evaluate(`document.querySelector('#${id} button[data-force="play"]').click()`);
+      await until(async () => Number(await data('frames')) >= 2 && (await data('mode')) === 'running', `${label}: force runs before leaving`, 30000);
+      await evaluate(`scrollTo({top: 0, behavior: 'instant'})`); await sleep(400);
+      const c1 = await simCount(); await sleep(800);
+      const c2 = await simCount();
+      check(c2 === c1 && (await data('mode')) === 'running', `force: nothing is requested while the section is off screen (${c1} then ${c2})`);
+      await toBeat(1);
+      await settled();
+      check((await simCount()) > c2, 'force: the simulation goes on when the section is back');
+    }
+  } catch (error) {
+    fail(`${label}, force: ${error.message}`);
   }
 
   // --- The requests of each section, counted at the worker, on a fresh load of each.

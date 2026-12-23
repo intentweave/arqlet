@@ -105,14 +105,137 @@ for (const step of tour.steps) {
     assert.ok(communities.scene.routes.some(r => r.weight > 1), 'the communities view lifts the edges between communities into weighted routes');
     assert.ok(Object.keys(step.requests[2].options.groups).length === graph.nodes.length, 'every node has a path in the groups option');
   }
-  // The section's drawings of the layered views (ports, side nodes, groups): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
-  if (['import', 'edit', 'query', 'drill-down', 'grouping'].includes(step.id)) {
+  if (step.id === 'swimlanes') {
+    // Plain: pools and lanes are containers. With the option: the lanes of the shop are stripes (membershipLanes with the pool as area), no lane box is in the view,
+    // the stripes have one extent along the flow and do not overlap, and every edge is routed from its source to its target in both drawings.
+    const [, plain, , lanes] = first;
+    for (const id of ['pool:customer', 'pool:shop', 'pool:logistics']) assert.ok(plain.scene.nodes.some(n => n.id === id && !n.parentId), `${id} is a pool`);
+    for (const id of ['lane:sales', 'lane:fulfilment']) assert.equal(plain.scene.nodes.find(n => n.id === id)?.parentId, 'pool:shop', `${id} is a lane box of the shop in the plain drawing`);
+    const stripes = lanes.scene.membershipLanes ?? [];
+    assert.equal(stripes.length, 2, 'two stripes');
+    assert.ok(stripes.every(l => l.area === 'pool:shop'), 'the pool is the area of both stripes');
+    assert.ok(!lanes.scene.nodes.some(n => n.id.startsWith('lane:')), 'no lane is a box in the view');
+    for (const scene of [plain.scene, lanes.scene]) for (const e of graph.edges) assert.ok(scene.routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
+  }
+  if (step.id === 'diagram-types') {
+    // Three graphs of one file, each laid out by the engine: every edge routed once from its source to its target, every node drawn, whatever the diagram type adds is drawing only.
+    const {decorate, ruleFindings} = await import(pathToFileURL(join(dist, 'diagrams.js')));
+    const parts = graph.graphs;
+    for (const [i, name] of [[1, 'calls'], [3, 'rules'], [7, 'cause-effect']]) {
+      const g = parts[name], scene = first[i].scene;
+      assert.equal(scene.routes.length, g.edges.length, `${name}: one route for each edge`);
+      for (const e of g.edges) assert.equal(scene.routes.filter(r => r.id === e.id && r.source === e.source && r.target === e.target).length, 1, `${name}: ${e.id} is routed once, in its logical direction`);
+      assert.deepEqual(scene.nodes.map(n => n.id).sort(), g.nodes.map(n => n.id).sort(), `${name}: every node is drawn`);
+      assert.deepEqual(step.requests[i - 1].graph, {$ref: `graph.graphs.${name}`});
+    }
+    // 1. Call graph: the back calls are marked, and are a feedback set (the graph without them has no cycle); the recursion of walk and visit and the self-call are among them; calls keep their count.
+    const calls = parts.calls, callScene = first[1].scene, back = callScene.routes.filter(r => r.back);
+    assert.equal(step.requests[0].options.markBackEdges, true);
+    assert.ok(back.length >= 2, 'back calls are marked');
+    assert.ok(back.some(r => r.source === 'visit' && r.target === 'visit'), 'the self-call is a back call');
+    assert.ok(back.some(r => ['walk', 'visit'].includes(r.source) && ['walk', 'visit'].includes(r.target) && r.source !== r.target), 'one call of the mutual recursion is a back call');
+    const kept = calls.edges.filter(e => !back.some(r => r.id === e.id)), indegree = new Map(calls.nodes.map(n => [n.id, 0]));
+    for (const e of kept) indegree.set(e.target, indegree.get(e.target) + 1);
+    const queue = [...indegree].filter(([, d]) => d === 0).map(([id]) => id); let removed = 0;
+    while (queue.length) { const id = queue.pop(); removed++; for (const e of kept.filter(e => e.source === id)) { indegree.set(e.target, indegree.get(e.target) - 1); if (indegree.get(e.target) === 0) queue.push(e.target); } }
+    assert.equal(removed, calls.nodes.length, 'without the marked calls the graph has no cycle');
+    for (const e of calls.edges) assert.equal(callScene.routes.find(r => r.id === e.id).weight, e.weight, `${e.id}: the route carries the call count`);
+    assert.ok(!first[3].scene.routes.some(r => r.back) && !first[7].scene.routes.some(r => r.back), 'only the call graph asks for back edges');
+    const ctx = (i, extra = {}) => ({scene: first[i].scene, sheet: {}, dataset: graph, answers: first, ...extra});
+    const callDecor = decorate('callGraph', ctx(1));
+    assert.equal(callDecor.preset, 'callGraph'); assert.equal(callDecor.scene, callScene, 'the decoration does not touch the scene');
+    // The meta information of the functions: parameters with types, async flag, namespace and the calls received (the sum of the incoming counts, 1 for the entry) are in the data,
+    // the request's rows say them (the same labels as the page's callRows), the async functions have their own kind, and the scene holds every row of every box and a label per call.
+    const {callRows} = await import(pathToFileURL(join(dist, 'diagrams.js')));
+    const incoming = id => calls.edges.filter(e => e.target === id).reduce((sum, e) => sum + e.weight, 0) || 1;
+    const sent = step.requests[0].options.nodeRows, labelled = step.requests[0].options.edgeLabels;
+    for (const n of calls.nodes) {
+      assert.equal(n.calls, incoming(n.id), `${n.id}: the call count is the sum of its incoming calls`);
+      assert.ok(n.module && n.params.length > 0 && typeof n.async === 'boolean', `${n.id}: namespace, parameters and async flag`);
+      assert.ok(n.params.every(p => p.name && p.type), `${n.id}: every parameter has a type`);
+      assert.equal(n.kind, n.async ? 'asyncFunction' : 'function', `${n.id}: the kind says async`);
+      assert.deepEqual(sent[n.id].map(r => [r.id, r.label]), callRows(n).map(r => [r.id, r.label]), `${n.id}: the rows of the request are the data's`);
+      const box = callScene.nodes.find(b => b.id === n.id);
+      assert.deepEqual(box.rows.map(r => r.label), callRows(n).map(r => r.label), `${n.id}: the scene has every row of the box`);
+      for (const r of box.rows) assert.ok(r.bounds.x >= box.bounds.x && r.bounds.x + r.bounds.width <= box.bounds.x + box.bounds.width + 0.5 && r.bounds.y >= box.bounds.y && r.bounds.y + r.bounds.height <= box.bounds.y + box.bounds.height + 0.5, `${n.id}: row ${r.id} is inside its box`);
+    }
+    for (const e of calls.edges) assert.equal(labelled[e.id].text, String(e.weight), `${e.id}: the label is the count`);
+    assert.equal(callScene.labels.filter(l => l.kind !== 'node').length, calls.edges.length, 'every call has its label');
+    assert.equal(callScene.routes.filter(r => r.source === 'visit' && r.target === 'visit').length, 1, 'the self-call is routed once');
+    assert.ok(callDecor.text.some(t => t.includes('Function load: (path: str, strict: bool), ingest, async, called 1 time')), 'the text view lists the meta information');
+    // 2. Rule graph: the findings the two queries give are what the graph says (computed here from its edges), and the overlay names elements that exist.
+    const rules = parts.rules, writers = id => rules.edges.filter(e => e.kind === 'writes' && e.target === id);
+    const conflictOracle = rules.nodes.filter(n => n.kind === 'field' && writers(n.id).length > 1).map(n => n.id).sort();
+    const uncheckedOracle = rules.nodes.filter(n => n.kind === 'rule' && !rules.edges.some(e => e.kind === 'reads' && e.target === n.id)).map(n => n.id).sort();
+    assert.deepEqual(first[4].rows.map(r => r[0]), conflictOracle); assert.equal(conflictOracle.length, 1, 'one conflict');
+    assert.deepEqual(first[5].rows.map(r => r[0]), uncheckedOracle); assert.equal(uncheckedOracle.length, 1, 'one unchecked rule');
+    const findings = ruleFindings(rules, first[4].rows, first[5].rows);
+    assert.deepEqual(findings.map(f => f.kind), ['conflict', 'unchecked']);
+    const ruleDecor = decorate('ruleDependencies', ctx(3, {show: {scene: 3, with: [4, 5]}}));
+    assert.deepEqual(ruleDecor.unknown, [], 'every element a finding names is in the drawing');
+    assert.deepEqual([...ruleDecor.marked].sort(), [...new Set(findings.flatMap(f => f.elements))].sort());
+    assert.equal(JSON.stringify(ruleDecor.scene.nodes), JSON.stringify(first[3].scene.nodes), 'the overlay moves no box');
+    assert.equal(JSON.stringify(ruleDecor.scene.routes), JSON.stringify(first[3].scene.routes), 'the overlay moves no route');
+    assert.ok(ruleDecor.scene.labels.some(l => l.id === `finding:${findings[0].elements[1]}`), 'the conflict is labelled at its writing edge');
+    // 3. Cause-effect graph: the causes are in the first layer and the effects in the last (the option the preset expects), and every column of the decision table agrees with the
+    // gates (an evaluation of the graph written here, over every completion of the causes the column leaves open), the constraint holds, and every valid combination has a column.
+    const ce = parts['cause-effect'], hints = step.requests[6].options.layerHints, ceScene = first[7].scene;
+    assert.deepEqual(hints, Object.fromEntries(ce.nodes.filter(n => n.kind !== 'gate').map(n => [n.id, n.kind === 'cause' ? 'first' : 'last'])), 'layerHints as the preset expects');
+    const left = id => ceScene.nodes.find(n => n.id === id).bounds.x;
+    assert.equal(new Set(ce.nodes.filter(n => n.kind === 'cause').map(n => left(n.id))).size, 1, 'one layer of causes');
+    assert.equal(new Set(ce.nodes.filter(n => n.kind === 'effect').map(n => left(n.id))).size, 1, 'one layer of effects');
+    const valueOf = (id, at) => {
+      const n = ce.nodes.find(n => n.id === id);
+      if (n.kind === 'cause') return at[id];
+      const inputs = ce.edges.filter(e => e.target === id).map(e => valueOf(e.source, at));
+      return n.kind === 'effect' ? inputs[0] : n.label === 'AND' ? inputs.every(Boolean) : n.label === 'OR' ? inputs.some(Boolean) : !inputs[0];
+    };
+    const causes = ce.nodes.filter(n => n.kind === 'cause').map(n => n.id), effects = ce.nodes.filter(n => n.kind === 'effect').map(n => n.id);
+    const table = graph.decisionTable, assignments = [...Array(1 << causes.length).keys()].map(k => Object.fromEntries(causes.map((c, j) => [c, !!(k >> j & 1)])));
+    assert.deepEqual(table.causes.map(c => c.id), causes); assert.deepEqual(table.effects.map(e => e.id), effects);
+    const valid = at => graph.constraints.every(c => c.type !== 'R' || !at[c.members[0]] || at[c.members[1]]);   // R: the first member requires the second
+    const matches = (col, at) => Object.entries(col.causes).every(([c, v]) => v === null || at[c] === v);
+    for (const col of table.columns) {
+      const open = assignments.filter(at => matches(col, at) && valid(at));
+      assert.ok(open.length > 0, `${col.id}: some valid combination fits`);
+      for (const [e, v] of Object.entries(col.effects)) for (const at of open) assert.equal(valueOf(e, at), v, `${col.id}: ${e} is ${v} for ${JSON.stringify(at)}`);
+    }
+    for (const at of assignments.filter(valid)) for (const e of effects) assert.ok(table.columns.some(col => matches(col, at) && e in col.effects), `${e} has a column for ${JSON.stringify(at)}`);
+    const ceDecor = decorate('causeEffect', ctx(7));
+    assert.deepEqual(ceDecor.unknown, []); assert.equal(ceDecor.table.columns.length, table.columns.length); assert.equal(ceDecor.table.rows.length, causes.length + effects.length);
+    assert.equal(JSON.stringify(ceDecor.scene.nodes), JSON.stringify(ceScene.nodes), 'the bracket moves no box');
+    assert.equal(JSON.stringify(ceDecor.scene.routes.slice(0, ceScene.routes.length)), JSON.stringify(ceScene.routes), 'the flow routes stay the engine\'s');
+    assert.deepEqual(ceDecor.scene.routes.slice(ceScene.routes.length).map(r => [r.id, r.kind]), graph.constraints.map(c => [c.id, 'constraint']));
+  }
+  // The section's drawings of the layered views (ports, side nodes, groups, lanes): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
+  if (['import', 'edit', 'query', 'drill-down', 'grouping', 'swimlanes', 'diagram-types'].includes(step.id)) {
     for (const [k, a] of first.entries()) {
       if (!a.scene || step.requests[k].op !== 'scene') continue;
       const drawing = {nodes: a.scene.nodes.map(n => ({id: n.id, parentId: n.parentId ?? null, container: n.container, ...n.bounds})),
         edges: a.scene.routes.map(r => ({id: r.id, source: r.source, target: r.target, points: r.points}))};
       const m = await run({op: 'metrics', drawing});
       assert.equal(m.ok, true, `${step.id} answer ${k}: metrics: ${m.error}`);
+      // The gates of a cause-effect graph are discs inscribed in their boxes (shape circle): a route that ends on the disc may pass the corner of the box, which the
+      // engine's metric counts. For that drawing the hits are counted against the disc, as the viewer's own test does (packages/viewer/cause-effect.test.mjs).
+      const round = new Set((graph.graphs?.['cause-effect']?.nodes ?? []).filter(n => n.shape === 'circle').map(n => n.id));
+      if (step.id === 'diagram-types' && k === 7) {
+        const hits = (a, b, r, disc) => {
+          if (disc) {
+            const [cx, cy, rad] = [r.x + r.width / 2, r.y + r.height / 2, Math.min(r.width, r.height) / 2 - 0.5], dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+            const t = len2 ? Math.max(0, Math.min(1, ((cx - a.x) * dx + (cy - a.y) * dy) / len2)) : 0;
+            return Math.hypot(a.x + t * dx - cx, a.y + t * dy - cy) < rad;
+          }
+          let [t0, t1] = [0, 1]; const dx = b.x - a.x, dy = b.y - a.y;
+          for (const [p, q] of [[-dx, a.x - r.x - 0.5], [dx, r.x + r.width - 0.5 - a.x], [-dy, a.y - r.y - 0.5], [dy, r.y + r.height - 0.5 - a.y]]) {
+            if (p === 0) { if (q < 0) return false; } else { const t = q / p; if (p < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t); }
+          }
+          return t0 < t1;
+        };
+        let count = 0;
+        for (const r of a.scene.routes) for (let i = 1; i < r.points.length; i++) for (const n of a.scene.nodes.filter(x => !x.container)) if (hits(r.points[i - 1], r.points[i], n.bounds, round.has(n.id))) count++;
+        assert.equal(count, 0, `${step.id} answer ${k}: ${count} line-node hits (gates as discs)`);
+        continue;
+      }
       assert.equal(m.metrics.lineNodeHits, 0, `${step.id} answer ${k}: ${m.metrics.lineNodeHits} line-node hits`);
     }
   }
@@ -170,6 +293,53 @@ for (const step of tour.steps) {
       const alone = await run({...step.requests[k], graph});
       assert.deepEqual(alone.overview.ids, a.overview.ids, 'a session and a stateless request must give the same members');
     }
+  }
+  if (step.id === 'force') {
+    // The simulation the section drives (ADR 0060, #888): a scattered start cools monotonically, `rest` finishes it with every edge routed in its logical direction and no
+    // box moved by the finish of a settled drawing beyond a conflict, a held box stays where it is pinned while alpha is held up, and an old id or layout version is refused.
+    const {sequence, clampInto} = await import(pathToFileURL(join(dist, 'force-math.js')));
+    const session = engine.openSession();
+    try {
+      const imported = await session.run({...step.requests[0], graph: {...graph, ...step.requests[0].graph.with}});
+      assert.equal(imported.ok, true);
+      const base = (await session.run({op: 'scene'})).scene;
+      const expect = {expectedRevision: imported.revision, expectedLayoutVersion: imported.layoutVersion};
+      const frame0 = await session.run({op: 'simulate', action: 'start', ...expect});
+      assert.equal(frame0.ok, true, JSON.stringify(frame0));
+      const centres = new Map(base.nodes.map(n => [n.id, [n.bounds.x + n.bounds.width / 2, n.bounds.y + n.bounds.height / 2]]));
+      frame0.ids.forEach((id, k) => { assert.ok(Math.abs(frame0.x[k] - centres.get(id)[0]) < 1e-6 && Math.abs(frame0.y[k] - centres.get(id)[1]) < 1e-6, `${id}: the first frame is the drawing`); });
+      const next = sequence(20261222), b = base.bounds, inputs = [];
+      for (const id of frame0.ids) { const at = clampInto({x: b.x + next() * b.width, y: b.y + next() * b.height}, b); inputs.push({pin: {node: id, x: at.x, y: at.y}}, {release: id}); }
+      let alpha = 1, frame = null;
+      for (let calls = 0; calls < 60 && frame?.state !== 'cooled'; calls++) {
+        frame = await session.run({op: 'simulate', action: 'step', id: frame0.id, steps: 14, inputs: calls === 0 ? inputs : undefined, ...expect});
+        assert.equal(frame.ok, true, JSON.stringify(frame));
+        assert.ok(frame.alpha <= alpha, 'alpha rose'); alpha = frame.alpha;
+      }
+      assert.equal(frame.state, 'cooled', 'the simulation cooled');
+      const rest = await session.run({op: 'simulate', action: 'rest', id: frame0.id, ...expect});
+      assert.equal(rest.ok, true, JSON.stringify(rest));
+      assert.equal(rest.scene.routes.length, graph.edges.length, 'every edge is routed after the finish');
+      for (const e of graph.edges) assert.ok(rest.scene.routes.some(r => r.id === e.id && r.source === e.source && r.target === e.target), `${e.id}: no route in its logical direction`);
+      // The old simulation and the old layout version are refused, never applied.
+      const old = await session.run({op: 'simulate', action: 'step', id: frame0.id, steps: 1, ...expect});
+      assert.equal(old.ok, false);
+      assert.ok(['unknownSimulation', 'stale'].includes(old.error), `an ended simulation is refused (${old.error})`);
+      const now = {expectedRevision: rest.revision, expectedLayoutVersion: rest.layoutVersion};
+      const again = await session.run({op: 'simulate', action: 'start', replace: true, ...now});
+      assert.equal(again.ok, true);
+      const stale = await session.run({op: 'simulate', action: 'step', id: again.id, steps: 1, ...expect});
+      assert.equal(stale.ok, false); assert.equal(stale.error, 'stale', 'a request on the old layout version is stale');
+      // A held box stays where it is pinned while alpha is held up, and the others move.
+      const held = frame0.ids[0], at = {x: b.x + b.width / 2, y: b.y + b.height / 2};
+      const drag = await session.run({op: 'simulate', action: 'step', id: again.id, steps: 5, inputs: [{options: {alphaTarget: 0.3}}, {reheat: 0.3}, {pin: {node: held, x: at.x, y: at.y}}], ...now});
+      assert.equal(drag.ok, true, JSON.stringify(drag));
+      assert.ok(Math.abs(drag.x[0] - at.x) < 1e-6 && Math.abs(drag.y[0] - at.y) < 1e-6, 'the held box stays pinned');
+      assert.ok(drag.alpha >= 0.29, `alpha is held up (${drag.alpha})`);
+      const stopped = await session.run({op: 'simulate', action: 'stop', id: again.id, ...now});
+      assert.equal(stopped.ok, true);
+    } finally { session.close(); }
+    console.log('step force: the simulation cools, rest routes every edge, held boxes stay pinned, stale requests are refused');
   }
   // The beats (ADR 0047, 9.1): every index and every named node exists in the answers, and each beat's drawing is one of the step's answers.
   assert.ok(step.beats.length >= 2 && step.beats.length <= 6, `${step.id}: two to six beats`);
