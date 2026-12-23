@@ -119,7 +119,7 @@ Within the Rust jobs a pull request tests only the crates it changes and the cra
 a change in `crates/layout` runs layout, the runtime and the crates above them. A path that belongs to no crate and that the
 Rust tests may read (the lock file, workspace manifests, `.github/`, `tools/`, fixtures and datasets) runs everything, as does
 `main` after a merge and a release. The runtime's integration tests (`crates/runtime/tests/all.rs`) are split by module into
-the shards `runtime-1` and `runtime-2` (`tools/ci-shards.json`; a new module must be listed in one of them, a test checks it;
+the shards `runtime-1` and `runtime-2` (`tools/ci-shards.json`; `runtime-1` lists its modules, `runtime-2` is `["*"]` and runs every other module, so a new module needs no entry;
 the lists are balanced by measured time, the method is recorded in that file). The one result
 of the workflow is `check`.
 

@@ -11,20 +11,18 @@ const tests = join(root, 'crates/runtime/tests');
 const lists = JSON.parse(readFileSync(join(root, 'tools/ci-shards.json'), 'utf8')).runtime;
 const allModules = modulesOf(readFileSync(join(tests, 'all.rs'), 'utf8'));
 
-test('the shards list every module of tests/all.rs exactly once', () => {
-  const listed = Object.values(lists).flat();
+test('the shards name every module of tests/all.rs at most once, and one shard takes the rest', () => {
+  const listed = Object.values(lists).flat().filter((m) => m !== '*');
   const twice = listed.filter((m, i) => listed.indexOf(m) !== i);
   assert.deepEqual(twice, [], 'in two shards');
-  assert.deepEqual(
-    allModules.filter((m) => !listed.includes(m)),
-    [],
-    'modules of tests/all.rs in no shard: add them to tools/ci-shards.json',
-  );
   assert.deepEqual(
     listed.filter((m) => !allModules.includes(m)),
     [],
     'modules in tools/ci-shards.json that tests/all.rs does not have',
   );
+  const rest = Object.entries(lists).filter(([, ms]) => ms.includes('*'));
+  assert.equal(rest.length, 1, 'exactly one shard is ["*"] (every module no other shard lists)');
+  assert.deepEqual(rest[0][1], ['*'], 'the "*" shard lists nothing else');
   assert.deepEqual(allModules.filter((m, i) => allModules.indexOf(m) !== i), [], 'a module declared twice');
 });
 

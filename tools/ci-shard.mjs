@@ -85,12 +85,12 @@ function run(dir, shard) {
     if (isRuntimeAll(b)) {
       if (shard === 'rest') continue;
       // Tests are named `module::test`: select by the whole first segment, exactly (a plain filter is a substring match).
-      const known = new Set(Object.values(lists).flat());
+      // A shard listed as ["*"] takes every module that no other shard lists.
+      const named = new Set(Object.values(lists).flat().filter((m) => m !== '*'));
       const names = listTests(file, b.dir);
-      const stray = [...new Set(names.map((n) => n.split('::')[0]))].filter((m) => !known.has(m));
-      if (stray.length) throw new Error(`modules in no shard of tools/ci-shards.json: ${stray.join(', ')}`);
+      const rest = lists[shard].includes('*');
       const mine = new Set(lists[shard]);
-      const chosen = names.filter((n) => mine.has(n.split('::')[0]));
+      const chosen = names.filter((n) => { const m = n.split('::')[0]; return rest ? !named.has(m) : mine.has(m); });
       console.log(`${label}: ${chosen.length} of ${names.length} tests in shard ${shard}`);
       args = ['--exact', ...chosen];
     } else if (shard !== 'rest') continue;
