@@ -125,17 +125,17 @@
   },
   {
     "id": "diagram-types",
-    "title": "Three small diagrams: calls, rules, causes and effects",
+    "title": "Four small diagrams: calls, rules, causes and effects, states",
     "origin": "hand-authored",
     "use": "the section diagram-types",
     "source": "hand-authored (apps/demo/data/diagram-types.json)",
     "licence": "MIT OR Apache-2.0 (this repository)",
     "committed": "apps/demo/data/diagram-types.json",
     "file": "diagram-types.json",
-    "sha256": "2215f1a7c90692f42b3934eba702858da6bae5157c2816e7c48f7a88403ee64c",
-    "nodes": 40,
-    "edges": 37,
-    "note": "Invented and generic, not real software or rules: three separate graphs in one file (a report generator's calls with a recursion, a rule set with the attributes it reads and writes, and a coupon and shipping rule as causes, gates and effects), the constraint and the decision table of the last, and the counts add the three."
+    "sha256": "44025aa56cb4e4a2bb478c79517015b94dd497f5a62d9542a9cf2092f265c89e",
+    "nodes": 67,
+    "edges": 65,
+    "note": "Invented and generic, not real software or rules: four separate graphs in one file (a report generator's calls with a recursion, a rule set with the attributes it reads and writes, a coupon and shipping rule as causes, gates and effects, and an order lifecycle as a state machine with two regions, a cycle, a self-transition, history, decision, merge, fork and join), the constraint and the decision table of the third, the texts of the states and transitions of the fourth, and the counts add the four."
   },
   {
     "id": "wikidata-physicists",
