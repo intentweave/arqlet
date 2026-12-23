@@ -848,6 +848,7 @@ mod tests {
             buses: vec![vec!["e0".into(), "e2".into()]],
             junctions: vec![Point { x: 5., y: 6.5 }],
             nets: Vec::new(),
+            junction_detours: 0,
             bus_lines: Vec::new(),
             hub_refs: Vec::new(),
             open_ends: Vec::new(),

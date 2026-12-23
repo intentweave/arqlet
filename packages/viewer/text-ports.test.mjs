@@ -130,3 +130,18 @@ test('a columnar scene keeps the anchors of its labels', async () => {
   assert.deepEqual(back.labels[0].anchor, {x: 5, y: 6});
   assert.equal(back.labels[1].anchor, undefined);
 });
+
+test('the name of a block outside its box (#1138) is drawn centred where the engine kept the room, without a box of its own', () => {
+  const scene = fixture();
+  const n = scene.nodes.find(m => !m.container);
+  const bounds = {x: n.bounds.x - 10, y: n.bounds.y + n.bounds.height + 4, width: n.bounds.width + 20, height: 32};
+  scene.labels = [{id: n.id, kind: 'name', text: 'Integrator\nsecond line', bounds}];
+  const svg = draw(scene);
+  assert.equal(find(svg, e => e.tag === 'rect' && e.attrs['data-label-id'] === n.id).length, 0);
+  const [name] = find(svg, e => e.tag === 'text' && e.attrs.class === 'lw-node-name');
+  assert.equal(name.attrs['text-anchor'], 'middle');
+  assert.deepEqual(name.children.map(t => t.textContent), ['Integrator', 'second line']);
+  // Two lines, 15 units apart, centred on the middle of the bounds.
+  assert.deepEqual(name.children.map(t => t.attrs.x), [bounds.x + bounds.width / 2, bounds.x + bounds.width / 2]);
+  assert.deepEqual(name.children.map(t => t.attrs.y), [bounds.y + 16 - 7.5, bounds.y + 16 + 7.5]);
+});

@@ -305,6 +305,49 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     }
   }
 
+  // --- The diagram types (section 13): each beat draws its preset (the call graph's back calls dashed and its calls of several widths, the rule graph's findings in red and grey
+  // with the label at the conflict, the cause-effect graph's constraint bracket and the decision table below it), and the table is there only in the last beat.
+  if (!process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes('diagram-types')) try {
+    const id = 'diagram-types';
+    await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)) && (await cameraOf(id)).length > 0, `${label}: ${id} b0`, 90000);
+    const drawn = () => evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#${id} svg.drawing:not([hidden])'); if (!s) return null;
+      const lines = [...s.querySelectorAll('polyline[data-route-id]')], dashed = lines.filter(l => l.getAttribute('stroke-dasharray')), widths = new Set(lines.map(l => l.getAttribute('stroke-width')));
+      const table = document.querySelector('#${id} .diagram-table'), t = table?.querySelector('table.lw-decision-table');
+      const strokes = lines.map(l => l.getAttribute('stroke'));
+      return {preset: s.dataset.preset, lines: lines.length, dashed: dashed.length, widths: widths.size, red: strokes.filter(c => c === '#e5484d').length, labels: [...s.querySelectorAll('text')].map(x => x.textContent).filter(x => x === 'two writers'),
+        tableShown: !!table && !table.hidden && !!t && t.getClientRects().length > 0, rows: t?.querySelectorAll('tr').length ?? 0, columns: t?.querySelectorAll('tr:first-child th[data-column]').length ?? 0, circles: s.querySelectorAll('ellipse, circle').length,
+        constraint: dashed.filter(l => l.dataset.routeId === 'k1').length, text: document.querySelector('#${id} .text').textContent.length}; })())`).then(JSON.parse);
+    await goBeat(id, 0);
+    await until(async () => (await drawn())?.preset === 'callGraph', `${label}: callGraph is drawn`, 30000); await sleep(200);
+    const calls = await drawn();
+    check(calls.preset === 'callGraph' && calls.dashed >= 2 && calls.widths >= 3 && !calls.tableShown, `${id}, beat 0: the call graph's back calls are dashed (${calls.dashed} of ${calls.lines}) and its calls have ${calls.widths} widths, no table`);
+    // The meta information of the functions: every box has its three rows (name, parameters, namespace and async and calls), the async ones their blue border, each count is written once, and the drawing is inside the stage.
+    const meta = await evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#${id} svg.drawing:not([hidden])'), t = [...s.querySelectorAll('text')].map(x => x.textContent);
+      return {rows: t.filter(x => /^[a-z]+ · (sync|async) · \\d+ calls?$/.test(x)).length, params: t.filter(x => /^\\(.*: .*\\)$/.test(x)).length, asyncRows: t.filter(x => / · async · /.test(x)).length,
+        blue: [...s.querySelectorAll('rect')].filter(r => r.getAttribute('stroke') === '#7aa7d9').length, c240: t.filter(x => x === '240').length, c900: t.filter(x => x === '900').length}; })())`).then(JSON.parse);
+    check(meta.rows === 11 && meta.params === 11 && meta.asyncRows === 3 && meta.blue === 3 && meta.c240 === 1 && meta.c900 === 2, `${id}, beat 0: every function shows its parameters, namespace, sync or async and calls (${JSON.stringify(meta)}), the async ones with a blue border, each count once`);
+    check((await outside(id)).length === 0, `${id}, beat 0: the call graph is inside the stage`);
+    await shot('diagram-types-calls');
+    await goBeat(id, 1);
+    await until(async () => (await drawn())?.preset === 'ruleDependencies', `${label}: ruleDependencies is drawn`, 30000); await sleep(200);
+    const rules = await drawn();
+    check(rules.preset === 'ruleDependencies' && rules.red >= 2 && rules.labels.length === 2 && !rules.tableShown, `${id}, beat 1: the findings are drawn (${rules.red} conflict lines, ${rules.labels.length} labels "${rules.labels[0]}"), no table ${JSON.stringify(rules)}`);
+    await shot('diagram-types-rules');
+    await goBeat(id, 2);
+    await until(async () => (await drawn())?.preset === 'causeEffect', `${label}: causeEffect is drawn`, 30000); await sleep(200);
+    const ce = await drawn();
+    check(ce.preset === 'causeEffect' && ce.tableShown && ce.rows === 8 && ce.columns === 6 && ce.constraint === 1 && ce.circles >= 4, `${id}, beat 2: the cause-effect graph with its constraint bracket and the decision table (${ce.rows} rows, ${ce.columns} combinations, ${ce.circles} gates)`);
+    const inside = await evaluate(`(() => { const v = document.querySelector('#${id} .view').getBoundingClientRect(), t = document.querySelector('#${id} .diagram-table').getBoundingClientRect(); return t.top >= v.bottom - 1 && t.bottom <= innerHeight + 1; })()`);
+    check(inside, `${id}, beat 2: the table lies below the drawing and inside the window`);
+    check((await outside(id)).length === 0, `${id}, beat 2: the whole drawing is inside the stage beside the table`);
+    await shot('diagram-types-cause-effect');
+    await goBeat(id, 1); await sleep(300);
+    check(!(await drawn()).tableShown, `${id}: the table goes away with the beat`);
+    check(ce.text > 0, `${id}: the text view lists the combinations`);
+  } catch (error) { fail(`${label}, diagram-types: ${error.message}`); }
+
   // --- The organic beat of `strategies` (#1107, #1110): the groups are soft hulls under the edges and boxes, every member lies inside its hull (the corners of its box,
   // by the browser's own hit test), no frame is drawn there, and the edges are curves (the sampled curve has diagonal segments, the orthogonal routes of the other beats have none).
   try {

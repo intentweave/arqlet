@@ -4477,6 +4477,7 @@ pub fn layered_construction(
     let plans = layered_plans(graph, options);
     let resolved = ports::PortContext::new(graph)
         .with_flow_sides(options.layered_construction)
+        .with_names(options)
         .with_loop_space(options.loop_space)
         .with_order_keys(layered_plan::port_keys(&plans, graph))
         .with_end_sides(layered_plan::end_sides(&plans, graph, options.single_pass))
@@ -4630,6 +4631,23 @@ fn outlined_rects(graph: &Graph, boxes: &BTreeMap<String, Rect>) -> BTreeMap<Str
         .collect()
 }
 
+/// Provisional (#1138): the absolute footprints of the nodes that have a name outside their box (empty without `nodeNames`).
+fn footprint_rects(
+    graph: &Graph,
+    boxes: &BTreeMap<String, Rect>,
+    options: &LayoutOptions,
+) -> BTreeMap<String, Rect> {
+    if options.node_names.is_empty() {
+        return BTreeMap::new();
+    }
+    let all = absolute_all(graph, boxes);
+    options
+        .node_names
+        .keys()
+        .filter_map(|id| all.get(id).map(|r| (id.clone(), r.clone())))
+        .collect()
+}
+
 /// Provisional (#771): the room between a port on an outline and the side of its node's box it faces: what a stub adds to
 /// start outside the box. Zero for a port of any other node.
 fn outline_room(outlined: &BTreeMap<String, Rect>, port: &ResolvedPort) -> f64 {
@@ -4735,13 +4753,15 @@ fn channel_ends(
     // Provisional (#771): the port of a triangle or polygon lies on its outline, inside its box. The stub then starts outside
     // the box (the room between the port and the box's side is added), so that the route does not run back through the node.
     let outlined = outlined_rects(graph, boxes);
+    // Provisional (#1138): a port of a node with a name outside its box lies on the box inside its footprint.
+    let footprints = footprint_rects(graph, boxes, options);
     let stub = |port: &ResolvedPort| -> Point {
         let first = if required > 0. {
             margin.max(STUB)
         } else {
             STUB
         };
-        let room = outline_room(&outlined, port);
+        let room = outline_room(&outlined, port).max(outline_room(&footprints, port));
         for distance in [first, STUB, 12., 8., 6.] {
             let point = ports::outward(port, distance + room);
             let inside = margins.iter().zip(rects.keys()).any(|(m, id)| {
@@ -5980,6 +6000,7 @@ fn compute_once(
     let index = GraphIndex::new(graph);
     let mut port_context = ports::PortContext::new(graph)
         .with_flow_sides(options.layered_construction)
+        .with_names(options)
         .with_loop_space(options.loop_space);
     // Provisional (#398): the cells of the children that an earlier layout placed on a grid; this pass adds and removes some.
     run.search.organic_grids = match previous.filter(|p| !p.organic_grids.is_empty()) {
@@ -6019,6 +6040,13 @@ fn compute_once(
         {
             return Err(Abort::Failed("Invalid label dimensions".into()));
         }
+    }
+    if options.node_names.values().any(|name| {
+        ![name.width, name.height]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0. && *v <= 10000.)
+    }) {
+        return Err(Abort::Failed("Invalid label dimensions".into()));
     }
     // Boxes of nodes that the graph no longer has are dropped; the rest seed the layout as its warm start.
     let known: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
@@ -6762,6 +6790,7 @@ fn compute_once(
             let resolving_context = toggled.as_ref().map(|(_, sub)| {
                 ports::PortContext::new(sub)
                     .with_flow_sides(options.layered_construction)
+                    .with_names(options)
                     .with_loop_space(options.loop_space)
                     .with_grid_cells(&run.search.organic_grids)
             });
@@ -8840,6 +8869,15 @@ fn place_enter<'a>(
                 && !options.node_sizes.contains_key(p)
             {
                 std::mem::swap(&mut width, &mut height);
+            }
+        }
+        // Provisional (#1138): a node with a name outside its box is placed with its footprint, the box and the name, so that
+        // the ranks and the neighbours leave the name free like the box. The ports and the scene take the box back out of it.
+        if let Some(p) = parent.filter(|p| options.node_names.contains_key(*p)) {
+            if let Some(grown) = arqlet_model::NameLayout::of(options)
+                .and_then(|names| names.grow(p, (width, height)))
+            {
+                (width, height) = grown;
             }
         }
         // A collapsed container takes the size estimated from its content (global layering, iteration 1).
@@ -11501,7 +11539,7 @@ fn route(
     counters.port_resolution_nanos = counters
         .port_resolution_nanos
         .saturating_add(elapsed_nanos(port_started));
-    route_from_ports(graph, boxes, &ports, options.self_loop_clearance)
+    route_from_ports(graph, boxes, &ports, options)
 }
 
 /// The initial routes of a drawing and the ports they start from, for a composition whose boxes are fixed: the routes are
@@ -11513,6 +11551,7 @@ pub fn seed_drawing(
 ) -> (Vec<Route>, Vec<arqlet_model::ResolvedPort>) {
     let ports = ports::PortContext::new(graph)
         .with_flow_sides(options.layered_construction)
+        .with_names(options)
         .with_loop_space(options.loop_space)
         .resolve_with(
             boxes,
@@ -11521,7 +11560,7 @@ pub fn seed_drawing(
             &options.node_rows,
             options.row_port_order,
         );
-    let routes = route_from_ports(graph, boxes, &ports, options.self_loop_clearance);
+    let routes = route_from_ports(graph, boxes, &ports, options);
     (routes, ports)
 }
 
@@ -11529,12 +11568,17 @@ fn route_from_ports(
     graph: &Graph,
     boxes: &BTreeMap<String, Rect>,
     ports: &[arqlet_model::ResolvedPort],
-    self_loop_clearance: f64,
+    options: &LayoutOptions,
 ) -> Vec<Route> {
+    let self_loop_clearance = options.self_loop_clearance;
     let ends = ports::PortEnds::new(ports);
     // Provisional (#771): a port of a triangle or polygon lies on its outline, inside its box: the stub starts outside the box.
     let outlined = outlined_rects(graph, boxes);
-    let room = |port: &arqlet_model::ResolvedPort| outline_room(&outlined, port);
+    // Provisional (#1138): so does a port of a node with a name outside its box, inside its footprint.
+    let footprints = footprint_rects(graph, boxes, options);
+    let room = |port: &arqlet_model::ResolvedPort| {
+        outline_room(&outlined, port).max(outline_room(&footprints, port))
+    };
     graph
         .edges
         .iter()
@@ -12266,6 +12310,7 @@ fn reroute_with(
     if snapshot.options.routing_engine == RoutingEngine::Channel {
         let port_context = ports::PortContext::new(&snapshot.graph)
             .with_flow_sides(snapshot.options.layered_construction)
+            .with_names(&snapshot.options)
             .with_grid_cells(&snapshot.organic_grids)
             .with_loop_space(snapshot.options.loop_space);
         let routing_started = stage_timer_start();
@@ -12519,6 +12564,7 @@ fn finish_routes(snapshot: &mut Snapshot, bundle: bool) {
     // on the flow sides, so the published ports are the ones the routes start and end at.
     let mut resolved = ports::PortContext::new(&snapshot.graph)
         .with_flow_sides(snapshot.options.layered_construction)
+        .with_names(&snapshot.options)
         .with_grid_cells(&snapshot.organic_grids)
         .with_loop_space(snapshot.options.loop_space)
         .resolve_with(
@@ -12632,6 +12678,7 @@ pub fn search_placement_counted(
     let graph = &snapshot.graph;
     let port_context = ports::PortContext::new(graph)
         .with_flow_sides(snapshot.options.layered_construction)
+        .with_names(&snapshot.options)
         .with_grid_cells(&snapshot.organic_grids)
         .with_loop_space(snapshot.options.loop_space);
     let parents: BTreeMap<&str, Option<&str>> = graph
@@ -13080,6 +13127,7 @@ pub fn preview_move(base: &Snapshot, node: &str, at: &Point) -> Snapshot {
     rect.y = at.y;
     let port_context = ports::PortContext::new(&base.graph)
         .with_flow_sides(base.options.layered_construction)
+        .with_names(&base.options)
         .with_grid_cells(&base.organic_grids)
         .with_loop_space(base.options.loop_space);
     let mut search = arqlet_routing::channel::SearchCounters::default();
@@ -13620,6 +13668,7 @@ pub fn flat_candidate_until(
     let graph = &base.graph;
     let port_context = ports::PortContext::new(graph)
         .with_flow_sides(base.options.layered_construction)
+        .with_names(&base.options)
         .with_grid_cells(&base.organic_grids);
     if graph.nodes.iter().any(|n| n.parent_id.is_some()) {
         return Ok(None);

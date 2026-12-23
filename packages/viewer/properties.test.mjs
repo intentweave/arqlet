@@ -76,3 +76,12 @@ test('grow text uses host-measured width rather than a character-count estimate'
  const root=draw(scene({propertyMode:'grow',propertyLines:[{key:'thin',text}]}));
  assert.equal(root.find('text').find(t=>t.attrs['data-property-key']==='thin').textContent,text);
 });
+
+test('an edge style with count: none leaves out the count text of a weighted route',()=>{
+  const input=scene();
+  input.nodes.push({...input.nodes[0],id:'b',bounds:{x:10,y:200,width:100,height:50}});
+  input.routes=[{id:'e',source:'a',target:'b',weight:5,points:[{x:60,y:100},{x:60,y:200}]}];
+  const texts=root=>root.find('text').map(t=>t.textContent);
+  assert.ok(texts(draw(input)).includes('5'));
+  assert.ok(!texts(draw(input,{style:{rules:[{selector:'edge',style:{count:'none'}}]}})).includes('5'));
+});
