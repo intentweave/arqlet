@@ -8,7 +8,7 @@ export interface SceneToTextOptions {
   rounded?: boolean;
   /** World units per column. Default: 8, or the scene's track spacing (the smallest gap of parallel route lines, at least 4) where that is smaller, doubled until the drawing is at most 400 columns wide. */
   scale?: number;
-  /** Row height over column width (a character is about twice as tall as wide). Default 2. */
+  /** Row height over column width in world units (a character is about twice as tall as wide; 1.5 gives a box of 40 units four rows, so two ports on one side keep apart and off the frame). Default 1.5. */
   aspect?: number;
 }
 

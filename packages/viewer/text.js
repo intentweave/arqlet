@@ -47,7 +47,7 @@ export function sceneToText(scene, options = {}) {
   const G = options.ascii ? ASCII : UNICODE;
   const rounded = !!options.rounded;
   const sx = options.scale ?? defaultScale(scene);
-  const sy = sx * (options.aspect ?? 2);
+  const sy = sx * (options.aspect ?? 1.5);
   if (!(sx > 0) || !(sy > 0)) throw new RangeError('sceneToText: scale and aspect must be positive');
   const busLines = scene.busLines ?? [];
   const busIds = new Set(busLines.map((b) => b.id));
@@ -110,12 +110,31 @@ export function sceneToText(scene, options = {}) {
   }
 
   // Routes: the cells of the polyline (steps of one cell), skipping what is blocked; an arrow in the last free cell.
-  const cellPath = (pts) => {
+  // The cells of a leaf box by id, so a route's end segment can be kept off the box's border rows (a port near a corner would
+  // otherwise run along the frame).
+  const boxCells = new Map(nodes.filter((n) => !isFrame(n)).map((n) => [n.id, cellsOf(n.bounds)]));
+  const inward = (v, lo, hi) => (hi - lo < 2 ? v : Math.min(hi - 1, Math.max(lo + 1, v)));
+  // The cells of the points; the end segments at `from` and `to` (boxes) move inside the box's rows or columns.
+  const cellsOfPoints = (pts, from, to) => {
+    const cells = pts.map((p) => [col(p.x), row(p.y)]);
+    const keep = (end, step, k) => {
+      if (!k || cells.length < 2) return;
+      const [a, b] = [cells[end], cells[end + step]];
+      const horizontal = a[1] === b[1], axis = horizontal ? 1 : 0;
+      const v = horizontal ? inward(a[1], k.r0, k.r1) : inward(a[0], k.c0, k.c1);
+      if (v === a[axis]) return;
+      // Every point of the end segment moves with it; the next segment stretches to meet it.
+      for (let i = end; i >= 0 && i < cells.length && cells[i][axis] === a[axis]; i += step) { cells[i] = [...cells[i]]; cells[i][axis] = v; }
+    };
+    keep(cells.length - 1, -1, boxCells.get(to));
+    keep(0, 1, boxCells.get(from));
+    return cells;
+  };
+  const cellPath = (cells) => {
     const out = [];
     const push = (c, r) => { const l = out[out.length - 1]; if (!l || l[0] !== c || l[1] !== r) out.push([c, r]); };
     let cur = null;
-    for (const p of pts) {
-      const c = col(p.x), r = row(p.y);
+    for (const [c, r] of cells) {
       if (!cur) { push(c, r); cur = [c, r]; continue; }
       while (cur[0] !== c) { cur = [cur[0] + Math.sign(c - cur[0]), cur[1]]; push(...cur); }
       while (cur[1] !== r) { cur = [cur[0], cur[1] + Math.sign(r - cur[1])]; push(...cur); }
@@ -123,8 +142,8 @@ export function sceneToText(scene, options = {}) {
     return out;
   };
   const DIR = {'1,0': [E, W, 'r'], '-1,0': [W, E, 'l'], '0,1': [S, N, 'd'], '0,-1': [N, S, 'u']};
-  const draw = (pts, arrowAtStart, arrowAtEnd) => {
-    const path = cellPath(pts), free = ([c, r]) => inside(c, r) && !blocked[idx(c, r)];
+  const draw = (pts, arrowAtStart, arrowAtEnd, from, to) => {
+    const path = cellPath(cellsOfPoints(pts, from, to)), free = ([c, r]) => inside(c, r) && !blocked[idx(c, r)];
     for (let i = 1; i < path.length; i++) {
       const [a, b] = [path[i - 1], path[i]], d = DIR[`${b[0] - a[0]},${b[1] - a[1]}`];
       if (free(a)) mask[idx(...a)] |= d[0];
@@ -142,7 +161,7 @@ export function sceneToText(scene, options = {}) {
     if (arrowAtEnd) arrow(path.length - 1, 1);
     if (arrowAtStart) arrow(0, -1);
   };
-  for (const r of scene.routes) draw(r.points, (r.backWeight ?? 0) > 0, true);
+  for (const r of scene.routes) draw(r.points, (r.backWeight ?? 0) > 0, true, r.source, r.target);
   for (const b of busLines) for (const t of b.taps) draw(t.points, false, true);
 
   const glyph = (m) => (options.ascii ? (m === 1 || m === 4 || m === 5 ? '|' : m === 2 || m === 8 || m === 10 ? '-' : '+') : (rounded && ROUND[m]) || LINES[m]);
