@@ -95,6 +95,9 @@ pub(crate) struct PortContext<'g> {
     /// with whether the flow they were planned for is vertical (`layered_plan::port_lanes`). A side across that flow (left
     /// and right for a horizontal flow) whose ports all have one takes them.
     lanes: BTreeMap<(String, bool), (f64, bool)>,
+    /// Provisional (#1138): the nodes with a name outside their box are placed with their footprint; their ports lie on the box
+    /// inside it (`NameLayout::frame`).
+    names: Option<arqlet_model::NameLayout>,
 }
 
 #[derive(Default)]
@@ -266,7 +269,22 @@ impl<'g> PortContext<'g> {
             edge_axis,
             edge_mode,
             lanes: BTreeMap::new(),
+            names: None,
         }
+    }
+
+    /// The context with the names outside boxes (see `names`); none for options without them.
+    pub(crate) fn with_names(mut self, options: &arqlet_model::LayoutOptions) -> Self {
+        self.names = arqlet_model::NameLayout::of(options);
+        self
+    }
+
+    /// The box of node `id` as its ports see it: the footprint's box for a node with an outside name.
+    fn port_box(&self, id: &str, rect: &Rect) -> Rect {
+        self.names
+            .as_ref()
+            .and_then(|names| names.frame(id, rect))
+            .map_or_else(|| rect.clone(), |frame| frame.node)
     }
 
     /// The context with the lanes of the layered plans' border nodes (see `lanes`).
@@ -407,7 +425,7 @@ impl<'g> PortContext<'g> {
                 }
                 if let Some((key, rect)) = entries.peek() {
                     if key.as_str() == id {
-                        scratch.relative[i] = Some((*rect).clone());
+                        scratch.relative[i] = Some(self.port_box(id, rect));
                     }
                 }
             }
@@ -464,7 +482,7 @@ impl<'g> PortContext<'g> {
             let Some(rect) = boxes.get(self.node_ids[i]) else {
                 return false;
             };
-            scratch.relative[i] = Some(rect.clone());
+            scratch.relative[i] = Some(self.port_box(self.node_ids[i], rect));
         }
         let mut stack: Vec<usize> = changed.to_vec();
         while let Some(i) = stack.pop() {

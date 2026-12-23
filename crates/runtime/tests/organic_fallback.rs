@@ -163,7 +163,7 @@ fn continuations_of_a_fallback_keep_the_scalable_stress_and_do_not_run_it_again(
     let graph = boxed("organic");
     let first = call(
         json!({"op": "import", "graph": graph, "limit": 300, "scene": false,
-        "options": {"organicFallback": "scalableStress"}}),
+        "options": {"organicFallback": "scalableStress", "alignPorts": false}}),
     );
     let s = snapshot_of(&first);
     assert!(says(&s) && s.options.scalable_stress);

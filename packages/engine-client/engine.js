@@ -4,6 +4,8 @@
  */
 import {createEngine} from './wasm-client.js';
 
+export {engineVersion} from './engine-version.js';
+
 /** The engine shipped with this package. Bundlers that understand `new URL(..., import.meta.url)` copy it along. */
 export const defaultWasmUrl = new URL('./arqlet.wasm', import.meta.url);
 

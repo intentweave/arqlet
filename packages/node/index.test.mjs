@@ -70,7 +70,7 @@ test('the loader resolves the platform package', {skip: skipNative}, () => {
     writeFileSync(join(pkg, 'package.json'), JSON.stringify({name: `@arqlet/node-${platformKey()}`, version: '0.0.0'}));
     copyFileSync(local, join(pkg, 'arqlet.node'));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-    copyFileSync(join(import.meta.dirname, 'index.js'), join(dir, 'index.js'));
+    for (const f of ['index.js', 'engine-version.js']) copyFileSync(join(import.meta.dirname, f), join(dir, f));
     const env = {...process.env};
     delete env.ARQLET_NODE_ADDON;
     const out = execFileSync(process.execPath, ['--input-type=module', '-e',
@@ -297,4 +297,15 @@ test('the process exits after the last session is closed (#319)', {skip: skipNat
   assert.equal(result.error, undefined, `the process did not exit within the timeout: ${result.error?.message}`);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /closed/);
+});
+
+test('engineVersion is the version an exported snapshot carries, native and WASM', {skip: skipNative}, async () => {
+  const {engineVersion} = await import('./index.js');
+  const {engineVersion: fromClient} = await import('../engine-client/engine-version.js');
+  assert.equal(engineVersion, fromClient);
+  const session = createSession(await loadEngine({engine: 'native'}), {resident: true});
+  try {
+    assert.equal((await session.import({nodes: [{id: 'a', kind: 'k', label: 'a'}], edges: []}, {limit: 1})).ok, true);
+    assert.equal((await session.exportSnapshot()).engineVersion, engineVersion);
+  } finally { await session.close(); }
 });

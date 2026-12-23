@@ -587,6 +587,20 @@ here before it was added (2026-12-02). Nothing of it is linked into an engine, a
   (plain SQL over rows the harness wrote itself), run on Linux in CI without Docker. `examples/graph-postgres` (#378) lists the same
   version as an optional dependency of the example. No notices are distributed: the suite is a test tool.
 
+## Dependency of the demo build and the viewer size report (#1166)
+
+A development dependency of the pnpm workspace root, used at build time only, recorded 2026-12-23 (owner decision: esbuild). No
+Arqlet runtime code, crate or published npm package depends on it, and the published packages stay unminified. CLAUDE.md asks to
+avoid new dependencies unless clearly needed: it is needed because the demo shipped 42 unbundled module files and the size report
+had no figure for what a host ships; a hand-written minifier would be larger and less trusted.
+
+- **esbuild** (https://github.com/evanw/esbuild, `MIT`; no code copied): `esbuild` 0.28.2 (exact; npm integrity
+  `sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==`, pinned in `pnpm-lock.yaml`
+  with its platform binary packages `@esbuild/*` as optional dependencies, so `pnpm install --frozen-lockfile --ignore-scripts`
+  works). `apps/demo/build.mjs` bundles and minifies the page's entries and the engine worker into `apps/demo/generated` (`--no-minify`
+  keeps them readable); `packages/viewer/size-report.mjs` bundles each entry in memory to report minified and gzip sizes. Its output
+  carries no esbuild runtime beyond small inlined helpers, so no notice is distributed.
+
 ## Reuse candidates, not selected dependencies
 
 - https://github.com/paddison/rust-sugiyama

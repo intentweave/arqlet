@@ -42,7 +42,8 @@ const textBox = text => ({width: Math.ceil(Math.max(...text.split('\n').map(l =>
 
 /**
  * The rows of a state: its `entry`, `do` and `exit` actions, in that order, as `entry / action` (one row each, titled by the keyword).
- * The state's name is the node's label, so the rows are only the compartments.
+ * Only the compartments: the viewer draws the first row of a box as its title, so `stateMachineOptions` prepends the state's name
+ * as a `title` row.
  */
 export function stateRows(actions = {}, measure = textBox) {
   return ['entry', 'do', 'exit'].filter(k => actions[k]).map(k => {
@@ -53,8 +54,8 @@ export function stateRows(actions = {}, measure = textBox) {
 
 /**
  * The options of a state machine for `graph` and its `model`: `{states: {id: {entry?, do?, exit?}}, transitions: {id: {trigger?, guard?, effect?}}}`.
- * Pseudostates get their size, a state with actions its rows (a container too: the engine draws them under its title), a plain leaf state its
- * size from its name, a transition its label; an initial node is put in the first layer and a final one in the last (`layerHints`); `region` containers are the lanes (`swimlanes`) and `labelRoom` widens a channel for the labels of its transitions, `markBackEdges` marks the transitions
+ * Pseudostates get their size, a state with actions its rows (a leaf: its name as the first row `title`, then entry, do, exit; a container: entry, do, exit under its title), a plain leaf state its
+ * size from its name, a transition its label; an initial node is put in the first layer and a final one in the last (`layerHints`); `region` containers are the lanes (`swimlanes`), `labelRoom` widens a channel for the labels of its transitions and `markBackEdges` marks the transitions
  * against the flow. `measure(text)` gives `{width, height}` of a text (default: a character-width estimate; a host measures its font).
  * Returns the options object a host sends with the import; the graph is not changed.
  */
@@ -65,9 +66,10 @@ export function stateMachineOptions(graph, model = {}, {measure = textBox, direc
     const p = pseudostate(n.kind, {direction});
     if (p) { nodeSizes[n.id] = p.size; if (n.kind === 'initial') layerHints[n.id] = 'first'; else if (n.kind === 'final') layerHints[n.id] = 'last'; continue; }
     if (n.kind !== 'state') continue;
-    const rows = stateRows(model.states?.[n.id], measure);
-    if (rows.length) nodeRows[n.id] = rows;
-    else if (!containers.has(n.id)) { const t = measure(n.label); nodeSizes[n.id] = {width: Math.max(80, t.width + 20), height: 40}; }
+    const rows = stateRows(model.states?.[n.id], measure), t = measure(n.label);
+    if (containers.has(n.id)) { if (rows.length) nodeRows[n.id] = rows; continue; }
+    if (rows.length) nodeRows[n.id] = [{id: 'title', label: n.label, width: Math.max(80, t.width + 20), height: Math.max(40, t.height)}, ...rows];
+    else nodeSizes[n.id] = {width: Math.max(80, t.width + 20), height: 40};
   }
   for (const e of graph.edges) {
     const text = transitionLabel(model.transitions?.[e.id]);

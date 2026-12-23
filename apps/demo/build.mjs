@@ -1,28 +1,36 @@
 #!/usr/bin/env node
 // Assembles the static folder of the demo page (apps/demo/generated, git-ignored) from the sources of apps/demo, the packages it
 // uses and the WASM module that `build.sh` built. Node 24+. Provisional (ADR 0047).
+// The sources are first assembled as separate modules in a staging folder (target/demo-modules: the smoke test and the hero image
+// import them from there); esbuild (a build-only dependency, #1166) then bundles the page's entries and the engine worker into
+// apps/demo/generated, minified and deterministic. `--no-minify` keeps the bundles readable.
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {build} from 'esbuild';
 import {pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 
 const root = join(import.meta.dirname, '..', '..');
 const demo = join(root, 'apps', 'demo');
 const out = join(demo, 'generated');
+const mods = join(root, 'target', 'demo-modules');
+const minify = !process.argv.includes('--no-minify');
 const wasmSource = join(root, 'target', 'wasm32-unknown-unknown', 'wasm-size', 'arqlet_wasm.wasm');
 if (!existsSync(wasmSource)) throw Error(`${wasmSource} is missing: run apps/demo/build.sh`);
 
 rmSync(out, {recursive: true, force: true});
+rmSync(mods, {recursive: true, force: true});
 mkdirSync(join(out, 'data'), {recursive: true});
+mkdirSync(mods, {recursive: true});
 
 // The page's own files.
-for (const file of ['index.html', 'notices.html', 'demo.js', 'demo.css', 'theme.js', 'tour.js', 'tour.json', 'datasets.json', 'figures.json',
-  // the try-it page (#986)
-  'tryit.html', 'tryit.js', 'tryit.css', 'flowchart.js', 'live.js', 'share.js', 'examples.js',
-  // the explorer (#706, taken over in #1058)
-  'engine-host.js', 'scroll.js', 'glide.js', 'round.js', 'look.js', 'story.js', 'diagrams.js', 'galaxy.js', 'force.js', 'force-math.js', 'views.js', 'explorer.js', 'explorer-model.js', 'explorer-style.js', 'explorer.json']) cpSync(join(demo, file), join(out, file));
+// Served as they are: the pages, the style sheets and the data records.
+for (const file of ['index.html', 'notices.html', 'demo.css', 'tour.json', 'datasets.json', 'figures.json', 'tryit.html', 'tryit.css', 'explorer.json']) cpSync(join(demo, file), join(out, file));
+// The modules (the try-it page #986, the explorer #706 taken over in #1058), staged for the bundler and the tests.
+for (const file of ['demo.js', 'theme.js', 'tour.js', 'tryit.js', 'flowchart.js', 'live.js', 'share.js', 'examples.js',
+  'engine-host.js', 'scroll.js', 'glide.js', 'round.js', 'look.js', 'story.js', 'diagrams.js', 'galaxy.js', 'force.js', 'force-math.js', 'views.js', 'explorer.js', 'explorer-model.js', 'explorer-style.js']) cpSync(join(demo, file), join(mods, file));
 
 // Datasets: each is made by its generator (deterministic) and must match the recorded SHA-256 and counts.
 const scratch = join(root, 'target', `tmp-demo-build-${process.pid}`);
@@ -56,7 +64,7 @@ rmSync(scratch, {recursive: true, force: true});
 // `loadEngine({query: true})` looks for it. The page uses relative imports, so it needs no import map.
 const vendor = (pkg) => {
   const from = join(root, 'packages', pkg);
-  const to = join(out, 'vendor', pkg);
+  const to = join(mods, 'vendor', pkg);
   mkdirSync(to, {recursive: true});
   for (const f of readdirSync(from)) if (f.endsWith('.js') && !f.includes('.test.')) cpSync(join(from, f), join(to, f));
   return to;
@@ -65,12 +73,22 @@ vendor('viewer');
 const engineDir = vendor('engine-client');
 cpSync(wasmSource, join(engineDir, 'arqlet-engine-query.wasm'));
 
+// The bundles. The engine loader finds the module and its worker by `new URL('./...', import.meta.url)`, which esbuild leaves as it is, so
+// the module and the worker bundle sit beside the page's bundles. Shared code goes to chunks (named by a hash of their content). No
+// minification of the published packages: only this folder is minified.
+await build({entryPoints: {demo: join(mods, 'demo.js'), explorer: join(mods, 'explorer.js'), tryit: join(mods, 'tryit.js'), theme: join(mods, 'theme.js'),
+  worker: join(engineDir, 'worker.js')}, outdir: out, bundle: true, splitting: true, format: 'esm', target: 'es2022', minify, legalComments: 'eof',
+  logLevel: 'warning'});
+cpSync(wasmSource, join(out, 'arqlet-engine-query.wasm'));
+const jsFiles = readdirSync(out).filter(f => f.endsWith('.js')).sort();
+const jsBytes = jsFiles.map(f => readFileSync(join(out, f)));
+
 // The hero image: the shared object (arqlet-object), laid out by the engine module just copied and drawn by the viewer into static SVG,
 // once per sheet of the first section (signal on the light tone, volt on the dark one), which goes into index.html in place of its
 // placeholder. The page's CSS shows the drawing of the tone.
 const {loadEngine} = await import(pathToFileURL(join(engineDir, 'engine.js')));
 const {heroSvg} = await import(pathToFileURL(join(demo, 'hero.mjs')));
-const {CANDIDATE_SHEETS} = await import(pathToFileURL(join(out, 'vendor', 'viewer', 'style.js')));
+const {CANDIDATE_SHEETS} = await import(pathToFileURL(join(mods, 'vendor', 'viewer', 'style.js')));
 const hero = await heroSvg({root, graph: JSON.parse(readFileSync(join(out, 'data', 'arqlet-object.json'), 'utf8')), run: await loadEngine({query: true}),
   sheets: {signal: CANDIDATE_SHEETS.signal, volt: CANDIDATE_SHEETS.volt},
   label: 'A software system invented for this page: six groups of services, modules, stores and queues, nested two levels deep, with cycles, laid out by Arqlet'});
@@ -91,5 +109,6 @@ const version = /^version = "([^"]+)"/m.exec(readFileSync(join(root, 'Cargo.toml
 if (!version) throw Error('no workspace version in Cargo.toml');
 const wasm = readFileSync(wasmSource);
 writeFileSync(join(out, 'meta.json'), JSON.stringify({engineVersion: version, module: 'arqlet-engine-query.wasm', profile: 'wasm-size',
-  rawBytes: wasm.length, gzipBytes: gzipSync(wasm, {level: 9}).length}, null, 1) + '\n');
-console.log(`demo ${version}: ${out} (module ${wasm.length} bytes)`);
+  rawBytes: wasm.length, gzipBytes: gzipSync(wasm, {level: 9}).length, minified: minify,
+  js: {files: jsFiles.length, rawBytes: jsBytes.reduce((n, b) => n + b.length, 0), gzipBytes: jsBytes.reduce((n, b) => n + gzipSync(b, {level: 9}).length, 0)}}, null, 1) + '\n');
+console.log(`demo ${version}: ${out} (module ${wasm.length} bytes, ${jsFiles.length} script files ${jsBytes.reduce((n, b) => n + b.length, 0)} bytes${minify ? ', minified' : ''})`);

@@ -1,6 +1,6 @@
 {
  "bounds": {
-  "height": 1088,
+  "height": 1261,
   "width": 2567,
   "x": -30,
   "y": -30
@@ -24,7 +24,7 @@
     "height": 18,
     "width": 50,
     "x": 677,
-    "y": 846
+    "y": 992.75
    },
    "id": "t11",
    "kind": "edge",
@@ -35,7 +35,7 @@
     "height": 18,
     "width": 76,
     "x": 1006,
-    "y": 254
+    "y": 287
    },
    "id": "t13",
    "kind": "edge",
@@ -46,7 +46,7 @@
     "height": 18,
     "width": 57,
     "x": 1060.5,
-    "y": 326
+    "y": 370
    },
    "id": "t14",
    "kind": "edge",
@@ -57,7 +57,7 @@
     "height": 18,
     "width": 50,
     "x": 1273.5,
-    "y": 292
+    "y": 336
    },
    "id": "t15",
    "kind": "edge",
@@ -68,7 +68,7 @@
     "height": 18,
     "width": 50,
     "x": 1054,
-    "y": 515
+    "y": 581
    },
    "id": "t18",
    "kind": "edge",
@@ -79,7 +79,7 @@
     "height": 18,
     "width": 136,
     "x": 1230.5,
-    "y": 518
+    "y": 584
    },
    "id": "t19",
    "kind": "edge",
@@ -90,7 +90,7 @@
     "height": 18,
     "width": 129,
     "x": 63.5,
-    "y": 834.5
+    "y": 975.5
    },
    "id": "t2",
    "kind": "edge",
@@ -101,7 +101,7 @@
     "height": 18,
     "width": 57,
     "x": 1270,
-    "y": 546
+    "y": 612
    },
    "id": "t20",
    "kind": "edge",
@@ -112,7 +112,7 @@
     "height": 18,
     "width": 50,
     "x": 1561,
-    "y": 432
+    "y": 476
    },
    "id": "t21",
    "kind": "edge",
@@ -145,7 +145,7 @@
     "height": 18,
     "width": 50,
     "x": 286,
-    "y": 929.25
+    "y": 1097.25
    },
    "id": "t25",
    "kind": "edge",
@@ -156,7 +156,7 @@
     "height": 18,
     "width": 50,
     "x": 220,
-    "y": 818.75
+    "y": 954.25
    },
    "id": "t3",
    "kind": "edge",
@@ -167,7 +167,7 @@
     "height": 18,
     "width": 63,
     "x": 526.5,
-    "y": 719
+    "y": 827
    },
    "id": "t6",
    "kind": "edge",
@@ -178,7 +178,7 @@
     "height": 18,
     "width": 63,
     "x": 521.75,
-    "y": 845
+    "y": 997
    },
    "id": "t7",
    "kind": "edge",
@@ -189,7 +189,7 @@
     "height": 18,
     "width": 76,
     "x": 651,
-    "y": 476.75
+    "y": 536.75
    },
    "id": "t9",
    "kind": "edge",
@@ -205,7 +205,7 @@
    "group": "payment",
    "label": "Payment",
    "rect": {
-    "height": 216,
+    "height": 270.5,
     "width": 918,
     "x": 799,
     "y": 172
@@ -219,10 +219,10 @@
    "group": "fulfilment",
    "label": "Fulfilment",
    "rect": {
-    "height": 194,
+    "height": 227.5,
     "width": 918,
     "x": 799,
-    "y": 388
+    "y": 442.5
    },
    "vertical": false
   }
@@ -231,7 +231,7 @@
   {
    "aggregate": true,
    "bounds": {
-    "height": 980,
+    "height": 1153,
     "width": 2483,
     "x": 24,
     "y": 48
@@ -251,7 +251,7 @@
     "height": 16,
     "width": 16,
     "x": 48,
-    "y": 905.5
+    "y": 1068.5
    },
    "collapsed": false,
    "container": false,
@@ -265,10 +265,10 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 82,
+    "height": 126,
     "width": 136,
     "x": 100,
-    "y": 872.5
+    "y": 1013.5
    },
    "collapsed": false,
    "container": false,
@@ -280,10 +280,20 @@
    "rows": [
     {
      "bounds": {
+      "height": 40,
+      "width": 116,
+      "x": 110,
+      "y": 1023.5
+     },
+     "id": "title",
+     "label": "Draft"
+    },
+    {
+     "bounds": {
       "height": 18,
       "width": 116,
       "x": 110,
-      "y": 882.5
+      "y": 1067.5
      },
      "id": "entry",
      "label": "entry / openCart"
@@ -293,7 +303,7 @@
       "height": 18,
       "width": 116,
       "x": 110,
-      "y": 904.5
+      "y": 1089.5
      },
      "id": "do",
      "label": "do / autosave"
@@ -303,7 +313,7 @@
       "height": 18,
       "width": 116,
       "x": 110,
-      "y": 926.5
+      "y": 1111.5
      },
      "id": "exit",
      "label": "exit / lockCart"
@@ -316,7 +326,7 @@
     "height": 48,
     "width": 8,
     "x": 316,
-    "y": 724
+    "y": 832
    },
    "collapsed": false,
    "container": false,
@@ -329,10 +339,10 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 38,
+    "height": 82,
     "width": 162,
     "x": 360,
-    "y": 726
+    "y": 812
    },
    "collapsed": false,
    "container": false,
@@ -344,10 +354,20 @@
    "rows": [
     {
      "bounds": {
+      "height": 40,
+      "width": 142,
+      "x": 370,
+      "y": 822
+     },
+     "id": "title",
+     "label": "CreditCheck"
+    },
+    {
+     "bounds": {
       "height": 18,
       "width": 142,
       "x": 370,
-      "y": 736
+      "y": 866
      },
      "id": "entry",
      "label": "entry / requestScore"
@@ -357,10 +377,10 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 38,
+    "height": 82,
     "width": 143,
     "x": 360,
-    "y": 818
+    "y": 948
    },
    "collapsed": false,
    "container": false,
@@ -372,10 +392,20 @@
    "rows": [
     {
      "bounds": {
+      "height": 40,
+      "width": 123,
+      "x": 370,
+      "y": 958
+     },
+     "id": "title",
+     "label": "StockCheck"
+    },
+    {
+     "bounds": {
       "height": 18,
       "width": 123,
       "x": 370,
-      "y": 828
+      "y": 1002
      },
      "id": "do",
      "label": "do / reserveItems"
@@ -388,7 +418,7 @@
     "height": 48,
     "width": 8,
     "x": 615,
-    "y": 763.5
+    "y": 883.5
    },
    "collapsed": false,
    "container": false,
@@ -404,7 +434,7 @@
     "height": 28,
     "width": 28,
     "x": 653,
-    "y": 773.5
+    "y": 893.5
    },
    "collapsed": false,
    "container": false,
@@ -439,7 +469,7 @@
     "height": 40,
     "width": 83,
     "x": 787,
-    "y": 773.5
+    "y": 893.5
    },
    "collapsed": false,
    "container": false,
@@ -452,7 +482,7 @@
   {
    "aggregate": true,
    "bounds": {
-    "height": 588,
+    "height": 676,
     "width": 942,
     "x": 787,
     "y": 96
@@ -494,7 +524,7 @@
     "height": 16,
     "width": 16,
     "x": 847,
-    "y": 310
+    "y": 354
    },
    "collapsed": false,
    "container": false,
@@ -508,10 +538,10 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 38,
+    "height": 82,
     "width": 143,
     "x": 893,
-    "y": 299
+    "y": 321
    },
    "collapsed": false,
    "container": false,
@@ -523,10 +553,20 @@
    "rows": [
     {
      "bounds": {
+      "height": 40,
+      "width": 123,
+      "x": 903,
+      "y": 331
+     },
+     "id": "title",
+     "label": "Authorize"
+    },
+    {
+     "bounds": {
       "height": 18,
       "width": 123,
       "x": 903,
-      "y": 309
+      "y": 375
      },
      "id": "entry",
      "label": "entry / holdFunds"
@@ -536,7 +576,7 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 60,
+    "height": 104,
     "width": 149,
     "x": 1142,
     "y": 184
@@ -551,10 +591,20 @@
    "rows": [
     {
      "bounds": {
-      "height": 18,
+      "height": 40,
       "width": 129,
       "x": 1152,
       "y": 194
+     },
+     "id": "title",
+     "label": "Capture"
+    },
+    {
+     "bounds": {
+      "height": 18,
+      "width": 129,
+      "x": 1152,
+      "y": 238
      },
      "id": "entry",
      "label": "entry / chargeCard"
@@ -564,7 +614,7 @@
       "height": 18,
       "width": 129,
       "x": 1152,
-      "y": 216
+      "y": 260
      },
      "id": "exit",
      "label": "exit / releaseHold"
@@ -577,7 +627,7 @@
     "height": 40,
     "width": 80,
     "x": 1142,
-    "y": 298
+    "y": 342
    },
    "collapsed": false,
    "container": false,
@@ -593,7 +643,7 @@
     "height": 26,
     "width": 26,
     "x": 1457,
-    "y": 308
+    "y": 352
    },
    "collapsed": false,
    "container": false,
@@ -610,7 +660,7 @@
     "height": 16,
     "width": 16,
     "x": 847,
-    "y": 536
+    "y": 602
    },
    "collapsed": false,
    "container": false,
@@ -624,10 +674,10 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 38,
+    "height": 82,
     "width": 123,
     "x": 893,
-    "y": 525
+    "y": 569
    },
    "collapsed": false,
    "container": false,
@@ -639,10 +689,20 @@
    "rows": [
     {
      "bounds": {
+      "height": 40,
+      "width": 103,
+      "x": 903,
+      "y": 579
+     },
+     "id": "title",
+     "label": "Pick"
+    },
+    {
+     "bounds": {
       "height": 18,
       "width": 103,
       "x": 903,
-      "y": 535
+      "y": 623
      },
      "id": "do",
      "label": "do / scanItems"
@@ -655,7 +715,7 @@
     "height": 40,
     "width": 80,
     "x": 1142,
-    "y": 521
+    "y": 587
    },
    "collapsed": false,
    "container": false,
@@ -668,10 +728,10 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 38,
+    "height": 82,
     "width": 136,
     "x": 1457,
-    "y": 532
+    "y": 576
    },
    "collapsed": false,
    "container": false,
@@ -683,10 +743,20 @@
    "rows": [
     {
      "bounds": {
+      "height": 40,
+      "width": 116,
+      "x": 1467,
+      "y": 586
+     },
+     "id": "title",
+     "label": "Ship"
+    },
+    {
+     "bounds": {
       "height": 18,
       "width": 116,
       "x": 1467,
-      "y": 542
+      "y": 630
      },
      "id": "entry",
      "label": "entry / handOver"
@@ -699,7 +769,7 @@
     "height": 40,
     "width": 80,
     "x": 1457,
-    "y": 438
+    "y": 482
    },
    "collapsed": false,
    "container": false,
@@ -715,7 +785,7 @@
     "height": 30,
     "width": 30,
     "x": 1673,
-    "y": 446
+    "y": 490
    },
    "collapsed": false,
    "container": false,
@@ -729,10 +799,10 @@
   {
    "aggregate": false,
    "bounds": {
-    "height": 38,
+    "height": 82,
     "width": 156,
     "x": 1901,
-    "y": 842
+    "y": 971
    },
    "collapsed": false,
    "container": false,
@@ -744,10 +814,20 @@
    "rows": [
     {
      "bounds": {
+      "height": 40,
+      "width": 136,
+      "x": 1911,
+      "y": 981
+     },
+     "id": "title",
+     "label": "Delivered"
+    },
+    {
+     "bounds": {
       "height": 18,
       "width": 136,
       "x": 1911,
-      "y": 852
+      "y": 1025
      },
      "id": "entry",
      "label": "entry / sendReceipt"
@@ -760,7 +840,7 @@
     "height": 40,
     "width": 90,
     "x": 1901,
-    "y": 934
+    "y": 1107
    },
    "collapsed": false,
    "container": false,
@@ -776,7 +856,7 @@
     "height": 28,
     "width": 28,
     "x": 2093,
-    "y": 890
+    "y": 1042
    },
    "collapsed": false,
    "container": false,
@@ -811,7 +891,7 @@
     "height": 24,
     "width": 24,
     "x": 2151,
-    "y": 892
+    "y": 1044
    },
    "collapsed": false,
    "container": false,
@@ -832,7 +912,7 @@
    "nodeId": "order.init",
    "position": {
     "x": 64,
-    "y": 913.5
+    "y": 1076.5
    },
    "side": "right"
   },
@@ -844,7 +924,7 @@
    "nodeId": "draft",
    "position": {
     "x": 100,
-    "y": 927.1666666666666
+    "y": 1097.5
    },
    "side": "left"
   },
@@ -856,7 +936,7 @@
    "nodeId": "decide",
    "position": {
     "x": 676.3333333333334,
-    "y": 792.1666666666666
+    "y": 912.1666666666666
    },
    "side": "right"
   },
@@ -868,7 +948,7 @@
    "nodeId": "rejected",
    "position": {
     "x": 787,
-    "y": 790.5
+    "y": 910.5
    },
    "side": "left"
   },
@@ -880,7 +960,7 @@
    "nodeId": "rejected",
    "position": {
     "x": 787,
-    "y": 796.5
+    "y": 916.5
    },
    "side": "left"
   },
@@ -892,7 +972,7 @@
    "nodeId": "draft",
    "position": {
     "x": 236,
-    "y": 913.5
+    "y": 1076.5
    },
    "side": "right"
   },
@@ -904,7 +984,7 @@
    "nodeId": "pay.init",
    "position": {
     "x": 863,
-    "y": 318
+    "y": 362
    },
    "side": "right"
   },
@@ -916,7 +996,7 @@
    "nodeId": "authorize",
    "position": {
     "x": 893,
-    "y": 318
+    "y": 362
    },
    "side": "left"
   },
@@ -928,7 +1008,7 @@
    "nodeId": "authorize",
    "position": {
     "x": 1036,
-    "y": 312
+    "y": 356
    },
    "side": "right"
   },
@@ -940,7 +1020,7 @@
    "nodeId": "capture",
    "position": {
     "x": 1142,
-    "y": 214
+    "y": 236
    },
    "side": "left"
   },
@@ -952,7 +1032,7 @@
    "nodeId": "authorize",
    "position": {
     "x": 1036,
-    "y": 318
+    "y": 362
    },
    "side": "right"
   },
@@ -964,7 +1044,7 @@
    "nodeId": "onhold",
    "position": {
     "x": 1142,
-    "y": 318
+    "y": 362
    },
    "side": "left"
   },
@@ -976,7 +1056,7 @@
    "nodeId": "onhold",
    "position": {
     "x": 1222,
-    "y": 318
+    "y": 364.86459067955985
    },
    "side": "right"
   },
@@ -988,7 +1068,7 @@
    "nodeId": "pay.h",
    "position": {
     "x": 1457.000705237747,
-    "y": 320.86459067955985
+    "y": 364.86459067955985
    },
    "side": "left"
   },
@@ -1000,7 +1080,7 @@
    "nodeId": "pay.h",
    "position": {
     "x": 1457.0002289296658,
-    "y": 320.9228500233215
+    "y": 364.9228500233215
    },
    "side": "left"
   },
@@ -1012,7 +1092,7 @@
    "nodeId": "authorize",
    "position": {
     "x": 1036,
-    "y": 324
+    "y": 368
    },
    "side": "right"
   },
@@ -1024,7 +1104,7 @@
    "nodeId": "ful.init",
    "position": {
     "x": 863,
-    "y": 544
+    "y": 610
    },
    "side": "right"
   },
@@ -1036,7 +1116,7 @@
    "nodeId": "pick",
    "position": {
     "x": 893,
-    "y": 544
+    "y": 610
    },
    "side": "left"
   },
@@ -1048,7 +1128,7 @@
    "nodeId": "pick",
    "position": {
     "x": 1016,
-    "y": 541
+    "y": 607
    },
    "side": "right"
   },
@@ -1060,7 +1140,7 @@
    "nodeId": "pack",
    "position": {
     "x": 1142,
-    "y": 541
+    "y": 607
    },
    "side": "left"
   },
@@ -1072,7 +1152,7 @@
    "nodeId": "pack",
    "position": {
     "x": 1222,
-    "y": 544
+    "y": 617
    },
    "side": "right"
   },
@@ -1084,7 +1164,7 @@
    "nodeId": "ship",
    "position": {
     "x": 1457,
-    "y": 551
+    "y": 617
    },
    "side": "left"
   },
@@ -1096,7 +1176,7 @@
    "nodeId": "draft",
    "position": {
     "x": 168,
-    "y": 872.5
+    "y": 1013.5
    },
    "side": "top"
   },
@@ -1108,7 +1188,7 @@
    "nodeId": "draft",
    "position": {
     "x": 100,
-    "y": 899.8333333333334
+    "y": 1055.5
    },
    "side": "left"
   },
@@ -1120,7 +1200,7 @@
    "nodeId": "pack",
    "position": {
     "x": 1222,
-    "y": 538
+    "y": 604
    },
    "side": "right"
   },
@@ -1132,7 +1212,7 @@
    "nodeId": "paused",
    "position": {
     "x": 1457,
-    "y": 458
+    "y": 502
    },
    "side": "left"
   },
@@ -1144,7 +1224,7 @@
    "nodeId": "paused",
    "position": {
     "x": 1537,
-    "y": 458
+    "y": 504.76442696234466
    },
    "side": "right"
   },
@@ -1156,7 +1236,7 @@
    "nodeId": "ful.hs",
    "position": {
     "x": 1673.0018499359444,
-    "y": 460.76442696234466
+    "y": 504.76442696234466
    },
    "side": "left"
   },
@@ -1167,8 +1247,8 @@
    "id": "auto:t22:source",
    "nodeId": "ful.hs",
    "position": {
-    "x": 1673.0951197853228,
-    "y": 462.6865781292682
+    "x": 1673.1513655097199,
+    "y": 507.12557139942663
    },
    "side": "left"
   },
@@ -1180,7 +1260,7 @@
    "nodeId": "pick",
    "position": {
     "x": 1016,
-    "y": 547
+    "y": 613
    },
    "side": "right"
   },
@@ -1204,7 +1284,7 @@
    "nodeId": "delivered",
    "position": {
     "x": 1901,
-    "y": 861
+    "y": 1012
    },
    "side": "left"
   },
@@ -1228,7 +1308,7 @@
    "nodeId": "cancelled",
    "position": {
     "x": 1901,
-    "y": 951
+    "y": 1124
    },
    "side": "left"
   },
@@ -1240,7 +1320,7 @@
    "nodeId": "draft",
    "position": {
     "x": 236,
-    "y": 919.5
+    "y": 1082.5
    },
    "side": "right"
   },
@@ -1252,7 +1332,7 @@
    "nodeId": "cancelled",
    "position": {
     "x": 1901,
-    "y": 957
+    "y": 1130
    },
    "side": "left"
   },
@@ -1264,7 +1344,7 @@
    "nodeId": "delivered",
    "position": {
     "x": 2057,
-    "y": 861
+    "y": 1012
    },
    "side": "right"
   },
@@ -1275,8 +1355,8 @@
    "id": "auto:t26:target",
    "nodeId": "merge1",
    "position": {
-    "x": 2097.6666666666665,
-    "y": 899.3333333333334
+    "x": 2097.666666666667,
+    "y": 1051.3333333333333
    },
    "side": "left"
   },
@@ -1288,7 +1368,7 @@
    "nodeId": "cancelled",
    "position": {
     "x": 1991,
-    "y": 954
+    "y": 1127
    },
    "side": "right"
   },
@@ -1299,8 +1379,8 @@
    "id": "auto:t27:target",
    "nodeId": "merge1",
    "position": {
-    "x": 2097.6666666666665,
-    "y": 908.6666666666666
+    "x": 2097.666666666667,
+    "y": 1060.6666666666667
    },
    "side": "left"
   },
@@ -1312,7 +1392,7 @@
    "nodeId": "merge1",
    "position": {
     "x": 2121,
-    "y": 904
+    "y": 1056
    },
    "side": "right"
   },
@@ -1324,7 +1404,7 @@
    "nodeId": "order.final",
    "position": {
     "x": 2151,
-    "y": 904
+    "y": 1056
    },
    "side": "left"
   },
@@ -1336,7 +1416,7 @@
    "nodeId": "draft",
    "position": {
     "x": 236,
-    "y": 907.5
+    "y": 1070.5
    },
    "side": "right"
   },
@@ -1348,7 +1428,7 @@
    "nodeId": "fork1",
    "position": {
     "x": 316,
-    "y": 748
+    "y": 856
    },
    "side": "left"
   },
@@ -1360,7 +1440,7 @@
    "nodeId": "fork1",
    "position": {
     "x": 324,
-    "y": 745
+    "y": 853
    },
    "side": "right"
   },
@@ -1372,7 +1452,7 @@
    "nodeId": "credit",
    "position": {
     "x": 360,
-    "y": 745
+    "y": 853
    },
    "side": "left"
   },
@@ -1384,7 +1464,7 @@
    "nodeId": "fork1",
    "position": {
     "x": 324,
-    "y": 751
+    "y": 859
    },
    "side": "right"
   },
@@ -1396,7 +1476,7 @@
    "nodeId": "stock",
    "position": {
     "x": 360,
-    "y": 837
+    "y": 989
    },
    "side": "left"
   },
@@ -1408,7 +1488,7 @@
    "nodeId": "credit",
    "position": {
     "x": 522,
-    "y": 745
+    "y": 853
    },
    "side": "right"
   },
@@ -1420,7 +1500,7 @@
    "nodeId": "join1",
    "position": {
     "x": 615,
-    "y": 784.5
+    "y": 904.5
    },
    "side": "left"
   },
@@ -1432,7 +1512,7 @@
    "nodeId": "stock",
    "position": {
     "x": 503,
-    "y": 837
+    "y": 989
    },
    "side": "right"
   },
@@ -1444,7 +1524,7 @@
    "nodeId": "join1",
    "position": {
     "x": 615,
-    "y": 790.5
+    "y": 910.5
    },
    "side": "left"
   },
@@ -1456,7 +1536,7 @@
    "nodeId": "join1",
    "position": {
     "x": 623,
-    "y": 787.5
+    "y": 907.5
    },
    "side": "right"
   },
@@ -1468,7 +1548,7 @@
    "nodeId": "decide",
    "position": {
     "x": 653,
-    "y": 787.5
+    "y": 907.5
    },
    "side": "left"
   },
@@ -1480,7 +1560,7 @@
    "nodeId": "decide",
    "position": {
     "x": 676.3333333333334,
-    "y": 782.8333333333334
+    "y": 902.8333333333334
    },
    "side": "right"
   },
@@ -1506,19 +1586,19 @@
    "points": [
     {
      "x": 64,
-     "y": 913.5
+     "y": 1076.5
     },
     {
      "x": 82,
-     "y": 913.5
+     "y": 1076.5
     },
     {
      "x": 82,
-     "y": 927.1666666666666
+     "y": 1097.5
     },
     {
      "x": 100,
-     "y": 927.1666666666666
+     "y": 1097.5
     }
    ],
    "source": "order.init",
@@ -1533,23 +1613,23 @@
    "points": [
     {
      "x": 168,
-     "y": 872.5
+     "y": 1013.5
     },
     {
      "x": 168,
-     "y": 860.5
+     "y": 1001.5
     },
     {
      "x": 88,
-     "y": 860.5
+     "y": 1001.5
     },
     {
      "x": 88,
-     "y": 899.8333333333334
+     "y": 1055.5
     },
     {
      "x": 100,
-     "y": 899.8333333333334
+     "y": 1055.5
     }
    ],
    "source": "draft",
@@ -1563,19 +1643,19 @@
    "points": [
     {
      "x": 236,
-     "y": 907.5
+     "y": 1070.5
     },
     {
      "x": 278,
-     "y": 907.5
+     "y": 1070.5
     },
     {
      "x": 278,
-     "y": 748
+     "y": 856
     },
     {
      "x": 316,
-     "y": 748
+     "y": 856
     }
    ],
    "source": "draft",
@@ -1589,11 +1669,11 @@
    "points": [
     {
      "x": 324,
-     "y": 745
+     "y": 853
     },
     {
      "x": 360,
-     "y": 745
+     "y": 853
     }
    ],
    "source": "fork1",
@@ -1607,19 +1687,19 @@
    "points": [
     {
      "x": 324,
-     "y": 751
+     "y": 859
     },
     {
      "x": 342,
-     "y": 751
+     "y": 859
     },
     {
      "x": 342,
-     "y": 837
+     "y": 989
     },
     {
      "x": 360,
-     "y": 837
+     "y": 989
     }
    ],
    "source": "fork1",
@@ -1633,19 +1713,19 @@
    "points": [
     {
      "x": 522,
-     "y": 745
+     "y": 853
     },
     {
      "x": 570,
-     "y": 745
+     "y": 853
     },
     {
      "x": 570,
-     "y": 784.5
+     "y": 904.5
     },
     {
      "x": 615,
-     "y": 784.5
+     "y": 904.5
     }
    ],
    "source": "credit",
@@ -1659,19 +1739,19 @@
    "points": [
     {
      "x": 503,
-     "y": 837
+     "y": 989
     },
     {
      "x": 570,
-     "y": 837
+     "y": 989
     },
     {
      "x": 570,
-     "y": 790.5
+     "y": 910.5
     },
     {
      "x": 615,
-     "y": 790.5
+     "y": 910.5
     }
    ],
    "source": "stock",
@@ -1685,11 +1765,11 @@
    "points": [
     {
      "x": 623,
-     "y": 787.5
+     "y": 907.5
     },
     {
      "x": 653,
-     "y": 787.5
+     "y": 907.5
     }
    ],
    "source": "join1",
@@ -1703,11 +1783,11 @@
    "points": [
     {
      "x": 678,
-     "y": 784.5
+     "y": 904.5
     },
     {
      "x": 735,
-     "y": 784.5
+     "y": 904.5
     },
     {
      "x": 735,
@@ -1729,11 +1809,11 @@
    "points": [
     {
      "x": 678,
-     "y": 790.5
+     "y": 910.5
     },
     {
      "x": 787,
-     "y": 790.5
+     "y": 910.5
     }
    ],
    "source": "decide",
@@ -1748,19 +1828,27 @@
    "points": [
     {
      "x": 787,
-     "y": 796.5
+     "y": 916.5
     },
     {
      "x": 735,
-     "y": 796.5
+     "y": 916.5
     },
     {
      "x": 735,
-     "y": 913.5
+     "y": 1087
+    },
+    {
+     "x": 284,
+     "y": 1087
+    },
+    {
+     "x": 284,
+     "y": 1076.5
     },
     {
      "x": 236,
-     "y": 913.5
+     "y": 1076.5
     }
    ],
    "source": "rejected",
@@ -1774,11 +1862,11 @@
    "points": [
     {
      "x": 863,
-     "y": 318
+     "y": 362
     },
     {
      "x": 893,
-     "y": 318
+     "y": 362
     }
    ],
    "source": "pay.init",
@@ -1792,19 +1880,19 @@
    "points": [
     {
      "x": 1036,
-     "y": 312
+     "y": 356
     },
     {
      "x": 1090,
-     "y": 312
+     "y": 356
     },
     {
      "x": 1090,
-     "y": 214
+     "y": 236
     },
     {
      "x": 1142,
-     "y": 214
+     "y": 236
     }
    ],
    "source": "authorize",
@@ -1818,11 +1906,11 @@
    "points": [
     {
      "x": 1036,
-     "y": 318
+     "y": 362
     },
     {
      "x": 1142,
-     "y": 318
+     "y": 362
     }
    ],
    "source": "authorize",
@@ -1836,19 +1924,11 @@
    "points": [
     {
      "x": 1222,
-     "y": 318
-    },
-    {
-     "x": 1375,
-     "y": 318
-    },
-    {
-     "x": 1375,
-     "y": 320.86459067955985
+     "y": 364.86459067955985
     },
     {
      "x": 1457.000705237747,
-     "y": 320.86459067955985
+     "y": 364.86459067955985
     }
    ],
    "source": "onhold",
@@ -1863,27 +1943,27 @@
    "points": [
     {
      "x": 1457.0002289296658,
-     "y": 320.9228500233215
+     "y": 364.9228500233215
     },
     {
      "x": 1439.0002289296658,
-     "y": 320.9228500233215
+     "y": 364.9228500233215
     },
     {
      "x": 1439.0002289296658,
-     "y": 352
+     "y": 396
     },
     {
      "x": 1054,
-     "y": 352
+     "y": 396
     },
     {
      "x": 1054,
-     "y": 324
+     "y": 368
     },
     {
      "x": 1036,
-     "y": 324
+     "y": 368
     }
    ],
    "source": "pay.h",
@@ -1897,11 +1977,11 @@
    "points": [
     {
      "x": 863,
-     "y": 544
+     "y": 610
     },
     {
      "x": 893,
-     "y": 544
+     "y": 610
     }
    ],
    "source": "ful.init",
@@ -1915,11 +1995,11 @@
    "points": [
     {
      "x": 1016,
-     "y": 541
+     "y": 607
     },
     {
      "x": 1142,
-     "y": 541
+     "y": 607
     }
    ],
    "source": "pick",
@@ -1933,19 +2013,11 @@
    "points": [
     {
      "x": 1222,
-     "y": 544
-    },
-    {
-     "x": 1375,
-     "y": 544
-    },
-    {
-     "x": 1375,
-     "y": 551
+     "y": 617
     },
     {
      "x": 1457,
-     "y": 551
+     "y": 617
     }
    ],
    "source": "pack",
@@ -1959,19 +2031,19 @@
    "points": [
     {
      "x": 1222,
-     "y": 538
+     "y": 604
     },
     {
      "x": 1375,
-     "y": 538
+     "y": 604
     },
     {
      "x": 1375,
-     "y": 458
+     "y": 502
     },
     {
      "x": 1457,
-     "y": 458
+     "y": 502
     }
    ],
    "source": "pack",
@@ -1985,19 +2057,11 @@
    "points": [
     {
      "x": 1537,
-     "y": 458
-    },
-    {
-     "x": 1635,
-     "y": 458
-    },
-    {
-     "x": 1635,
-     "y": 460.76442696234466
+     "y": 504.76442696234466
     },
     {
      "x": 1673.0018499359444,
-     "y": 460.76442696234466
+     "y": 504.76442696234466
     }
    ],
    "source": "paused",
@@ -2011,28 +2075,28 @@
    "kind": "transition",
    "points": [
     {
-     "x": 1673.0951197853228,
-     "y": 462.6865781292682
+     "x": 1673.1513655097199,
+     "y": 507.12557139942663
     },
     {
-     "x": 1655.0951197853228,
-     "y": 462.6865781292682
+     "x": 1655.1513655097199,
+     "y": 507.12557139942663
     },
     {
-     "x": 1655.0951197853228,
-     "y": 588
-    },
-    {
-     "x": 1034,
-     "y": 588
+     "x": 1655.1513655097199,
+     "y": 676
     },
     {
      "x": 1034,
-     "y": 547
+     "y": 676
+    },
+    {
+     "x": 1034,
+     "y": 613
     },
     {
      "x": 1016,
-     "y": 547
+     "y": 613
     }
    ],
    "source": "ful.hs",
@@ -2054,11 +2118,11 @@
     },
     {
      "x": 1819,
-     "y": 861
+     "y": 1012
     },
     {
      "x": 1901,
-     "y": 861
+     "y": 1012
     }
    ],
    "source": "processing",
@@ -2080,11 +2144,11 @@
     },
     {
      "x": 1813,
-     "y": 951
+     "y": 1124
     },
     {
      "x": 1901,
-     "y": 951
+     "y": 1124
     }
    ],
    "source": "processing",
@@ -2098,19 +2162,19 @@
    "points": [
     {
      "x": 236,
-     "y": 919.5
+     "y": 1082.5
     },
     {
      "x": 278,
-     "y": 919.5
+     "y": 1082.5
     },
     {
      "x": 278,
-     "y": 957
+     "y": 1130
     },
     {
      "x": 1901,
-     "y": 957
+     "y": 1130
     }
    ],
    "source": "draft",
@@ -2124,19 +2188,19 @@
    "points": [
     {
      "x": 2057,
-     "y": 861
+     "y": 1012
     },
     {
      "x": 2075,
-     "y": 861
+     "y": 1012
     },
     {
      "x": 2075,
-     "y": 901
+     "y": 1053
     },
     {
      "x": 2096,
-     "y": 901
+     "y": 1053
     }
    ],
    "source": "delivered",
@@ -2150,19 +2214,19 @@
    "points": [
     {
      "x": 1991,
-     "y": 954
+     "y": 1127
     },
     {
      "x": 2075,
-     "y": 954
+     "y": 1127
     },
     {
      "x": 2075,
-     "y": 907
+     "y": 1059
     },
     {
      "x": 2096,
-     "y": 907
+     "y": 1059
     }
    ],
    "source": "cancelled",
@@ -2176,11 +2240,11 @@
    "points": [
     {
      "x": 2121,
-     "y": 904
+     "y": 1056
     },
     {
      "x": 2151,
-     "y": 904
+     "y": 1056
     }
    ],
    "source": "merge1",

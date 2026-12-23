@@ -15,6 +15,7 @@ import type { HybridCriterion } from "./HybridCriterion";
 import type { LabelSpec } from "./LabelSpec";
 import type { LayerHint } from "./LayerHint";
 import type { LevelOfDetail } from "./LevelOfDetail";
+import type { NodeName } from "./NodeName";
 import type { NodeOrientation } from "./NodeOrientation";
 import type { NodeSize } from "./NodeSize";
 import type { Objective } from "./Objective";
@@ -104,6 +105,15 @@ nodeText?: { [key in string]: LabelSpec },
  */
 nodeOrientation?: { [key in string]: NodeOrientation },
 /**
+ * Provisional (#1138): the name of a block outside its box, per leaf node: the host's text with the size it measured
+ * (`NodeName`). The layout reserves the room next to the box (below it, or on the side the node's orientation gives), so
+ * that spacing and routes keep the name free like the box; the box and its declared ports keep their size and offsets. The
+ * scene lists the name as a label of kind `name` and gives the box's own bounds. Refused by name for a node the graph lacks,
+ * a container, a shape other than a rectangle, a node with rows, text or a collapsed size, and a declared port on the
+ * side the name takes. Omitted when empty, so default output does not change.
+ */
+nodeNames?: { [key in string]: NodeName },
+/**
  * Provisional (#967, off): with `nodeOrientation`, an edge into a declared port on the trailing side of the flow (or out of
  * one on the leading side) is ranked as a back edge. Without it only the port sides and the box turn. Omitted when off.
  */
@@ -192,7 +202,7 @@ orderByFixedPorts?: boolean,
  * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
  * port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
  * neighbours of at least the smaller of its old gap and 10 units; the moved segment must stay clear of other routes and
- * nodes. Omitted when off, so the default output does not change.
+ * nodes. On by default since 0.21 (a snapshot without the field means on); written as `false` when turned off.
  */
 alignPorts?: boolean,
 /**

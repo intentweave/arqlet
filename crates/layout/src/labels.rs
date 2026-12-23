@@ -63,6 +63,11 @@ fn route_conflicts_by(snapshot: &Snapshot, corners: bool) -> Vec<(String, String
         .collect();
     let prepared = arqlet_routing::PreparedRoutes::new(&drawn);
     let grid = OutlineGrid::new(&outlines);
+    let names = arqlet_model::NameLayout::of(&snapshot.options);
+    let true_boxes: BTreeMap<&str, Rect> = rects
+        .iter()
+        .filter_map(|(id, r)| Some((id.as_str(), names.as_ref()?.frame(id, r)?.node)))
+        .collect();
     let mut found = Vec::new();
     let mut near = Vec::new();
     for (i, route) in drawn.iter().enumerate() {
@@ -72,10 +77,17 @@ fn route_conflicts_by(snapshot: &Snapshot, corners: bool) -> Vec<(String, String
             let all = grid.near(&route.points, &mut near);
             let mut test = |at: usize| {
                 let (id, outline) = &outlines[at];
-                if (prepared.hits_outline(i, outline)
-                    || (corners && outline.polyline_runs_inside(&xy(route))))
-                    && (!excluded(id) || *id == &edge.source || edge.target.as_ref() == Some(*id))
-                {
+                let own = *id == &edge.source || edge.target.as_ref() == Some(*id);
+                // Provisional (#1138): a route starts on the box of its own node, which lies inside the footprint when the node
+                // has a name outside it: it is tested against the box.
+                let hit = match true_boxes.get(id.as_str()).filter(|_| own) {
+                    Some(node) => arqlet_routing::hits(route, node),
+                    None => {
+                        prepared.hits_outline(i, outline)
+                            || (corners && outline.polyline_runs_inside(&xy(route)))
+                    }
+                };
+                if hit && (!excluded(id) || own) {
                     found.push((route.id.clone(), (*id).clone()));
                 }
             };
@@ -171,14 +183,31 @@ impl OutlineGrid {
     }
 }
 
+/// Provisional (#1138): the boxes of `snapshot` with the footprint of every node that has a name outside its box replaced by the
+/// box (relative to the parent, as `boxes` are): where the ports of such a node lie.
+fn port_boxes(snapshot: &Snapshot) -> std::borrow::Cow<'_, BTreeMap<String, Rect>> {
+    let Some(names) = arqlet_model::NameLayout::of(&snapshot.options) else {
+        return std::borrow::Cow::Borrowed(&snapshot.boxes);
+    };
+    let mut boxes = snapshot.boxes.clone();
+    for (id, rect) in boxes.iter_mut() {
+        if let Some(frame) = names.frame(id, rect) {
+            *rect = frame.node;
+        }
+    }
+    std::borrow::Cow::Owned(boxes)
+}
+
 /// Provisional (#772): the unbound declared ports of `snapshot.resolved_ports` are renewed: dropped, and made again when
 /// `appearance.declaredPorts` is on. They take no room in a layout (`port_demand_of` skips them).
 pub(super) fn sync_declared_ports(snapshot: &mut Snapshot) {
     snapshot.resolved_ports.retain(|p| !p.endpoint.is_empty());
     if snapshot.options.appearance.declared_ports {
+        // Provisional (#1138): a port lies on the box inside the footprint of a node with an outside name.
+        let boxes = port_boxes(snapshot);
         let unbound = ports::unbound_declared(
             &snapshot.graph,
-            &snapshot.boxes,
+            &boxes,
             &snapshot.options.node_rows,
             &snapshot.resolved_ports,
         );
@@ -310,6 +339,40 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
                 anchor: None,
                 edges: Vec::new(),
             });
+        }
+    }
+    // Provisional (#1138): the names outside boxes lie in their footprints, next to the boxes. A route through one is reported
+    // like a route through a node.
+    if let Some(names) = arqlet_model::NameLayout::of(&snapshot.options) {
+        let mut found = Vec::new();
+        for (id, footprint) in &rects {
+            let Some(frame) = names.frame(id, footprint) else {
+                continue;
+            };
+            let Some(spec) = snapshot.options.node_names.get(id) else {
+                continue;
+            };
+            for route in snapshot.routes.iter().filter(|r| r.bundle_of.is_none()) {
+                if arqlet_routing::hits(route, &frame.label) {
+                    found.push((route.id.clone(), id.clone()));
+                }
+            }
+            snapshot.labels.push(PlacedLabel {
+                id: id.clone(),
+                kind: "name".into(),
+                text: spec.text.clone(),
+                bounds: frame.label,
+                anchor: None,
+                edges: Vec::new(),
+            });
+        }
+        for (edge_id, node_id) in found {
+            snapshot.routing_issues.push(format!(
+                "Edge {edge_id} passes through the name of node {node_id}"
+            ));
+            snapshot
+                .route_conflicts
+                .push(RouteConflict { edge_id, node_id });
         }
     }
     let routes: Vec<_> = snapshot

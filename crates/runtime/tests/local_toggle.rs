@@ -742,8 +742,11 @@ fn wide_graph() -> Value {
     json!({"nodes": nodes, "edges": edges})
 }
 
+/// `uncrossTracks` is off here: these tests compare the local path with the full layout under the same options and do not
+/// look at track order, while the pass costs about 8 times the rest of the module on these dense views (#1125). The default
+/// output with the pass is checked by `uncross_tracks.rs` and the fingerprints.
 fn start(graph: &Value, threads: u64, options: Value) -> Value {
-    let mut opts = json!({"levelOfDetail": {"depth": 0}});
+    let mut opts = json!({"levelOfDetail": {"depth": 0}, "uncrossTracks": false});
     for (k, v) in options.as_object().unwrap() {
         opts[k] = v.clone();
     }

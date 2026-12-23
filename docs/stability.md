@@ -38,8 +38,13 @@ CHANGELOG entry.
 
 ## Snapshots and engine versions
 
-- A snapshot carries `schemaVersion` (1) and `engineVersion`. The engine's `ENGINE_VERSION` (`arqlet_model`, `0.12.0` in
-  the current release) is bumped by a release, not by every change. An edit, `patch` or other
+- A snapshot carries `schemaVersion` (1) and `engineVersion`. The engine's `ENGINE_VERSION` (`arqlet_model`) is raised by a
+  release that changes the default output, not by every release and not by every change (#1130): the changelog of each release
+  has one line, `Engine version: unchanged` or `Engine version: x.y.z (records of earlier versions are refused)`, and
+  `tools/release-check.mjs` fails a release that changed the default output (`Default output changed.` in its notes) without
+  raising it. A host reads the value without its package.json: `engineVersion`, exported by `@arqlet/engine-client`,
+  `@arqlet/node` and `arqlet` under that name in every release (it is the value records carry, not the package version);
+  compare it with the `engineVersion` of stored records before an upgrade. An edit, `patch` or other
   operation that takes a snapshot refuses one whose `schemaVersion` is not 1 or whose `engineVersion` is not exactly the
   engine's: the error is `Incompatible snapshot`. There is no migration and no range: **a snapshot is read only by the
   engine version that wrote it.**

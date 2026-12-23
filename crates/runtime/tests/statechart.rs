@@ -344,12 +344,29 @@ fn entry_do_and_exit_are_the_titled_rows_of_a_state() {
             })
             .unwrap_or_default()
     };
-    // The expected rows come from the model: the actions in the order entry, do, exit.
+    // The expected rows come from the model: the state's label (the title, the first row), then the actions in the order entry, do, exit.
     for (id, actions) in d.model["states"].as_object().unwrap() {
-        let expected: Vec<String> = ["entry", "do", "exit"]
+        let label = d.graph["nodes"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter_map(|k| actions[k].as_str().map(|a| format!("{k} / {a}")))
-            .collect();
+            .find(|n| n["id"] == id.as_str())
+            .unwrap()["label"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // A container draws its own title (#1161): its rows are the actions only.
+        let container = d.graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["parentId"] == id.as_str());
+        let mut expected = if container { vec![] } else { vec![label] };
+        expected.extend(
+            ["entry", "do", "exit"]
+                .iter()
+                .filter_map(|k| actions[k].as_str().map(|a| format!("{k} / {a}"))),
+        );
         assert_eq!(rows_of(id), expected, "{id}");
         let n = node_rect(&d, id);
         let node = d.scene["nodes"]

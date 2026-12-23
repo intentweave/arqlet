@@ -52,6 +52,16 @@ test('a transition text is trigger [guard] / effect; the rows are entry, do, exi
   // A composite state has its rows too (#1161): the engine draws them under its title; its size is its children's.
   assert.deepEqual(stored.nodeRows.processing.map(r => r.label), ['entry / startBatch', 'exit / closeBatch']);
   assert.equal(stored.nodeSizes.processing, undefined);
+  // A leaf state with actions keeps its name: its first row is the title (the node's label), then entry, do, exit.
+  for (const [id, actions] of Object.entries(model.states ?? {})) {
+    const n = graph.nodes.find(x => x.id === id);
+    if (graph.nodes.some(c => c.parentId === id) || !['entry', 'do', 'exit'].some(k => actions[k])) continue;
+    const rows = stored.nodeRows[id];
+    assert.deepEqual(rows[0].id, 'title', id);
+    assert.equal(rows[0].label, n.label, id);
+    assert.ok(rows[0].width >= 80, id);
+    assert.deepEqual(rows.slice(1).map(r => r.label), stateRows(actions).map(r => r.label), id);
+  }
 });
 
 test('the preset draws states, a ringed final disc, bars and diamonds, and the back edges dashed', () => {

@@ -47,6 +47,10 @@ pub struct Scene {
     /// whole, so a host that ignores nets draws every edge as before. Omitted without the option or when no net is drawn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets: Vec<crate::nets::SceneNet>,
+    /// Provisional (#1137): how many edges of the nets run ahead (no feedback edges) and run away from their target's row and back (a branch that
+    /// leaves its junction away from its target). Omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub junction_detours: usize,
     /// Provisional: the bus lines of the view (a bus kept as a node of shape `busLine` in the source graph): each a bar with
     /// its taps, one per edge of the bus, in the edge's direction. Omitted when there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -597,14 +601,20 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         .filter(|keep| !keep.is_empty());
     let mut positions: BTreeMap<&str, Rect> = BTreeMap::new();
     let mut nodes = Vec::with_capacity(graph.nodes.len());
+    // Provisional (#1138): a node with a name outside its box is placed (and `positions` hold it) with its footprint; the
+    // scene's node is the box inside it.
+    let names = arqlet_model::NameLayout::of(&snapshot.options);
     for node in &graph.nodes {
-        let bounds = absolute(
+        let mut bounds = absolute(
             &node.id,
             &by_id,
             snapshot,
             &mut positions,
             &mut BTreeSet::new(),
         )?;
+        if let Some(frame) = names.as_ref().and_then(|n| n.frame(&node.id, &bounds)) {
+            bounds = frame.node;
+        }
         let rows = node_rows(
             snapshot,
             &node.id,
@@ -950,6 +960,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         }
     }
     let conflicts = conflicts_of(snapshot, &nodes);
+    let junction_detours = crate::nets::junction_detours(&nets, &nodes, &routes);
     Ok(Scene {
         schema_version: 1,
         revision: snapshot.revision,
@@ -970,6 +981,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             .collect(),
         junctions,
         nets,
+        junction_detours,
         bus_lines,
         hub_refs,
         open_ends: Vec::new(),

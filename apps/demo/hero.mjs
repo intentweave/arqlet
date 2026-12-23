@@ -67,7 +67,7 @@ export async function heroSvg({root, graph, run, label, sheets}) {
 
 if (process.argv[1] === import.meta.filename) {
   const root = join(import.meta.dirname, '..', '..');
-  const {loadEngine} = await import(pathToFileURL(join(root, 'apps', 'demo', 'generated', 'vendor', 'engine-client', 'engine.js')));
+  const {loadEngine} = await import(pathToFileURL(join(root, 'target', 'demo-modules', 'vendor', 'engine-client', 'engine.js')));
   const {CANDIDATE_SHEETS} = await import(pathToFileURL(join(root, 'packages', 'viewer', 'style.js')));
   const graph = JSON.parse(readFileSync(join(root, 'apps', 'demo', 'data', 'arqlet-object.json'), 'utf8'));
   const out = await heroSvg({root, graph, run: await loadEngine({query: true}), label: 'Hero', sheets: {signal: CANDIDATE_SHEETS.signal, volt: CANDIDATE_SHEETS.volt}});

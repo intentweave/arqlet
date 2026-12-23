@@ -77,6 +77,12 @@
  "nodeRows": {
   "draft": [
    {
+    "id": "title",
+    "label": "Draft",
+    "width": 80,
+    "height": 40
+   },
+   {
     "id": "entry",
     "label": "entry / openCart",
     "width": 116,
@@ -97,6 +103,12 @@
   ],
   "credit": [
    {
+    "id": "title",
+    "label": "CreditCheck",
+    "width": 103,
+    "height": 40
+   },
+   {
     "id": "entry",
     "label": "entry / requestScore",
     "width": 142,
@@ -104,6 +116,12 @@
    }
   ],
   "stock": [
+   {
+    "id": "title",
+    "label": "StockCheck",
+    "width": 96,
+    "height": 40
+   },
    {
     "id": "do",
     "label": "do / reserveItems",
@@ -127,6 +145,12 @@
   ],
   "authorize": [
    {
+    "id": "title",
+    "label": "Authorize",
+    "width": 90,
+    "height": 40
+   },
+   {
     "id": "entry",
     "label": "entry / holdFunds",
     "width": 123,
@@ -134,6 +158,12 @@
    }
   ],
   "capture": [
+   {
+    "id": "title",
+    "label": "Capture",
+    "width": 80,
+    "height": 40
+   },
    {
     "id": "entry",
     "label": "entry / chargeCard",
@@ -149,6 +179,12 @@
   ],
   "pick": [
    {
+    "id": "title",
+    "label": "Pick",
+    "width": 80,
+    "height": 40
+   },
+   {
     "id": "do",
     "label": "do / scanItems",
     "width": 103,
@@ -157,6 +193,12 @@
   ],
   "ship": [
    {
+    "id": "title",
+    "label": "Ship",
+    "width": 80,
+    "height": 40
+   },
+   {
     "id": "entry",
     "label": "entry / handOver",
     "width": 116,
@@ -164,6 +206,12 @@
    }
   ],
   "delivered": [
+   {
+    "id": "title",
+    "label": "Delivered",
+    "width": 90,
+    "height": 40
+   },
    {
     "id": "entry",
     "label": "entry / sendReceipt",
