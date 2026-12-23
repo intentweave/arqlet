@@ -1,0 +1,245 @@
+[
+ {
+  "name": "lat-10x10+0",
+  "cat": "lattice",
+  "seed": 9801,
+  "chords": 0,
+  "nodes": 100,
+  "edges": 180,
+  "sha256": "a2e285252d5fc076a8a8e1014c9ff3e1fa82b46bf0432c17f83d643e633c7f63"
+ },
+ {
+  "name": "lat-10x10+1",
+  "cat": "lattice+chords",
+  "seed": 9802,
+  "chords": 1,
+  "nodes": 100,
+  "edges": 181,
+  "sha256": "8d9a916fb9c422d9208013f7a801bf36407be1d179ef60b9205106a161725821"
+ },
+ {
+  "name": "lat-10x10+5",
+  "cat": "lattice+chords",
+  "seed": 9803,
+  "chords": 5,
+  "nodes": 100,
+  "edges": 185,
+  "sha256": "b8ceb4a6a11360ee144fb7333220805e36874df2cd336450de10616040214129"
+ },
+ {
+  "name": "lat-10x10+20",
+  "cat": "lattice+chords",
+  "seed": 9804,
+  "chords": 20,
+  "nodes": 100,
+  "edges": 200,
+  "sha256": "10b3ad855c6c7b51e3275722fe0780535fed79a66ef7ed6a7885c03c93ca7508"
+ },
+ {
+  "name": "lat-15x15+0",
+  "cat": "lattice",
+  "seed": 9805,
+  "chords": 0,
+  "nodes": 225,
+  "edges": 420,
+  "sha256": "3b3ed8e375bb57df00c64e14630b2c31905eaf4f930da258f89498e5b007d368"
+ },
+ {
+  "name": "lat-15x15+1",
+  "cat": "lattice+chords",
+  "seed": 9806,
+  "chords": 1,
+  "nodes": 225,
+  "edges": 421,
+  "sha256": "2b23111e77eb7fb349143b77c051c0d699fc0db356efa97d8f4bd90123679483"
+ },
+ {
+  "name": "lat-15x15+5",
+  "cat": "lattice+chords",
+  "seed": 9807,
+  "chords": 5,
+  "nodes": 225,
+  "edges": 425,
+  "sha256": "f12820125f96903f49cca8b0bc5253363fb4f6e81f835c8a48e7659d99859923"
+ },
+ {
+  "name": "lat-15x15+20",
+  "cat": "lattice+chords",
+  "seed": 9808,
+  "chords": 20,
+  "nodes": 225,
+  "edges": 440,
+  "sha256": "87bdf6f7c5929e78920c3b1ab3dc8f066e4ccda6861336c354d47667b59b8fa7"
+ },
+ {
+  "name": "lat-20x20+0",
+  "cat": "lattice",
+  "seed": 9809,
+  "chords": 0,
+  "nodes": 400,
+  "edges": 760,
+  "sha256": "d2e3e18a055aedb57886bb13cf69d79d7c270865c1609f13705a65aa1d090432"
+ },
+ {
+  "name": "lat-20x20+1",
+  "cat": "lattice+chords",
+  "seed": 9810,
+  "chords": 1,
+  "nodes": 400,
+  "edges": 761,
+  "sha256": "2027820e54e2991599534136933e54202b64449ae1597dfa5bbb42652ce4ecff"
+ },
+ {
+  "name": "lat-20x20+5",
+  "cat": "lattice+chords",
+  "seed": 9811,
+  "chords": 5,
+  "nodes": 400,
+  "edges": 765,
+  "sha256": "5470ca063d20d4f1ea46920258c176cee9b868eeef01db6e12eb131c1d103876"
+ },
+ {
+  "name": "lat-20x20+20",
+  "cat": "lattice+chords",
+  "seed": 9812,
+  "chords": 20,
+  "nodes": 400,
+  "edges": 780,
+  "sha256": "befa387c913cada0d0273a92dbb2ae35683abfa907f9b60307f804a8573b126a"
+ },
+ {
+  "name": "lat-8x14+0",
+  "cat": "lattice",
+  "seed": 9813,
+  "chords": 0,
+  "nodes": 112,
+  "edges": 202,
+  "sha256": "c3d50bc52c1051def282b36730c6461a0f3261a9da369ce44a4ffa58de2a80b8"
+ },
+ {
+  "name": "lat-8x14+1",
+  "cat": "lattice+chords",
+  "seed": 9814,
+  "chords": 1,
+  "nodes": 112,
+  "edges": 203,
+  "sha256": "6446ba73ce4f16f7b100fe9136a11a189d100a83ae2c9c3eb536d99f4d636136"
+ },
+ {
+  "name": "lat-8x14+5",
+  "cat": "lattice+chords",
+  "seed": 9815,
+  "chords": 5,
+  "nodes": 112,
+  "edges": 207,
+  "sha256": "9736dd79ace6982c3221e817fd42509ed3694720ec61d3e8500cabfab8f4545a"
+ },
+ {
+  "name": "lat-8x14+20",
+  "cat": "lattice+chords",
+  "seed": 9816,
+  "chords": 20,
+  "nodes": 112,
+  "edges": 222,
+  "sha256": "f75066d1890f9cb083c4cd36d065893eac14a24139816d17872c2cedbc880afa"
+ },
+ {
+  "name": "disc-r10",
+  "cat": "planar-other",
+  "seed": 9817,
+  "chords": 0,
+  "nodes": 331,
+  "edges": 930,
+  "sha256": "c6695aff908927609783c838a466475d268adae0641a2858f8572eff9ac5b855"
+ },
+ {
+  "name": "disc-r10+1",
+  "cat": "planar-other",
+  "seed": 9818,
+  "chords": 1,
+  "nodes": 331,
+  "edges": 931,
+  "sha256": "1954580eb09a56d0ce60541a8ab770e3353c871dc08db20ddc9fecd86b173627"
+ },
+ {
+  "name": "disc-r10+5",
+  "cat": "planar-other",
+  "seed": 9819,
+  "chords": 5,
+  "nodes": 331,
+  "edges": 935,
+  "sha256": "61bfb9ea6d48e345258e97ad125dd410b6360834e7b65395b8a8d0a2192af7fb"
+ },
+ {
+  "name": "tree-n300+3",
+  "cat": "planar-other",
+  "seed": 9820,
+  "chords": 3,
+  "nodes": 300,
+  "edges": 302,
+  "sha256": "161a77289d5263c87b30271dbb6fa5f5668084b6b456783ed865d6c4dcbeba06"
+ },
+ {
+  "name": "tree-n300+12",
+  "cat": "planar-other",
+  "seed": 9821,
+  "chords": 12,
+  "nodes": 300,
+  "edges": 311,
+  "sha256": "aa769e859b6d7a856c22dae650e7c681537f8390823800dfd09c3fcb45d68cc9"
+ },
+ {
+  "name": "tree-n300+3-deep",
+  "cat": "planar-other",
+  "seed": 9822,
+  "chords": 3,
+  "nodes": 300,
+  "edges": 302,
+  "sha256": "0bcab86b57b6622590711096e7d789a01036736dd16acbb90cb6c64b29e2e35a"
+ },
+ {
+  "name": "prism-150",
+  "cat": "planar-other",
+  "seed": 9823,
+  "chords": 0,
+  "nodes": 300,
+  "edges": 450,
+  "sha256": "6e7a82e643e140a9e921e3f46118828115a45270b8321f67aceb0fd1ef8b2165"
+ },
+ {
+  "name": "lat-25x25+0",
+  "cat": "lattice",
+  "seed": 9824,
+  "chords": 0,
+  "nodes": 625,
+  "edges": 1200,
+  "sha256": "e8e070aa520541aab8ec0629fa1c9f9331f904e7a9955445a4ea887431604f70"
+ },
+ {
+  "name": "lat-25x25+1",
+  "cat": "lattice+chords",
+  "seed": 9825,
+  "chords": 1,
+  "nodes": 625,
+  "edges": 1201,
+  "sha256": "536bad7c56ea34c182c58db6e5c646062714fd7432c34e553b7ef76cccca2bf0"
+ },
+ {
+  "name": "lat-30x30+0",
+  "cat": "lattice",
+  "seed": 9826,
+  "chords": 0,
+  "nodes": 900,
+  "edges": 1740,
+  "sha256": "8a46523344746819ab1b2db187929657ac040bd90d512320666a46191a49c7cf"
+ },
+ {
+  "name": "lat-30x30+1",
+  "cat": "lattice+chords",
+  "seed": 9827,
+  "chords": 1,
+  "nodes": 900,
+  "edges": 1741,
+  "sha256": "49571386e3cd65121e2c276636b5f41ff86ba3d3f01ee9ded3ab842f3215234a"
+ }
+]
