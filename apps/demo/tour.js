@@ -18,9 +18,11 @@ function resolve(value, answers, graph) {
   if (value && typeof value === 'object') {
     // `{"$ref": "graph", "with": {...}, "omit": [...]}` is the dataset with some top-level keys set or left out (the options of one drawing of it).
     if (typeof value.$ref === 'string') {
-      if (value.$ref !== 'graph') return getPath(answers, value.$ref);
+      // `graph.graphs.calls` is one graph of a file that holds several (the dataset diagram-types).
+      if (value.$ref !== 'graph' && !value.$ref.startsWith('graph.')) return getPath(answers, value.$ref);
       const {$ref: _ref, with: set, omit} = value;
-      return set || omit ? Object.fromEntries(Object.entries({...graph, ...set}).filter(([k]) => !omit?.includes(k))) : graph;
+      const whole = value.$ref === 'graph' ? graph : getPath(graph, value.$ref.slice('graph.'.length));
+      return set || omit ? Object.fromEntries(Object.entries({...whole, ...set}).filter(([k]) => !omit?.includes(k))) : whole;
     }
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v, answers, graph)]));
   }

@@ -1,0 +1,737 @@
+{
+  "constraints": [
+    {
+      "id": "k1",
+      "members": [
+        "C4",
+        "C3"
+      ],
+      "text": "C4 requires C3",
+      "type": "R"
+    }
+  ],
+  "decisionTable": {
+    "causes": [
+      {
+        "id": "C1"
+      },
+      {
+        "id": "C2"
+      },
+      {
+        "id": "C3"
+      },
+      {
+        "id": "C4"
+      }
+    ],
+    "columns": [
+      {
+        "causes": {
+          "C1": true
+        },
+        "effects": {
+          "E2": true
+        },
+        "id": "K1"
+      },
+      {
+        "causes": {
+          "C1": false,
+          "C2": true
+        },
+        "effects": {
+          "E2": true
+        },
+        "id": "K2"
+      },
+      {
+        "causes": {
+          "C1": false,
+          "C2": false
+        },
+        "effects": {
+          "E2": false
+        },
+        "id": "K3"
+      },
+      {
+        "causes": {
+          "C3": false
+        },
+        "effects": {
+          "E1": false,
+          "E3": false
+        },
+        "id": "K4"
+      },
+      {
+        "causes": {
+          "C3": true,
+          "C4": false
+        },
+        "effects": {
+          "E1": false,
+          "E3": true
+        },
+        "id": "K5"
+      },
+      {
+        "causes": {
+          "C3": true,
+          "C4": true
+        },
+        "effects": {
+          "E1": true,
+          "E3": false
+        },
+        "id": "K6"
+      }
+    ],
+    "effects": [
+      {
+        "id": "E1"
+      },
+      {
+        "id": "E2"
+      },
+      {
+        "id": "E3"
+      }
+    ]
+  },
+  "graphs": {
+    "calls": {
+      "defaultDirection": "tb",
+      "edges": [
+        {
+          "id": "c1",
+          "kind": "calls",
+          "source": "main",
+          "target": "load",
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "kind": "calls",
+          "source": "main",
+          "target": "summarize",
+          "weight": 1
+        },
+        {
+          "id": "c3",
+          "kind": "calls",
+          "source": "main",
+          "target": "render",
+          "weight": 1
+        },
+        {
+          "id": "c4",
+          "kind": "calls",
+          "source": "load",
+          "target": "read_rows",
+          "weight": 3
+        },
+        {
+          "id": "c5",
+          "kind": "calls",
+          "source": "read_rows",
+          "target": "split",
+          "weight": 900
+        },
+        {
+          "id": "c6",
+          "kind": "calls",
+          "source": "load",
+          "target": "validate",
+          "weight": 900
+        },
+        {
+          "id": "c7",
+          "kind": "calls",
+          "source": "validate",
+          "target": "log",
+          "weight": 14
+        },
+        {
+          "id": "c8",
+          "kind": "calls",
+          "source": "summarize",
+          "target": "walk",
+          "weight": 1
+        },
+        {
+          "id": "c9",
+          "kind": "calls",
+          "source": "walk",
+          "target": "visit",
+          "weight": 240
+        },
+        {
+          "id": "c10",
+          "kind": "calls",
+          "source": "visit",
+          "target": "walk",
+          "weight": 220
+        },
+        {
+          "id": "c11",
+          "kind": "calls",
+          "source": "visit",
+          "target": "visit",
+          "weight": 35
+        },
+        {
+          "id": "c12",
+          "kind": "calls",
+          "source": "visit",
+          "target": "format",
+          "weight": 60
+        },
+        {
+          "id": "c13",
+          "kind": "calls",
+          "source": "render",
+          "target": "format",
+          "weight": 40
+        },
+        {
+          "id": "c14",
+          "kind": "calls",
+          "source": "render",
+          "target": "log",
+          "weight": 3
+        }
+      ],
+      "nodes": [
+        {
+          "id": "main",
+          "kind": "function",
+          "label": "main",
+          "parentId": null,
+          "module": "app",
+          "params": [
+            {
+              "name": "argv",
+              "type": "str[]"
+            }
+          ],
+          "async": false,
+          "calls": 1
+        },
+        {
+          "id": "load",
+          "kind": "asyncFunction",
+          "label": "load",
+          "parentId": null,
+          "module": "ingest",
+          "params": [
+            {
+              "name": "path",
+              "type": "str"
+            },
+            {
+              "name": "strict",
+              "type": "bool"
+            }
+          ],
+          "async": true,
+          "calls": 1
+        },
+        {
+          "id": "read_rows",
+          "kind": "asyncFunction",
+          "label": "read_rows",
+          "parentId": null,
+          "module": "ingest",
+          "params": [
+            {
+              "name": "file",
+              "type": "File"
+            },
+            {
+              "name": "limit",
+              "type": "int"
+            }
+          ],
+          "async": true,
+          "calls": 3
+        },
+        {
+          "id": "split",
+          "kind": "function",
+          "label": "split",
+          "parentId": null,
+          "module": "util",
+          "params": [
+            {
+              "name": "line",
+              "type": "str"
+            },
+            {
+              "name": "sep",
+              "type": "char"
+            }
+          ],
+          "async": false,
+          "calls": 900
+        },
+        {
+          "id": "validate",
+          "kind": "function",
+          "label": "validate",
+          "parentId": null,
+          "module": "ingest",
+          "params": [
+            {
+              "name": "row",
+              "type": "Row"
+            }
+          ],
+          "async": false,
+          "calls": 900
+        },
+        {
+          "id": "summarize",
+          "kind": "function",
+          "label": "summarize",
+          "parentId": null,
+          "module": "analysis",
+          "params": [
+            {
+              "name": "rows",
+              "type": "Row[]"
+            }
+          ],
+          "async": false,
+          "calls": 1
+        },
+        {
+          "id": "walk",
+          "kind": "function",
+          "label": "walk",
+          "parentId": null,
+          "module": "analysis",
+          "params": [
+            {
+              "name": "node",
+              "type": "Node"
+            },
+            {
+              "name": "depth",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 221
+        },
+        {
+          "id": "visit",
+          "kind": "function",
+          "label": "visit",
+          "parentId": null,
+          "module": "analysis",
+          "params": [
+            {
+              "name": "node",
+              "type": "Node"
+            },
+            {
+              "name": "depth",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 275
+        },
+        {
+          "id": "render",
+          "kind": "asyncFunction",
+          "label": "render",
+          "parentId": null,
+          "module": "app",
+          "params": [
+            {
+              "name": "report",
+              "type": "Report"
+            },
+            {
+              "name": "style",
+              "type": "Style"
+            }
+          ],
+          "async": true,
+          "calls": 1
+        },
+        {
+          "id": "format",
+          "kind": "function",
+          "label": "format",
+          "parentId": null,
+          "module": "util",
+          "params": [
+            {
+              "name": "value",
+              "type": "num"
+            },
+            {
+              "name": "width",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 100
+        },
+        {
+          "id": "log",
+          "kind": "function",
+          "label": "log",
+          "parentId": null,
+          "module": "util",
+          "params": [
+            {
+              "name": "msg",
+              "type": "str"
+            },
+            {
+              "name": "level",
+              "type": "int"
+            }
+          ],
+          "async": false,
+          "calls": 17
+        }
+      ]
+    },
+    "cause-effect": {
+      "defaultDirection": "lr",
+      "edges": [
+        {
+          "id": "f:C1:O1",
+          "kind": "flow",
+          "source": "C1",
+          "target": "O1"
+        },
+        {
+          "id": "f:C2:O1",
+          "kind": "flow",
+          "source": "C2",
+          "target": "O1"
+        },
+        {
+          "id": "f:O1:E2",
+          "kind": "flow",
+          "source": "O1",
+          "target": "E2"
+        },
+        {
+          "id": "f:C3:A1",
+          "kind": "flow",
+          "source": "C3",
+          "target": "A1"
+        },
+        {
+          "id": "f:C4:A1",
+          "kind": "flow",
+          "source": "C4",
+          "target": "A1"
+        },
+        {
+          "id": "f:A1:E1",
+          "kind": "flow",
+          "source": "A1",
+          "target": "E1"
+        },
+        {
+          "id": "f:C4:N1",
+          "kind": "flow",
+          "source": "C4",
+          "target": "N1"
+        },
+        {
+          "id": "f:N1:A2",
+          "kind": "flow",
+          "source": "N1",
+          "target": "A2"
+        },
+        {
+          "id": "f:C3:A2",
+          "kind": "flow",
+          "source": "C3",
+          "target": "A2"
+        },
+        {
+          "id": "f:A2:E3",
+          "kind": "flow",
+          "source": "A2",
+          "target": "E3"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "C1",
+          "kind": "cause",
+          "label": "C1 Member",
+          "parentId": null
+        },
+        {
+          "id": "C2",
+          "kind": "cause",
+          "label": "C2 Order over 100",
+          "parentId": null
+        },
+        {
+          "id": "C3",
+          "kind": "cause",
+          "label": "C3 Coupon entered",
+          "parentId": null
+        },
+        {
+          "id": "C4",
+          "kind": "cause",
+          "label": "C4 Coupon valid",
+          "parentId": null
+        },
+        {
+          "id": "O1",
+          "kind": "gate",
+          "label": "OR",
+          "parentId": null,
+          "shape": "circle"
+        },
+        {
+          "id": "A1",
+          "kind": "gate",
+          "label": "AND",
+          "parentId": null,
+          "shape": "circle"
+        },
+        {
+          "id": "N1",
+          "kind": "gate",
+          "label": "NOT",
+          "parentId": null,
+          "shape": "circle"
+        },
+        {
+          "id": "A2",
+          "kind": "gate",
+          "label": "AND",
+          "parentId": null,
+          "shape": "circle"
+        },
+        {
+          "id": "E1",
+          "kind": "effect",
+          "label": "E1 Take coupon off",
+          "parentId": null
+        },
+        {
+          "id": "E2",
+          "kind": "effect",
+          "label": "E2 Ship free",
+          "parentId": null
+        },
+        {
+          "id": "E3",
+          "kind": "effect",
+          "label": "E3 Show coupon error",
+          "parentId": null
+        }
+      ]
+    },
+    "rules": {
+      "defaultDirection": "lr",
+      "edges": [
+        {
+          "id": "rd:r-tier:Customer.tier",
+          "kind": "reads",
+          "source": "Customer.tier",
+          "target": "r-tier"
+        },
+        {
+          "id": "wr:r-tier:Order.discount",
+          "kind": "writes",
+          "source": "r-tier",
+          "target": "Order.discount"
+        },
+        {
+          "id": "rd:r-promo:Order.code",
+          "kind": "reads",
+          "source": "Order.code",
+          "target": "r-promo"
+        },
+        {
+          "id": "wr:r-promo:Order.discount",
+          "kind": "writes",
+          "source": "r-promo",
+          "target": "Order.discount"
+        },
+        {
+          "id": "rd:r-total:Order.discount",
+          "kind": "reads",
+          "source": "Order.discount",
+          "target": "r-total"
+        },
+        {
+          "id": "rd:r-total:Order.lines",
+          "kind": "reads",
+          "source": "Order.lines",
+          "target": "r-total"
+        },
+        {
+          "id": "wr:r-total:Order.total",
+          "kind": "writes",
+          "source": "r-total",
+          "target": "Order.total"
+        },
+        {
+          "id": "rd:r-credit:Customer.credit",
+          "kind": "reads",
+          "source": "Customer.credit",
+          "target": "r-credit"
+        },
+        {
+          "id": "rd:r-credit:Order.total",
+          "kind": "reads",
+          "source": "Order.total",
+          "target": "r-credit"
+        },
+        {
+          "id": "wr:r-credit:Order.status",
+          "kind": "writes",
+          "source": "r-credit",
+          "target": "Order.status"
+        },
+        {
+          "id": "rd:r-ship:Order.total",
+          "kind": "reads",
+          "source": "Order.total",
+          "target": "r-ship"
+        },
+        {
+          "id": "wr:r-ship:Order.shipping",
+          "kind": "writes",
+          "source": "r-ship",
+          "target": "Order.shipping"
+        },
+        {
+          "id": "wr:r-stamp:Order.note",
+          "kind": "writes",
+          "source": "r-stamp",
+          "target": "Order.note"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "rules",
+          "kind": "ruleSet",
+          "label": "Pricing rules",
+          "parentId": null
+        },
+        {
+          "id": "r-tier",
+          "kind": "rule",
+          "label": "Tier discount",
+          "parentId": "rules"
+        },
+        {
+          "id": "r-promo",
+          "kind": "rule",
+          "label": "Promo code",
+          "parentId": "rules"
+        },
+        {
+          "id": "r-total",
+          "kind": "rule",
+          "label": "Order total",
+          "parentId": "rules"
+        },
+        {
+          "id": "r-credit",
+          "kind": "rule",
+          "label": "Credit check",
+          "parentId": "rules"
+        },
+        {
+          "id": "r-ship",
+          "kind": "rule",
+          "label": "Free shipping",
+          "parentId": "rules"
+        },
+        {
+          "id": "r-stamp",
+          "kind": "rule",
+          "label": "Stamp order",
+          "parentId": "rules"
+        },
+        {
+          "id": "obj:Customer",
+          "kind": "businessObject",
+          "label": "Customer",
+          "parentId": null
+        },
+        {
+          "id": "Customer.tier",
+          "kind": "field",
+          "label": "tier",
+          "parentId": "obj:Customer"
+        },
+        {
+          "id": "Customer.credit",
+          "kind": "field",
+          "label": "credit",
+          "parentId": "obj:Customer"
+        },
+        {
+          "id": "obj:Order",
+          "kind": "businessObject",
+          "label": "Order",
+          "parentId": null
+        },
+        {
+          "id": "Order.code",
+          "kind": "field",
+          "label": "code",
+          "parentId": "obj:Order"
+        },
+        {
+          "id": "Order.lines",
+          "kind": "field",
+          "label": "lines",
+          "parentId": "obj:Order"
+        },
+        {
+          "id": "Order.discount",
+          "kind": "field",
+          "label": "discount",
+          "parentId": "obj:Order"
+        },
+        {
+          "id": "Order.total",
+          "kind": "field",
+          "label": "total",
+          "parentId": "obj:Order"
+        },
+        {
+          "id": "Order.status",
+          "kind": "field",
+          "label": "status",
+          "parentId": "obj:Order"
+        },
+        {
+          "id": "Order.shipping",
+          "kind": "field",
+          "label": "shipping",
+          "parentId": "obj:Order"
+        },
+        {
+          "id": "Order.note",
+          "kind": "field",
+          "label": "note",
+          "parentId": "obj:Order"
+        }
+      ]
+    }
+  }
+}
