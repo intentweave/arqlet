@@ -258,14 +258,7 @@ pub(crate) fn draw(
     let mut placed_bars: Vec<Rect> = Vec::new();
     let grid = BoxGrid::new(&absolute);
     for (i, plan) in plans.iter().enumerate() {
-        let members: BTreeSet<&str> = plan.attached.iter().map(|(_, m, _)| m.as_str()).collect();
         let around_bus = ancestors(&plan.bus);
-        let blocks = |id: &str, extra: &BTreeSet<String>| {
-            !bus_set.contains(id)
-                && !members.contains(id)
-                && !around_bus.contains(id)
-                && !extra.contains(id)
-        };
         let bar_at = |across: f64| {
             if plan.horizontal {
                 Rect {
@@ -283,12 +276,16 @@ pub(crate) fn draw(
                 }
             }
         };
-        let none = BTreeSet::new();
+        // A bar keeps off every box but the bus's own and those around it, its own members included (#220: it took a lane
+        // over a member); it stops short of the ones on its line.
         let bar_free = |r: &Rect| {
             grid.near(r.x, r.y, r.x + r.width, r.y + r.height)
                 .into_iter()
                 .all(|k| {
-                    !overlaps(r, grid.rects[k as usize]) || !blocks(grid.ids[k as usize], &none)
+                    let id = grid.ids[k as usize];
+                    !overlaps(r, grid.rects[k as usize])
+                        || bus_set.contains(id)
+                        || around_bus.contains(id)
                 })
                 && placed_bars.iter().all(|b| !overlaps(r, b))
         };
@@ -362,13 +359,27 @@ pub(crate) fn draw(
                 if let Some(better) = tap_beside(&absolute[member], &bar, plan.horizontal, &clear)
                     .or_else(|| tap_around(&absolute[member], &bar, plan.horizontal, &clear))
                     .or_else(|| {
-                        let wide = grid.near(x0 - 241., y0 - 241., x1 + 241., y1 + 241.);
-                        tap_routed(
-                            &absolute[member],
-                            &bar,
-                            plan.horizontal,
-                            &obstacles_in(&wide),
-                        )
+                        let search = |pad: f64, bound: usize, guided: bool| {
+                            let wide = grid.near(
+                                x0 - pad - 1.,
+                                y0 - pad - 1.,
+                                x1 + pad + 1.,
+                                y1 + pad + 1.,
+                            );
+                            tap_routed(
+                                &absolute[member],
+                                &bar,
+                                plan.horizontal,
+                                &obstacles_in(&wide),
+                                pad,
+                                bound,
+                                guided,
+                            )
+                        };
+                        // The usual window; when its grid is too big or it holds no way, a wider one on a bigger grid
+                        // (#220: the member may be far from its bar, so a narrower window does not shrink the grid).
+                        search(ROUTE_PAD, ROUTE_CELLS, false)
+                            .or_else(|| search(ROUTE_PAD * 4., ROUTE_CELLS * 25, true))
                     })
                 {
                     points = better;
@@ -470,20 +481,27 @@ fn tap(member: &Rect, bar: &Rect, horizontal: bool) -> Vec<Point> {
     }
 }
 
-/// Whether two boxes overlap by more than half a unit.
+/// How deep a line or bar may run into a box and still count as touching it: none, as the metrics count it (#220; it was
+/// half a unit, so taps grazing a box by less were drawn and then counted as hits).
+const TOUCH: f64 = 1e-6;
+
+/// Whether two boxes overlap by more than `TOUCH`.
 fn overlaps(a: &Rect, b: &Rect) -> bool {
-    a.x + a.width > b.x + 0.5
-        && a.x < b.x + b.width - 0.5
-        && a.y + a.height > b.y + 0.5
-        && a.y < b.y + b.height - 0.5
+    a.x + a.width > b.x + TOUCH
+        && a.x < b.x + b.width - TOUCH
+        && a.y + a.height > b.y + TOUCH
+        && a.y < b.y + b.height - TOUCH
 }
 
-/// Whether a polyline of axis-parallel segments passes through a box (by more than half a unit).
+/// Whether a polyline of axis-parallel segments passes through a box (by more than `TOUCH`).
 fn path_hits(points: &[Point], b: &Rect) -> bool {
     points.windows(2).any(|w| {
         let (x0, x1) = (w[0].x.min(w[1].x), w[0].x.max(w[1].x));
         let (y0, y1) = (w[0].y.min(w[1].y), w[0].y.max(w[1].y));
-        x1 > b.x + 0.5 && x0 < b.x + b.width - 0.5 && y1 > b.y + 0.5 && y0 < b.y + b.height - 0.5
+        x1 > b.x + TOUCH
+            && x0 < b.x + b.width - TOUCH
+            && y1 > b.y + TOUCH
+            && y0 < b.y + b.height - TOUCH
     })
 }
 
@@ -603,6 +621,10 @@ fn tap_around(
     candidates.into_iter().find(|pts| clear(pts))
 }
 
+/// The window of a tap search around the member and the bar, in units, and the most cells of its grid.
+const ROUTE_PAD: f64 = 240.;
+const ROUTE_CELLS: usize = 40_000;
+
 /// A tap found by a search: the shortest orthogonal way (each bend costs as much as 24 units) on a grid of the edges of
 /// the boxes near the member and the bar, from the middle of a side of the member to the bar's face towards it, passing no
 /// box of `obstacles`, the member or the bar. `None` when there is none within the region around both.
@@ -611,6 +633,9 @@ fn tap_routed(
     bar: &Rect,
     horizontal: bool,
     obstacles: &[Rect],
+    pad: f64,
+    bound: usize,
+    guided: bool,
 ) -> Option<Vec<Point>> {
     const MARGIN: f64 = 6.;
     const BEND: f64 = 24.;
@@ -624,7 +649,6 @@ fn tap_routed(
     let above = (mc0 + mc1) / 2. < (bc0 + bc1) / 2.;
     let meet = if above { bc0 } else { bc1 };
     // The region: around the member and the nearest stretch of the bar (not the whole bar, which may be long).
-    let pad = 240.;
     let near = ((ma0 + ma1) / 2.).clamp(ba0, ba1);
     let (ra0, ra1) = (ma0.min(near) - pad, ma1.max(near) + pad);
     let (rc0, rc1) = (mc0.min(bc0) - pad, mc1.max(bc1) + pad);
@@ -650,28 +674,43 @@ fn tap_routed(
         .filter(|c| *c >= rc0 && *c <= rc1)
         .collect();
     a_lines.stable_sort_by(f64::total_cmp);
-    a_lines.dedup_by(|x, y| (*x - *y).abs() < 0.5);
+    a_lines.dedup_by(|x, y| (*x - *y).abs() < TOUCH);
     c_lines.stable_sort_by(f64::total_cmp);
-    c_lines.dedup_by(|x, y| (*x - *y).abs() < 0.5);
-    if a_lines.len() * c_lines.len() > 40_000 {
+    c_lines.dedup_by(|x, y| (*x - *y).abs() < TOUCH);
+    if a_lines.len() * c_lines.len() > bound {
         return None;
     }
-    // A segment is open when its inside meets no wall's inside (a point on a face, as the start and the goal, is open).
-    let open = |p: (f64, f64), q: (f64, f64)| {
-        let (a0, a1) = (p.0.min(q.0), p.0.max(q.0));
-        let (c0, c1) = (p.1.min(q.1), p.1.max(q.1));
-        walls.iter().all(|&(wa0, wa1, wc0, wc1)| {
-            !(a1 > wa0 + 0.5 && a0 < wa1 - 0.5 && c1 > wc0 + 0.5 && c0 < wc1 - 0.5)
-                || (a1 - a0 < 1e-9 && (a0 <= wa0 + 0.5 || a0 >= wa1 - 0.5))
-                || (c1 - c0 < 1e-9 && (c0 <= wc0 + 0.5 || c0 >= wc1 - 0.5))
-        })
-    };
     let na = a_lines.len();
     let nc = c_lines.len();
+    // A segment between neighbouring lines is closed when its inside meets a wall's inside (a point on a face, as the
+    // start and the goal, is open): per wall the lines inside it, marked once ([0] along a, [1] along c).
+    let mut closed = vec![[false; 2]; na * nc];
+    let first_gt = |lines: &[f64], v: f64| lines.partition_point(|&x| x <= v);
+    let first_ge = |lines: &[f64], v: f64| lines.partition_point(|&x| x < v);
+    for &(wa0, wa1, wc0, wc1) in &walls {
+        let (i0, i1) = (
+            first_gt(&a_lines, wa0 + TOUCH),
+            first_ge(&a_lines, wa1 - TOUCH),
+        );
+        let (j0, j1) = (
+            first_gt(&c_lines, wc0 + TOUCH),
+            first_ge(&c_lines, wc1 - TOUCH),
+        );
+        for i in i0.saturating_sub(1)..i1.min(na - 1) {
+            for j in j0..j1 {
+                closed[i * nc + j][0] = true;
+            }
+        }
+        for i in i0..i1 {
+            for j in j0.saturating_sub(1)..j1.min(nc - 1) {
+                closed[i * nc + j][1] = true;
+            }
+        }
+    }
     let at = |i: usize, j: usize| (a_lines[i], c_lines[j]);
     // Starts: the middle of every side of the member, on the grid.
-    let ia = |v: f64| a_lines.iter().position(|x| (x - v).abs() < 0.5);
-    let ic = |v: f64| c_lines.iter().position(|x| (x - v).abs() < 0.5);
+    let ia = |v: f64| a_lines.iter().position(|x| (x - v).abs() < TOUCH);
+    let ic = |v: f64| c_lines.iter().position(|x| (x - v).abs() < TOUCH);
     let mid_a = (ma0 + ma1) / 2.;
     let mid_c = (mc0 + mc1) / 2.;
     // A start lies just outside the member (a margin off its side), reached by a stub from the side.
@@ -685,7 +724,15 @@ fn tap_routed(
     .filter_map(|(i, j, side)| Some(((i?, j?), side)))
     .collect();
     let jm = ic(meet)?;
-    // Dijkstra over (cell, direction: 0 along, 1 across).
+    // Dijkstra over (cell, direction: 0 along, 1 across); `guided`: A* with the distance across to the bar's face (no
+    // way is shorter), which a wide window needs (#220) and which may break ties otherwise than Dijkstra does.
+    let h = |j: usize| {
+        if guided {
+            (c_lines[j] - c_lines[jm]).abs()
+        } else {
+            0.
+        }
+    };
     let idx = |i: usize, j: usize, d: usize| (i * nc + j) * 2 + d;
     let mut dist = vec![f64::INFINITY; na * nc * 2];
     let mut prev: Vec<Option<usize>> = vec![None; na * nc * 2];
@@ -707,23 +754,24 @@ fn tap_routed(
         for d in 0..2 {
             let k = idx(i, j, d);
             dist[k] = 0.;
-            heap.push(Item(0., k));
+            heap.push(Item(h(j), k));
         }
     }
     let mut goal = None;
-    while let Some(Item(cost, k)) = heap.pop() {
-        if cost > dist[k] {
-            continue;
-        }
+    while let Some(Item(f, k)) = heap.pop() {
         let d = k % 2;
         let cell = k / 2;
         let (i, j) = (cell / nc, cell % nc);
+        let cost = f - h(j);
+        if cost > dist[k] + if guided { 1e-9 } else { 0. } {
+            continue;
+        }
         if j == jm && a_lines[i] >= ba0 + CLEARANCE / 2. && a_lines[i] <= ba1 - CLEARANCE / 2. {
             goal = Some(k);
             break;
         }
         let mut step = |ni: usize, nj: usize, nd: usize| {
-            if !open(at(i, j), at(ni, nj)) {
+            if closed[i.min(ni) * nc + j.min(nj)][nd] {
                 return;
             }
             let (p, q) = (at(i, j), at(ni, nj));
@@ -732,7 +780,7 @@ fn tap_routed(
             if c < dist[nk] {
                 dist[nk] = c;
                 prev[nk] = Some(k);
-                heap.push(Item(c, nk));
+                heap.push(Item(c + h(nj), nk));
             }
         };
         if i > 0 {
@@ -1714,10 +1762,10 @@ pub(crate) fn bars_to_lines(snapshot: &mut Snapshot, heads: &BTreeMap<String, St
             let hit = route.points.windows(2).any(|w| {
                 let (x0, x1) = (w[0].x.min(w[1].x), w[0].x.max(w[1].x));
                 let (y0, y1) = (w[0].y.min(w[1].y), w[0].y.max(w[1].y));
-                x1 > r.x + 0.5
-                    && x0 < r.x + r.width - 0.5
-                    && y1 > r.y + 0.5
-                    && y0 < r.y + r.height - 0.5
+                x1 > r.x + TOUCH
+                    && x0 < r.x + r.width - TOUCH
+                    && y1 > r.y + TOUCH
+                    && y0 < r.y + r.height - TOUCH
             });
             if hit {
                 found.push(arqlet_model::RouteConflict {
