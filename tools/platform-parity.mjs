@@ -581,6 +581,29 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['orientation patch makes the block a container', {op: 'patch', ...on({patch: {nodes: [{id: 'k', kind: 'block', label: 'k', parentId: 'b'}]}})}],
     ['orientation shape change to a circle', {op: 'shape', ...on({nodeId: 'b', shape: 'circle'})}]);
 }
+// Names outside the box (#1138, provisional): blocks with a name below the box, one on the side a rotation gives, a refusal by
+// name (a declared port on the name's side), and names of nodes a toggle shows later; natively and in WASM the same.
+{
+  const node = (id, parentId) => ({id, kind: 'block', label: id, ...(parentId ? {parentId} : {})});
+  const port = (id, nodeId, side) => ({id, nodeId, side, offset: 0.5});
+  const graph = {nodes: [node('g'), node('a', 'g'), node('b', 'g'), node('c', 'g'), node('d')],
+    edges: [{id: 'ab', kind: 'wire', source: 'a', target: 'b'}, {id: 'ac', kind: 'wire', source: 'a', target: 'c'}, {id: 'bc', kind: 'wire', source: 'b', target: 'c'}, {id: 'cd', kind: 'wire', source: 'c', target: 'd'}],
+    ports: ['a', 'b', 'c', 'd'].flatMap(id => [port(`${id}.in`, id, 'left'), port(`${id}.out`, id, 'right')]),
+    edgePorts: [['ab', 'a', 'b'], ['ac', 'a', 'c'], ['bc', 'b', 'c'], ['cd', 'c', 'd']].map(([edgeId, s, t]) => ({edgeId, sourcePort: `${s}.out`, targetPort: `${t}.in`}))};
+  const name = (text, width, placement) => ({text, width, height: 16, ...(placement ? {placement} : {})});
+  const options = {nodeSizes: {a: {width: 80, height: 50}, b: {width: 80, height: 50}, c: {width: 80, height: 50}, d: {width: 80, height: 50}},
+    nodeNames: {a: name('Gain', 40), b: name('Integrator long name', 120), c: name('Sum', 30), d: name('Out', 24)},
+    appearance: {showPorts: true, declaredPorts: true}};
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const opened = run({op: 'import', graph, limit: 100, options}).snapshot;
+  const on = rest => ({snapshot: opened, expectedRevision: opened.revision, expectedLayoutVersion: opened.layoutVersion, ...rest});
+  requests.push(['import outside names', {op: 'import', graph, limit: 100, options}],
+    ['import outside names by orientation', {op: 'import', graph, limit: 100, options: {...options, nodeOrientation: {b: {rotate: 90}, c: {mirror: true}}, nodeNames: {...options.nodeNames, b: name('Integrator', 70, 'orientation'), c: name('Sum', 30, 'orientation')}}}],
+    ['outside name on the side of a port refused', {op: 'import', graph, limit: 100, options: {...options, nodeOrientation: {a: {rotate: 90}}, nodeNames: {a: name('Gain', 40)}}}],
+    ['outside name of a container refused', {op: 'import', graph, limit: 100, options: {nodeNames: {g: name('Group', 40)}}}],
+    ['outside names after a toggle', {op: 'toggle', ...on({nodeId: 'g'})}],
+    ['outside names configure', {op: 'configure', ...on({options: {nodeNames: {a: name('Gain', 40), c: name('Sum two', 50)}}})}]);
+}
 // Sizes of nodes the view does not show (#966, provisional): `nodeText` and `nodeRows` of nodes inside a closed container size
 // their boxes when `toggle`, `reveal` or expanding all shows them; natively and in WASM the same.
 {

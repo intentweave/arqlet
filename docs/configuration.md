@@ -397,6 +397,27 @@ as hollow dots with the label placed beside them. `@arqlet/viewer/measure.js` me
 `measureLabels({edges, ports, nodes})`, which returns `{edgeLabels, portLabels, nodeText}` to pass as options. The engine never
 measures; it reads only the sizes it is given.
 
+### Names outside the box
+
+Provisional (#1138, opt-in, omitted by default). Block diagrams write a block's name below the block. `options.nodeNames` maps the
+IDs of leaf nodes to `{text, width, height, placement}` (`text` of one or more lines separated by `\n`; `width` and `height` the
+host's measured size, above 0 and up to 10,000; `placement` `"below"` (the default, omitted) or `"orientation"`). The layout places
+the node with its footprint, the box and its name (`NAME_GAP` = 4 units between): the ranks, the neighbours and the routes keep the
+name free as they keep the box free. The box keeps its size (`nodeSizes`, else the default box; 90 or 270 swap the default) and its
+declared ports keep their sides and offsets on the box, not on the footprint. The name lies centred against the footprint's edge on
+its side: below the box (`below`), or on the side `nodeOrientation` turns the block's own bottom to (`orientation`: mirror, then
+clockwise rotation, as for ports; the same as `below` for a block not turned). A name wider than the box makes the footprint as
+wide as the name (a name beside the box: as high).
+
+The scene gives the node's own box in `nodes[].bounds` and lists the name in `labels` as `{id: <node id>, kind: "name", text,
+bounds}` (absolute bounds), which the viewer draws centred without a box of its own. A route that runs through a name is reported
+in `routingIssues` and `routeConflicts` (`Edge e passes through the name of node n`); the layout keeps them at 0 where a line can
+go around. Refused by name (import, `configure`, `patch`, `shape`): a node the graph lacks, a container, a shape other than a
+rectangle, a node with `nodeRows`, `nodeText` or a collapsed size, a size out of range, and a declared port on the side the name
+takes (in the scene's frame, after `nodeOrientation`). Ports the edges do not declare are placed on the box as always. Removing a
+node drops its entry; the name works for nodes shown later (`toggle`, `reveal`) because it lives in the options. Not for the
+separate-containers pipeline (it falls back). `boxes` of a snapshot hold the footprints; the scene's `nodes[].bounds` the boxes.
+
 Explicitly bound edges are excluded from complete bundling, preserving their
 individual port contracts. Default automatic parallel edges may still bundle.
 

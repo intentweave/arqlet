@@ -20,6 +20,8 @@ pub(crate) fn turn_ports(view: &mut Graph, options: &LayoutOptions) {
 /// Refuses, by name, what the orientation cannot follow: an id the graph lacks, a rotation other than 0, 90, 180, 270, a
 /// container, a circle, a node with bus taps, and a node with a port bound to a row or with forwards.
 pub(crate) fn check(whole: &Graph, options: &LayoutOptions) -> Result<(), String> {
+    // Provisional (#1138): the names outside boxes are checked where the orientation is (they follow it).
+    crate::names::check(whole, options)?;
     if options.node_orientation.is_empty() {
         return Ok(());
     }

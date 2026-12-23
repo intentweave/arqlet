@@ -297,6 +297,8 @@ mod organic_start;
 mod organic_warm_start;
 #[path = "orientation.rs"]
 mod orientation;
+#[path = "outside_names.rs"]
+mod outside_names;
 #[path = "overlaps.rs"]
 mod overlaps;
 #[path = "overlay_1078.rs"]

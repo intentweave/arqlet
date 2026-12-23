@@ -597,14 +597,20 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         .filter(|keep| !keep.is_empty());
     let mut positions: BTreeMap<&str, Rect> = BTreeMap::new();
     let mut nodes = Vec::with_capacity(graph.nodes.len());
+    // Provisional (#1138): a node with a name outside its box is placed (and `positions` hold it) with its footprint; the
+    // scene's node is the box inside it.
+    let names = arqlet_model::NameLayout::of(&snapshot.options);
     for node in &graph.nodes {
-        let bounds = absolute(
+        let mut bounds = absolute(
             &node.id,
             &by_id,
             snapshot,
             &mut positions,
             &mut BTreeSet::new(),
         )?;
+        if let Some(frame) = names.as_ref().and_then(|n| n.frame(&node.id, &bounds)) {
+            bounds = frame.node;
+        }
         let rows = node_rows(snapshot, &node.id, &bounds);
         nodes.push(SceneNode {
             node: node.clone(),

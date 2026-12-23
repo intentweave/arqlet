@@ -4,7 +4,7 @@ import type { Rect } from "./Rect";
 
 export type PlacedLabel = { id: string,
 /**
- * `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box.
+ * `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box, or (#1138) `name`: the name of a node outside its box (`LayoutOptions::node_names`).
  */
 kind: string, text: string, bounds: Rect,
 /**

@@ -888,11 +888,10 @@ fn complete_within(
         }
         constructed = built_routes.len();
         if !affected.is_empty() {
-            let seeds: Vec<Route> =
-                crate::route_from_ports(graph, &new, &ports_now, options.self_loop_clearance)
-                    .into_iter()
-                    .filter(|r| affected.contains(&r.id))
-                    .collect();
+            let seeds: Vec<Route> = crate::route_from_ports(graph, &new, &ports_now, options)
+                .into_iter()
+                .filter(|r| affected.contains(&r.id))
+                .collect();
             repaired = seeds.len();
             repaired_ids.extend(seeds.iter().map(|r| r.id.clone()));
             let fixed: Vec<Route> = kept.iter().chain(built_routes.iter()).cloned().collect();
@@ -938,11 +937,10 @@ fn complete_within(
         .map(|r| r.id.clone())
         .collect();
     if !failing.is_empty() {
-        let seeds: Vec<Route> =
-            crate::route_from_ports(graph, &new, &ports_now, options.self_loop_clearance)
-                .into_iter()
-                .filter(|r| failing.contains(&r.id))
-                .collect();
+        let seeds: Vec<Route> = crate::route_from_ports(graph, &new, &ports_now, options)
+            .into_iter()
+            .filter(|r| failing.contains(&r.id))
+            .collect();
         let others: Vec<Route> = routes
             .iter()
             .filter(|r| !failing.contains(&r.id))
@@ -2524,6 +2522,7 @@ fn patch_in_place_with(
     let sub = reduced_graph(graph, &changed);
     let context = ports::PortContext::new(&sub)
         .with_flow_sides(options.layered_construction)
+        .with_names(options)
         .with_loop_space(options.loop_space)
         .with_grid_cells(&previous.organic_grids);
     let mut lanes = crate::layered_plan::port_lanes(&plans, &sub, &absolute_all(&sub, &boxes));

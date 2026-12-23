@@ -3691,6 +3691,14 @@ pub struct LayoutOptions {
     /// Omitted when empty, so default output does not change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_orientation: BTreeMap<String, NodeOrientation>,
+    /// Provisional (#1138): the name of a block outside its box, per leaf node: the host's text with the size it measured
+    /// (`NodeName`). The layout reserves the room next to the box (below it, or on the side the node's orientation gives), so
+    /// that spacing and routes keep the name free like the box; the box and its declared ports keep their size and offsets. The
+    /// scene lists the name as a label of kind `name` and gives the box's own bounds. Refused by name for a node the graph lacks,
+    /// a container, a shape other than a rectangle, a node with rows, text or a collapsed size, and a declared port on the
+    /// side the name takes. Omitted when empty, so default output does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_names: BTreeMap<String, NodeName>,
     /// Provisional (#967, off): with `nodeOrientation`, an edge into a declared port on the trailing side of the flow (or out of
     /// one on the leading side) is ranked as a back edge. Without it only the port sides and the box turn. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -4832,6 +4840,7 @@ impl Default for LayoutOptions {
             node_rows: BTreeMap::new(),
             node_text: BTreeMap::new(),
             node_orientation: BTreeMap::new(),
+            node_names: BTreeMap::new(),
             orientation_back_edges: false,
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
@@ -5589,6 +5598,191 @@ impl NodeOrientation {
     }
 }
 
+/// Provisional (#1138): where a node's name (`LayoutOptions::node_names`) lies in relation to its box.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum NamePlacement {
+    /// Below the box in the scene.
+    #[default]
+    Below,
+    /// Below the box in the block's own frame: on the side `nodeOrientation` turns the bottom to (mirror, then clockwise
+    /// rotation); the same as `below` for a block that is not turned.
+    Orientation,
+}
+
+impl NamePlacement {
+    pub fn is_default(&self) -> bool {
+        *self == NamePlacement::Below
+    }
+}
+
+/// Provisional (#1138): the name of a block outside its box: the text (lines separated by `\n`), the size the host measured for
+/// all of it, and where it lies. The engine reads no font.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeName {
+    pub text: String,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default, skip_serializing_if = "NamePlacement::is_default")]
+    pub placement: NamePlacement,
+}
+
+/// Provisional (#1138): the room between a box and its name, in layout units.
+pub const NAME_GAP: f64 = 4.;
+
+/// Provisional (#1138): the box of a node with an outside name and the rectangle of its name, in the frame of the node's
+/// footprint (`NameLayout::frame`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameFrame {
+    pub node: Rect,
+    pub label: Rect,
+    pub side: PortSide,
+}
+
+/// Provisional (#1138): what turns a footprint (the rectangle the layout places for a node with an outside name: the box and its
+/// name) into the box and the name. Pure of the options it reads (`nodeNames`, `nodeSizes`, `nodeOrientation`), so the layout,
+/// the ports and the scene agree without a record of their own.
+#[derive(Clone, Debug)]
+pub struct NameLayout {
+    names: BTreeMap<String, NodeName>,
+    sizes: BTreeMap<String, NodeSize>,
+    orientation: BTreeMap<String, NodeOrientation>,
+}
+
+/// The size of a leaf box without a name, as the layout takes it: the measured size, else the default, turned with a block
+/// turned by 90 or 270.
+const DEFAULT_LEAF: (f64, f64) = (180., 54.);
+
+impl NameLayout {
+    /// `None` when the options give no names.
+    pub fn of(options: &LayoutOptions) -> Option<Self> {
+        (!options.node_names.is_empty()).then(|| Self {
+            names: options.node_names.clone(),
+            sizes: options.node_sizes.clone(),
+            orientation: options.node_orientation.clone(),
+        })
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.names.contains_key(id)
+    }
+
+    /// The side of the box the name of `id` lies on.
+    pub fn side(&self, id: &str) -> Option<PortSide> {
+        let name = self.names.get(id)?;
+        Some(match name.placement {
+            NamePlacement::Below => PortSide::Bottom,
+            NamePlacement::Orientation => self
+                .orientation
+                .get(id)
+                .map_or(PortSide::Bottom, |o| o.turn(PortSide::Bottom, 0.5).0),
+        })
+    }
+
+    /// The box's own size (without the name) of a leaf the layout did not size otherwise.
+    fn base(&self, id: &str) -> (f64, f64) {
+        match self.sizes.get(id) {
+            Some(size) => (size.width, size.height),
+            None => {
+                let (w, h) = DEFAULT_LEAF;
+                if self.orientation.get(id).is_some_and(|o| o.swaps()) {
+                    (h, w)
+                } else {
+                    (w, h)
+                }
+            }
+        }
+    }
+
+    /// The size of the footprint of `id` for a box of `(width, height)`: the box and its name with `NAME_GAP` between.
+    pub fn grow(&self, id: &str, (width, height): (f64, f64)) -> Option<(f64, f64)> {
+        let name = self.names.get(id)?;
+        Some(match self.side(id)? {
+            PortSide::Top | PortSide::Bottom => {
+                (width.max(name.width), height + NAME_GAP + name.height)
+            }
+            PortSide::Left | PortSide::Right => {
+                (width + NAME_GAP + name.width, height.max(name.height))
+            }
+        })
+    }
+
+    /// The box and the name inside the footprint `footprint` of `id`: the box on the side away from the name (centred across
+    /// it), the name against the footprint's edge on its side (centred along it).
+    pub fn frame(&self, id: &str, footprint: &Rect) -> Option<NameFrame> {
+        let name = self.names.get(id)?;
+        let side = self.side(id)?;
+        let (base_w, base_h) = self.base(id);
+        let f = footprint;
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let (node, label) = match side {
+            PortSide::Top | PortSide::Bottom => {
+                let h = f.height - NAME_GAP - name.height;
+                let w = if f.width > name.width + 1e-9 {
+                    f.width
+                } else {
+                    base_w.min(f.width)
+                };
+                let below = side == PortSide::Bottom;
+                (
+                    rect(
+                        f.x + (f.width - w) / 2.,
+                        if below { f.y } else { f.y + f.height - h },
+                        w,
+                        h,
+                    ),
+                    rect(
+                        f.x + (f.width - name.width) / 2.,
+                        if below {
+                            f.y + f.height - name.height
+                        } else {
+                            f.y
+                        },
+                        name.width,
+                        name.height,
+                    ),
+                )
+            }
+            PortSide::Left | PortSide::Right => {
+                let w = f.width - NAME_GAP - name.width;
+                let h = if f.height > name.height + 1e-9 {
+                    f.height
+                } else {
+                    base_h.min(f.height)
+                };
+                let right = side == PortSide::Right;
+                (
+                    rect(
+                        if right { f.x } else { f.x + f.width - w },
+                        f.y + (f.height - h) / 2.,
+                        w,
+                        h,
+                    ),
+                    rect(
+                        if right {
+                            f.x + f.width - name.width
+                        } else {
+                            f.x
+                        },
+                        f.y + (f.height - name.height) / 2.,
+                        name.width,
+                        name.height,
+                    ),
+                )
+            }
+        };
+        Some(NameFrame { node, label, side })
+    }
+}
+
 /// Measured text rectangle. Hosts may supply exact font measurements.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -5724,7 +5918,7 @@ pub struct CorridorGap {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlacedLabel {
     pub id: String,
-    /// `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box.
+    /// `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box, or (#1138) `name`: the name of a node outside its box (`LayoutOptions::node_names`).
     pub kind: String,
     pub text: String,
     pub bounds: Rect,

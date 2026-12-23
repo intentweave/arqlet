@@ -432,6 +432,8 @@ if(onPin&&n.kind!=='attribute')g.append(glyph?pinControl(n,glyph.cx+glyph.r,glyp
   const r=label.bounds,lines=String(label.text).split('\n');
   // The text of a node (#772) lies in the node's box, which the engine made large enough: no box of its own, every line drawn whole.
   const node=label.kind==='node';
+  // The name of a block outside its box (#1138): drawn where the engine kept the room free, centred, without a box of its own.
+  if(label.kind==='name'){const t=element('text',{'text-anchor':'middle','dominant-baseline':'middle',fill:T.text,'font-size':12,'pointer-events':'none',class:'lw-node-name','data-label-id':label.id});lines.forEach((line,i)=>t.append(element('tspan',{x:r.x+r.width/2,y:r.y+r.height/2+(i-(lines.length-1)/2)*15},line)));svg.append(t);continue;}
   // An edge label that asks for an anchor is tied to the route by a leader from the anchor to the nearest point of the label's box.
   if(label.anchor){const ax=Math.min(Math.max(label.anchor.x,r.x),r.x+r.width),ay=Math.min(Math.max(label.anchor.y,r.y),r.y+r.height);svg.append(element('line',{x1:label.anchor.x,y1:label.anchor.y,x2:ax,y2:ay,stroke:T.labelText,'stroke-width':.75,'stroke-dasharray':'2 2',opacity:.6,'pointer-events':'none',class:'lw-label-leader','data-label-id':label.id}));}
   if(!node){const box=element('rect',{...r,rx:3,fill:T.labelFill,'pointer-events':onLabelDragStart?'all':'none','data-label-id':label.id,...(onLabelDragStart?{style:'cursor:grab'}:{})});if(onLabelDragStart)box.onpointerdown=e=>{e.stopPropagation();onLabelDragStart(label,e);};svg.append(box);}

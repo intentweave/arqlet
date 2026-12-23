@@ -46,6 +46,7 @@ mod lens_render;
 mod lens_state;
 pub(crate) mod lookup;
 pub mod memory;
+mod names;
 mod orientation;
 pub mod overlay_view;
 pub mod overview;
