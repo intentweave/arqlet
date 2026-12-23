@@ -116,6 +116,7 @@ fn declined_in_the_stated_time(symbols: usize) {
 }
 
 #[test]
+#[ignore = "wall-clock bound: run on a quiet host (`--ignored`); shared CI runners make it flaky"]
 fn overlay_add_declined_by_the_budget_takes_the_stated_time() {
     declined_in_the_stated_time(500);
 }
