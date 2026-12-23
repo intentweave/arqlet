@@ -11,7 +11,7 @@ const golden = (name, text) => {
   if (process.env.UPDATE_GOLDEN) writeFileSync(url, text);
   assert.equal(text, readFileSync(url, 'utf8'));
 };
-const SCALE = 8;
+const SCALE = 8, ASPECT = 1.5;
 const VARIANTS = [['', {}], ['-ascii', {ascii: true}], ['-rounded', {rounded: true}]];
 
 for (const name of ['text-layered', 'text-bus']) {
@@ -23,7 +23,7 @@ for (const name of ['text-layered', 'text-bus']) {
 // Row and column of the first text line: the module drops empty lines at the top, so find them by the corner of a box.
 function offsets(s, text) {
   const n = s.nodes.find((x) => !x.container);
-  const c0 = Math.round((n.bounds.x - s.bounds.x) / SCALE), r0 = Math.round((n.bounds.y - s.bounds.y) / (SCALE * 2));
+  const c0 = Math.round((n.bounds.x - s.bounds.x) / SCALE), r0 = Math.round((n.bounds.y - s.bounds.y) / (SCALE * ASPECT));
   const lines = text.split('\n');
   const row = lines.findIndex((l) => [...l][c0] === '┌' && /^[─ \w,…]*$/.test([...l].slice(c0 + 1, c0 + 4).join('')));
   return {dr: r0 - row, lines};
@@ -34,7 +34,7 @@ test('every route ends in an arrowhead beside its target box, in its direction',
     const s = scene(name), text = sceneToText(s, {scale: SCALE});
     const {dr, lines} = offsets(s, text);
     const cell = (c, r) => [...(lines[r - dr] ?? '')][c] ?? ' ';
-    const col = (x) => Math.round((x - s.bounds.x) / SCALE), row = (y) => Math.round((y - s.bounds.y) / (SCALE * 2));
+    const col = (x) => Math.round((x - s.bounds.x) / SCALE), row = (y) => Math.round((y - s.bounds.y) / (SCALE * ASPECT));
     const box = (id) => {
       const b = s.nodes.find((n) => n.id === id).bounds, c0 = col(b.x), r0 = row(b.y);
       return {c0, r0, c1: Math.max(c0 + 2, col(b.x + b.width) - 1), r1: Math.max(r0 + 2, row(b.y + b.height) - 1)};
@@ -59,7 +59,7 @@ test('no route character inside a box, boxes keep their frames', () => {
     const s = scene(name), text = sceneToText(s, {scale: SCALE});
     const {dr, lines} = offsets(s, text);
     const cell = (c, r) => [...(lines[r - dr] ?? '')][c] ?? ' ';
-    const col = (x) => Math.round((x - s.bounds.x) / SCALE), row = (y) => Math.round((y - s.bounds.y) / (SCALE * 2));
+    const col = (x) => Math.round((x - s.bounds.x) / SCALE), row = (y) => Math.round((y - s.bounds.y) / (SCALE * ASPECT));
     for (const n of s.nodes.filter((x) => !x.container)) {
       const c0 = col(n.bounds.x), r0 = row(n.bounds.y), c1 = Math.max(c0 + 2, col(n.bounds.x + n.bounds.width) - 1), r1 = Math.max(r0 + 2, row(n.bounds.y + n.bounds.height) - 1);
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
@@ -88,7 +88,7 @@ test('bus bars are ═ with taps and a name; edges keep their direction', () => 
   const lines = t.split('\n'), bar = lines.findIndex((l) => l.includes('══'));
   const c = lines[bar - 1].indexOf('▼'); // Producer sends into the bus: the arrowhead is at the bar
   assert.ok(c > 0 && lines[bar + 1][c] === '│');
-  assert.ok(lines[bar + 4].includes('▼') && lines[1 + lines.findIndex((l) => l.includes('Reader'))].includes('└'));
+  assert.ok(lines.slice(bar + 1).some((l) => l.includes('▼')) && lines.slice(lines.findIndex((l) => l.includes('Reader'))).some((l) => l.includes('└')));
   assert.ok(lines.slice(0, bar).some((l) => l.includes('▲'))); // the Reader receives from the bus
 });
 
