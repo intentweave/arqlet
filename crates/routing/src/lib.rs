@@ -3097,7 +3097,7 @@ fn grid_route_search(
     // #203: with `sparse_grid`, the sparse grid of the whole view (`sparse_lines`) is searched first: it has a fraction of
     // the lines and holds a way between the stubs whenever the rectangles leave one. Where it finds none (a disc's free
     // corner may need a line it does not have) or is over its own limit, the windows are searched as without it.
-    if params.sparse_grid {
+    let sparse = |counters: &mut channel::SearchCounters| -> Option<Route> {
         // The repair also keeps the clearance round the boxes, so a route can be repaired that runs through no drawn box.
         // Only one that does (the obstacles of the other nodes without their clearance) gets the last means of the sparse
         // grid: a stub shorter than the gap at its port, and a line in every channel of no width (boxes that touch, which
@@ -3143,6 +3143,12 @@ fn grid_route_search(
                 }
             }
         }
+        None
+    };
+    if params.sparse_grid {
+        if let Some(found) = sparse(counters) {
+            return Some(found);
+        }
     }
     // The whole view gives more grid lines than the search can hold. Before the route is given up, the lines are taken only from
     // the obstacles near it, in windows that grow (the freedom of a step is still tested against every obstacle, so a route found
@@ -3165,7 +3171,14 @@ fn grid_route_search(
             return Some(found);
         }
     }
-    None
+    // Provisional (#1146): a route the windows found no way for gets the sparse grid as a last means, as with the option it
+    // gets it first. Without this, such a route kept its shape through the boxes (organic areas with containers above about
+    // 100 nodes). Routes the windows found a way for are unchanged.
+    if params.sparse_grid {
+        None
+    } else {
+        sparse(counters)
+    }
 }
 
 /// The most grid cells the repair search holds for one route.
@@ -3705,7 +3718,8 @@ mod tests {
             .all(|w| horizontal(&w[0], &w[1]) || vertical(&w[0], &w[1])));
     }
 
-    /// #203: over the limit, a way that leaves the windows around the route is found only with the sparse grid.
+    /// #203: over the limit, a way that leaves the windows around the route is found only with the sparse grid (first with the
+    /// option, as the last means without it, #1146).
     #[test]
     fn the_sparse_grid_finds_a_way_the_windows_do_not_reach() {
         // A wall between the two ends that reaches 4,000 units to both sides, farther than the widest window, built of
@@ -3719,8 +3733,10 @@ mod tests {
         let obstacles: Vec<&Outline> = outlines.iter().collect();
         let original = r(&[(10., 5.), (16., 5.), (94., 5.), (100., 5.)]);
         let mut counters = channel::SearchCounters::default();
-        let without = grid_route(&original, &obstacles, &[], Params::default(), &mut counters);
-        assert!(without.is_none());
+        // Without the option the sparse grid is the last means (#1146): the same way, after the windows found none.
+        let mut last = channel::SearchCounters::default();
+        let without = grid_route(&original, &obstacles, &[], Params::default(), &mut last);
+        assert_eq!((last.sparse_grids, last.windowed_grids), (1, 0));
         let params = Params {
             sparse_grid: true,
             ..Params::default()
@@ -3728,6 +3744,7 @@ mod tests {
         let found = grid_route(&original, &obstacles, &[], params, &mut counters)
             .expect("a way round the wall");
         assert_eq!((counters.sparse_grids, counters.windowed_grids), (1, 0));
+        assert_eq!(without.map(|r| r.points), Some(found.points.clone()));
         orthogonal_and_free(&found, &obstacles);
         assert_eq!(found.points.first(), original.points.first());
         assert_eq!(found.points.last(), original.points.last());
@@ -3823,7 +3840,7 @@ mod tests {
     }
 
     /// #203: a port closer to a neighbour's clearance than the shortest stub still leaves it, by a stub shorter than the
-    /// gap; without the option the route is not repaired.
+    /// gap; without the option the sparse grid is the last means.
     #[test]
     fn the_sparse_grid_leaves_a_port_in_a_gap_narrower_than_a_stub() {
         // The port at (10, 5) on the right side of the first box; a wall 0.4 units beyond it reaches 3,000 units up and
@@ -3845,13 +3862,14 @@ mod tests {
             Params::default(),
             &mut counters,
         );
-        assert!(without.is_none());
         let params = Params {
             sparse_grid: true,
             ..Params::default()
         };
         let found = grid_route(&original, &obstacles, &own, params, &mut counters)
             .expect("a stub shorter than the gap");
+        // Without the option the sparse grid is the last means (#1146): the same route.
+        assert_eq!(without.map(|r| r.points), Some(found.points.clone()));
         orthogonal_and_free(&found, &obstacles);
         assert_eq!(found.points.first(), original.points.first());
         assert!(found.points.iter().any(|p| p.y.abs() > 2_999.));
