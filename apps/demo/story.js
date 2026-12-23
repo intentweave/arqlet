@@ -296,6 +296,8 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     need(spec.prefetch, mine).then(ok => {
       if (!ok || mine !== token) return;
       for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k);
+      // The ready signal of the prefetch: the answers the beat on screen prefetches are in (the walk waits for it).
+      stage.dataset.ahead = String(beat);
       // The answer a drill-down was waiting for may be the one just fetched.
       if (spec.switch) onPosition(lastPosition);
     }).catch(() => {});

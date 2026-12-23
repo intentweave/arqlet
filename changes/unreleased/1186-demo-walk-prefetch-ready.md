@@ -1,0 +1,1 @@
+- **Demo walk: a ready signal for the prefetch (#1186).** The stage of a section sets `data-ahead` to the beat whose prefetch has finished, and the browser walk waits for it before it checks the first transition (it waited for the request to be sent, which on a slow runner is not its answer, so the `strategies` section failed intermittently). The checks are unchanged.
