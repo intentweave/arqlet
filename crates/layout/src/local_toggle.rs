@@ -32,7 +32,8 @@ pub(crate) struct Counts {
 
 /// Provisional (ADR 0037, work budget): the steps a completion may take, relative to the touched areas: `BUDGET_BASE` and
 /// `BUDGET_PER_ROUTE` for every route of an area that was moved or has a route to draw. A step is a heap pop or candidate of the
-/// router, a cell, a lane transition or a tie candidate looked at again in the lane sweep of the construction, and, for the nudge, a route of the touched areas per call. The
+/// router, a cell, a lane transition or a tie candidate looked at again in the lane sweep of the construction, and, for the nudge, `NUDGE_OPS_PER_STEP` of its
+/// elementary operations (a point or segment compared or copied) and, for each pair of routes that share a line, `STEPS_PER_SHARED_PAIR` (#1092). The
 /// count is of work, not of time: the same input declines at the same point on every machine and for any thread count. A
 /// completion over its budget declines with "work budget" and the toggle is laid out in full.
 pub(crate) const BUDGET_BASE: u64 = 600_000_000;
@@ -99,14 +100,19 @@ pub(crate) fn set_total_override(total: Option<u64>) {
 
 /// What the nudge did, in elementary operations (a point or segment compared, copied or looked up), and the most it may do
 /// (#1092): the nudge charges the budget per candidate check, not per call. `NUDGE_OPS_PER_STEP` operations are one step of the
-/// budget (the steps stand for about 8 ns each; an operation here takes a little less than that on the reference host).
+/// budget (the steps stand for about 8 ns each).
 pub(crate) struct Work {
     done: std::cell::Cell<u64>,
     cap: u64,
 }
 
-/// Provisional (#1092): the operations of the nudge that stand for one step of the budget.
-pub(crate) const NUDGE_OPS_PER_STEP: u64 = 1;
+/// Provisional (#1092): the operations of the nudge that stand for one step of the budget. Measured on the reference host (an
+/// Apple M3, `benchmarks/results/nudge-budget-1092-20261223.md`): an operation takes 0.55 to 0.57 ns, 14 of them 7.7 to 8 ns.
+pub(crate) const NUDGE_OPS_PER_STEP: u64 = 14;
+
+/// Provisional (#1092): steps charged per pair of routes that share a line, found by `pairs_of` (the sweep, two string clones
+/// and an insert into a set of pairs): 140 ns at a few thousand pairs, 210 ns at six million on the reference host, 26 steps are 208 ns.
+const STEPS_PER_SHARED_PAIR: u64 = 26;
 
 impl Work {
     pub(crate) fn new(cap_in_steps: u64) -> Self {
@@ -136,7 +142,7 @@ struct Budget {
     total: u64,
     router_base: u64,
     construction_base: u64,
-    nudges: u64,
+    nudges: std::cell::Cell<u64>,
 }
 
 impl Budget {
@@ -145,8 +151,13 @@ impl Budget {
             total,
             router_base: search.router_steps(),
             construction_base: search.construction.steps(),
-            nudges: 0,
+            nudges: std::cell::Cell::new(0),
         }
+    }
+
+    /// Charges the nudge's work (steps).
+    fn charge(&self, steps: u64) {
+        self.nudges.set(self.nudges.get().saturating_add(steps));
     }
 
     fn used(&self, search: &arqlet_routing::channel::SearchCounters) -> u64 {
@@ -159,7 +170,7 @@ impl Budget {
                     .steps()
                     .saturating_sub(self.construction_base),
             )
-            .saturating_add(self.nudges)
+            .saturating_add(self.nudges.get())
     }
 
     fn remaining(&self, search: &arqlet_routing::channel::SearchCounters) -> u64 {
@@ -185,7 +196,7 @@ impl Budget {
                     .construction
                     .steps()
                     .saturating_sub(self.construction_base),
-                self.nudges
+                self.nudges.get()
             ))
         } else {
             Ok(())
@@ -857,7 +868,7 @@ fn complete_within(
         edge_area.values().filter(|a| areas.contains(a)).count()
     };
     // The work budget: relative to the routes of the touched areas (moved, or with a route to draw).
-    let mut budget = {
+    let budget = {
         let areas: BTreeSet<Option<&str>> = moved
             .iter()
             .copied()
@@ -1071,15 +1082,25 @@ fn complete_within(
         let in_touched: Vec<usize> = (0..routes.len())
             .filter(|&i| in_touched_id(routes[i].id.as_str()))
             .collect();
-        let pairs_of = |routes: &[Route]| -> BTreeSet<(String, String)> {
+        // The pairs of the touched routes that share a line, charged to the budget in two parts (the sweep, then the pairs of ids)
+        // and checked after each, so that a view with millions of pairs declines before the second part is paid.
+        let pairs_of = |routes: &[Route],
+                        search: &arqlet_routing::channel::SearchCounters|
+         -> Result<BTreeSet<(String, String)>, String> {
             let refs: Vec<&Route> = in_touched.iter().map(|&i| &routes[i]).collect();
-            shared_pairs(&refs)
+            let found = shared_pairs(&refs);
+            let steps = (found.len() as u64).saturating_mul(STEPS_PER_SHARED_PAIR / 2);
+            budget.charge(steps);
+            budget.check(search)?;
+            let pairs = found
                 .into_iter()
                 .map(|(a, b)| {
                     let (a, b) = (&refs[a].id, &refs[b].id);
                     (a.min(b).clone(), a.max(b).clone())
                 })
-                .collect()
+                .collect();
+            budget.charge(steps);
+            Ok(pairs)
         };
         let counter = arqlet_routing::NodeHitCounter::new(graph, &new, routing_params(options));
         let hits = |r: &Route| usize::from(counter.hits(r));
@@ -1095,7 +1116,7 @@ fn complete_within(
             });
         let mut was: Option<BTreeSet<(String, String)>> = None;
         for round in 0..3 {
-            let mut pairs = pairs_of(&routes);
+            let mut pairs = pairs_of(&routes, search)?;
             if !pairs.is_empty() {
                 let was = was.get_or_insert_with(|| {
                     let before_routes: Vec<&Route> = previous
@@ -1103,7 +1124,9 @@ fn complete_within(
                         .iter()
                         .filter(|r| in_touched_id(r.id.as_str()))
                         .collect();
-                    shared_pairs(&before_routes)
+                    let found = shared_pairs(&before_routes);
+                    budget.charge((found.len() as u64).saturating_mul(STEPS_PER_SHARED_PAIR));
+                    found
                         .into_iter()
                         .map(|(a, b)| {
                             let (a, b) = (&before_routes[a].id, &before_routes[b].id);
@@ -1154,7 +1177,7 @@ fn complete_within(
                                 relaxed,
                                 &work,
                             );
-                            budget.nudges = budget.nudges.saturating_add(work.steps());
+                            budget.charge(work.steps());
                             budget.check(search)?;
                             if nudged {
                                 fresh_ids.insert(routes[mover].id.clone());
@@ -1162,13 +1185,13 @@ fn complete_within(
                             }
                         }
                     }
-                    let mut left = pairs_of(&routes);
+                    let mut left = pairs_of(&routes, search)?;
                     left.retain(|p| !was.as_ref().is_some_and(|w| w.contains(p)));
                     if left.is_empty() {
                         break;
                     }
                 }
-                let mut again = pairs_of(&routes);
+                let mut again = pairs_of(&routes, search)?;
                 again.retain(|p| !was.as_ref().is_some_and(|w| w.contains(p)));
                 if again.is_empty() {
                     break;
@@ -1229,7 +1252,7 @@ fn complete_within(
         }
         // Pairs the drawing before had are not new and never decline the toggle; where a segment can move aside they are
         // separated too (best effort), so that a chain of toggles does not carry them along.
-        let inherited = pairs_of(&routes);
+        let inherited = pairs_of(&routes, search)?;
         for (a, b) in &inherited {
             let (Some(&ia), Some(&ib)) = (index.get(a), index.get(b)) else {
                 continue;
@@ -1259,7 +1282,7 @@ fn complete_within(
                     options.routing_track_separation && in_place,
                     &work,
                 );
-                budget.nudges = budget.nudges.saturating_add(work.steps());
+                budget.charge(work.steps());
                 budget.check(search)?;
                 if nudged {
                     fresh_ids.insert(routes[mover].id.clone());
@@ -1270,14 +1293,16 @@ fn complete_within(
         // G4 for a patch, once more over the same routes after the last nudge (the cost is that of these areas, not of the view:
         // the whole-drawing metric of `localToggleStrict` costs seconds at 100k).
         if options.continue_local_patch {
-            let now = pairs_of(&routes);
+            let now = pairs_of(&routes, search)?;
             if !now.is_empty() {
                 let before: Vec<&Route> = previous
                     .routes
                     .iter()
                     .filter(|r| in_touched_id(r.id.as_str()))
                     .collect();
-                let had: BTreeSet<(String, String)> = shared_pairs(&before)
+                let found = shared_pairs(&before);
+                budget.charge((found.len() as u64).saturating_mul(STEPS_PER_SHARED_PAIR));
+                let had: BTreeSet<(String, String)> = found
                     .into_iter()
                     .map(|(a, b)| {
                         let (a, b) = (&before[a].id, &before[b].id);
@@ -3231,11 +3256,11 @@ mod tests {
         let mut search = arqlet_routing::channel::SearchCounters::default();
         search.expansions = 100;
         search.construction.states = 50;
-        let mut budget = Budget::new(1000, &search);
+        let budget = Budget::new(1000, &search);
         assert_eq!(budget.used(&search), 0);
         search.legacy_grid_pops += 300;
         search.construction.transitions += 200;
-        budget.nudges += 100;
+        budget.charge(100);
         assert_eq!(budget.used(&search), 600);
         assert_eq!(budget.remaining(&search), 400);
         assert!(budget.check(&search).is_ok());
