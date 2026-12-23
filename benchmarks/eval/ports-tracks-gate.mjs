@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Quality gate of the port and track options (issue #1072, provisional): the 15 fingerprint views, import and refine, scored with the
 // shared metrics (crates/scene/src/metrics.rs through `metrics`): crossings, crossings at a shared endpoint, bends, line-node hits,
-// length, geometry issues, time, and the counts of the issues (close port pairs, near-parallel runs, jogs in front of a port; corner ports, #1094).
+// length, geometry issues, time, and the counts of the issues (close port pairs, near-parallel runs, jogs in front of a port; corner ports, #1094; jogs at a container's frame, #1099).
 // One JSONL row per dataset, arm and stage (`alignPorts` is on by default since 0.21: for a baseline without it pass `--arm base='{"alignPorts":false}'`). Arms: `off` (default options) and one per `--arm NAME=JSON` (options object).
 // Usage: node ports-tracks-gate.mjs [--limit 100] [--out FILE.jsonl] [--arm NAME=JSON ...] [DATASET ...]
 // `--object` adds the demo's object (`apps/demo/data/arqlet-object.json`, issue #1099) as `object-open` (import) and `object-folded`
@@ -32,10 +32,10 @@ const row = (dataset, arm, stage, result) => {
   const m = metrics(normalizeArqlet(result.snapshot));
   rows.push({dataset, arm, stage, crossings: m.crossings, sharedEndpointCrossings: m.sharedEndpointCrossings,
     totalCrossings: m.crossings + m.sharedEndpointCrossings, bends: m.bends, lineNodeHits: m.lineNodeHits, length: Math.round(m.length),
-    closePortPairs: m.closePortPairs ?? 0, nearParallelRuns: m.nearParallelRuns ?? 0, portJogs: m.portJogs ?? 0, cornerPorts: m.cornerPorts ?? 0,
+    closePortPairs: m.closePortPairs ?? 0, nearParallelRuns: m.nearParallelRuns ?? 0, portJogs: m.portJogs ?? 0, cornerPorts: m.cornerPorts ?? 0, frameJogs: m.frameJogs ?? 0,
     geometryIssues: (result.snapshot.geometryIssues ?? []).length, ms: Math.round(result.ms)});
   const r = rows.at(-1);
-  console.log(`${dataset.padEnd(20)} ${arm.padEnd(10)} ${stage.padEnd(7)}: crossings ${r.totalCrossings} (shared ${r.sharedEndpointCrossings}) bends ${r.bends} hits ${r.lineNodeHits} length ${r.length} close ${r.closePortPairs} runs ${r.nearParallelRuns} jogs ${r.portJogs} issues ${r.geometryIssues} ${r.ms} ms`);
+  console.log(`${dataset.padEnd(20)} ${arm.padEnd(10)} ${stage.padEnd(7)}: crossings ${r.totalCrossings} (shared ${r.sharedEndpointCrossings}) bends ${r.bends} hits ${r.lineNodeHits} length ${r.length} close ${r.closePortPairs} runs ${r.nearParallelRuns} jogs ${r.portJogs} frame ${r.frameJogs} issues ${r.geometryIssues} ${r.ms} ms`);
 };
 if (OBJECT) {
   const graph = JSON.parse(readFileSync(`${ROOT}apps/demo/data/arqlet-object.json`, 'utf8'));
@@ -63,6 +63,6 @@ if (OUT) {
 const sum = (arm, stage, key) => rows.filter(r => r.arm === arm && r.stage === stage).reduce((s, r) => s + r[key], 0);
 for (const stage of ['import', 'refine']) {
   for (const [arm] of ARMS) {
-    console.log(`${stage} TOTAL ${arm}: crossings ${sum(arm, stage, 'totalCrossings')} shared ${sum(arm, stage, 'sharedEndpointCrossings')} bends ${sum(arm, stage, 'bends')} hits ${sum(arm, stage, 'lineNodeHits')} close ${sum(arm, stage, 'closePortPairs')} runs ${sum(arm, stage, 'nearParallelRuns')} jogs ${sum(arm, stage, 'portJogs')} corners ${sum(arm, stage, 'cornerPorts')} ms ${sum(arm, stage, 'ms')}`);
+    console.log(`${stage} TOTAL ${arm}: crossings ${sum(arm, stage, 'totalCrossings')} shared ${sum(arm, stage, 'sharedEndpointCrossings')} bends ${sum(arm, stage, 'bends')} hits ${sum(arm, stage, 'lineNodeHits')} close ${sum(arm, stage, 'closePortPairs')} runs ${sum(arm, stage, 'nearParallelRuns')} jogs ${sum(arm, stage, 'portJogs')} corners ${sum(arm, stage, 'cornerPorts')} frame ${sum(arm, stage, 'frameJogs')} ms ${sum(arm, stage, 'ms')}`);
   }
 }
