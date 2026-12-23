@@ -4,4 +4,12 @@ import type { Rect } from "./Rect";
 /**
  * A row of a node's content, with its absolute bounds (ADR 0011). The viewer draws the content inside it.
  */
-export type SceneRow = { id: string, label: string, bounds: Rect, };
+export type SceneRow = { id: string, label: string, bounds: Rect,
+/**
+ * Provisional (#1150): the compartment the row belongs to. Omitted for a row without one.
+ */
+compartment: string | null,
+/**
+ * Provisional (#1150): the row is the header of a folded compartment (its rows are not drawn). Omitted when false.
+ */
+folded: boolean, };

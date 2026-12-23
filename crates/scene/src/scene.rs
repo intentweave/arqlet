@@ -284,6 +284,12 @@ pub struct SceneRow {
     pub id: String,
     pub label: String,
     pub bounds: Rect,
+    /// Provisional (#1150): the compartment the row belongs to. Omitted for a row without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compartment: Option<String>,
+    /// Provisional (#1150): the row is the header of a folded compartment (its rows are not drawn). Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
 }
 
 /// Provisional (ADR 0049 section 3, display fields of a lens): the fields a request named for the kind of a node or route.
@@ -2352,7 +2358,8 @@ mod tests {
 
 /// The rows of a node, stacked from the top inside its padding (ADR 0011), as the model places them.
 fn node_rows(snapshot: &Snapshot, id: &str, bounds: &Rect, container: bool) -> Vec<SceneRow> {
-    let Some(rows) = snapshot.options.node_rows.get(id) else {
+    let in_use = snapshot.options.rows_in_use();
+    let Some(rows) = in_use.get(id) else {
         return Vec::new();
     };
     // A container's rows lie under its title (#1161); a leaf's start at the top.
@@ -2372,6 +2379,8 @@ fn node_rows(snapshot: &Snapshot, id: &str, bounds: &Rect, container: bool) -> V
             id: row.id.clone(),
             label: row.label.clone(),
             bounds,
+            compartment: row.compartment.clone(),
+            folded: !row.stands_for.is_empty(),
         })
         .collect()
 }

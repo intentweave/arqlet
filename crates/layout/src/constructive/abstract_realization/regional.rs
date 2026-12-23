@@ -330,7 +330,7 @@ pub fn prepare<'a>(snapshot: &'a Snapshot, swap: &Swap) -> Result<Candidate<'a>,
             &input.boxes,
             snapshot.options.port_placement,
             snapshot.options.min_port_spacing,
-            &snapshot.options.node_rows,
+            &snapshot.options.rows_in_use(),
             snapshot.options.row_port_order,
         );
     for port in &mut input.resolved_ports {

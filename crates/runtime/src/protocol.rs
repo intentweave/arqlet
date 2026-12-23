@@ -430,6 +430,9 @@ pub enum Measured {
     /// Provisional (#725): the text of nodes (`LayoutOptions::node_text`, one or more lines with the size the host measured);
     /// the box of each node grows to hold it.
     NodeText(BTreeMap<String, arqlet_model::LabelSpec>),
+    /// Provisional (#1150): folds (`true`) or unfolds (`false`) compartments of nodes' rows, per node and compartment.
+    #[serde(rename = "foldCompartments")]
+    FoldCompartments(BTreeMap<String, BTreeMap<String, bool>>),
 }
 
 /// The budget of a refinement: worker threads (native only), a time budget and a deterministic work budget.
@@ -1345,6 +1348,8 @@ impl Request {
                 on,
                 what: if v.get("measurements").is_some() {
                     Measured::Measurements(typed(&v["measurements"])?)
+                } else if v.get("foldCompartments").is_some() {
+                    Measured::FoldCompartments(typed(&v["foldCompartments"])?)
                 } else if v.get("nodeText").is_some() {
                     Measured::NodeText(typed(&v["nodeText"])?)
                 } else {
@@ -1707,6 +1712,12 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
                     on.expected_revision,
                     on.expected_layout_version,
                     text,
+                ),
+                Measured::FoldCompartments(folds) => fold_compartments(
+                    &on.snapshot,
+                    on.expected_revision,
+                    on.expected_layout_version,
+                    folds,
                 ),
                 Measured::Sizes(sizes) => measure_snapshot(
                     &on.snapshot,

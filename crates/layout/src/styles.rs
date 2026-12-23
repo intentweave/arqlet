@@ -694,7 +694,7 @@ pub fn apply_straight_edges(
             &snapshot.boxes,
             snapshot.options.port_placement,
             snapshot.options.min_port_spacing,
-            &snapshot.options.node_rows,
+            &snapshot.options.rows_in_use(),
             snapshot.options.row_port_order,
         );
     let absolute = absolute_all(graph, &snapshot.boxes);

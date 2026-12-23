@@ -523,7 +523,7 @@ fn make_room_on(
                 b,
                 options.port_placement,
                 options.min_port_spacing,
-                &options.node_rows,
+                &options.rows_in_use(),
                 options.row_port_order,
             )
             .into_iter()

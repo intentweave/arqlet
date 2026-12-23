@@ -22,12 +22,14 @@ fn rows(options: &mut LayoutOptions) {
                 label: "id".into(),
                 width: 80.,
                 height: 20.,
+                ..Default::default()
             },
             Row {
                 id: "placed_at".into(),
                 label: "placed_at".into(),
                 width: 120.,
                 height: 20.,
+                ..Default::default()
             },
         ],
     );
@@ -81,6 +83,7 @@ fn rows_are_refused_by_name_when_they_are_not_placeable() {
             label: "x".into(),
             width: 10.,
             height: 10.,
+            ..Default::default()
         }],
     );
     // Rows of a node the layout's graph lacks wait for it (#926); the runtime refuses the ids the whole graph lacks.

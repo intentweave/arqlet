@@ -208,7 +208,7 @@ pub(super) fn sync_declared_ports(snapshot: &mut Snapshot) {
         let unbound = ports::unbound_declared(
             &snapshot.graph,
             &boxes,
-            &snapshot.options.node_rows,
+            &snapshot.options.rows_in_use(),
             &snapshot.resolved_ports,
         );
         snapshot.resolved_ports.extend(unbound);
@@ -313,7 +313,7 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
             continue;
         };
         let pad = arqlet_model::NODE_TEXT_PAD;
-        let top = arqlet_model::node_text_top(snapshot.options.node_rows.get(id));
+        let top = arqlet_model::node_text_top(snapshot.options.rows_in_use().get(id));
         if containers.contains(id)
             || shapes.get(id.as_str()) == Some(&arqlet_model::NodeShape::Circle)
         {
