@@ -2,7 +2,8 @@
 //! answers through `dispatch` on the benchmark inputs `bpmn-pools` and `workflow-dag`: routes that step a few units sideways in
 //! front of their port run straight into a port moved to their track (two bends less per jog); ports whose routes cross at the
 //! node exchange places; close ports move apart; tracks that run side by side move apart. None gets crossings, line-node hits
-//! or bends worse. Off, the default drawing is unchanged and no option is written.
+//! or bends worse. `import` starts from the drawing before 0.21 (`alignPorts` set to `false`) and applies the options of the test;
+//! `import_default` takes the defaults (only `alignPorts` is on since 0.21, omitted; off is written).
 use arqlet_model::Snapshot;
 use arqlet_runtime::dispatch;
 use serde_json::{json, Value};
@@ -15,7 +16,17 @@ fn graph(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// The drawing before 0.21 plus the given options: `alignPorts` is on by default now.
 fn import(name: &str, options: Value, threads: u64) -> Snapshot {
+    let mut merged = json!({"alignPorts": false});
+    merged
+        .as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    import_default(name, merged, threads)
+}
+
+fn import_default(name: &str, options: Value, threads: u64) -> Snapshot {
     let r: Value = serde_json::from_str(&dispatch(
         &json!({"op": "import", "graph": graph(name), "limit": 100, "threads": threads, "options": options}).to_string(),
     ))
@@ -150,9 +161,11 @@ fn all_four_together_are_the_same_for_any_thread_count_and_no_worse() {
 }
 
 #[test]
-fn off_is_the_default_and_writes_no_option() {
+fn only_align_ports_is_on_by_default_and_off_is_written() {
     let text = |s: &Snapshot| serde_json::to_string(&s.options).unwrap();
-    let s = import("bpmn-pools", json!({}), 1);
+    let s = import_default("bpmn-pools", json!({}), 1);
+    assert!(s.options.align_ports && !s.options.spread_ports && !s.options.separate_tracks);
+    assert!(!s.options.order_ports_by_approach);
     for name in [
         "alignPorts",
         "orderPortsByApproach",
@@ -161,12 +174,16 @@ fn off_is_the_default_and_writes_no_option() {
     ] {
         assert!(!text(&s).contains(name), "{name}");
     }
-    let s = import(
+    let s = import_default(
         "bpmn-pools",
-        json!({"alignPorts": true, "separateTracks": true}),
+        json!({"alignPorts": false, "separateTracks": true}),
         1,
     );
-    assert!(s.options.align_ports && s.options.separate_tracks);
-    assert!(text(&s).contains("\"alignPorts\":true"));
+    assert!(!s.options.align_ports && s.options.separate_tracks);
+    assert!(text(&s).contains("\"alignPorts\":false"));
     assert!(text(&s).contains("\"separateTracks\":true"));
+    assert!(!text(&s).contains("spreadPorts"));
+    // A snapshot's options without the field mean on.
+    let options: arqlet_model::LayoutOptions = serde_json::from_str("{}").unwrap();
+    assert!(options.align_ports && !options.spread_ports);
 }

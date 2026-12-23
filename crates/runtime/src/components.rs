@@ -313,6 +313,8 @@ mod tests {
             single_pass_auto: false,
             single_pass: false,
             abstract_routing: false,
+            // The port pass (on by default since 0.21) leaves every component's input as good as any candidate.
+            align_ports: false,
             ..LayoutOptions::default()
         };
         let result = refine_by_components(&graph, &legacy).unwrap();
