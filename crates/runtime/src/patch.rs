@@ -386,7 +386,10 @@ pub(crate) struct Gone {
 fn stage_mixed_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(Staged, Gone)> {
     let detached = fast::Detached::take(snapshot)?;
     let omitted_before = snapshot.omitted_unresolved_edges;
-    let mixed = match phases::time("stage.in_place", || detached.mixed(patch, omitted_before)) {
+    let threshold = snapshot.options.communities;
+    let mixed = match phases::time("stage.in_place", || {
+        detached.mixed(patch, threshold, omitted_before)
+    }) {
         Ok(mixed) => mixed,
         Err(detached) => {
             detached.attach(snapshot);
