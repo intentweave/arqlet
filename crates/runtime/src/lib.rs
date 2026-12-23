@@ -1884,6 +1884,10 @@ pub(crate) enum PreparedImport {
         detail: Option<arqlet_model::detail::DetailReport>,
         /// Provisional (#481): what a second try needs (`detailSecondGate: simplify`); `None` otherwise.
         retry: Option<std::sync::Arc<Retry>>,
+        /// Provisional (#528): the table of `source`'s edge ids that validation built, kept for the structure's patch cache so
+        /// that the first write in place does not hash them again. Only for a source that is the validated graph with every edge
+        /// still in it (no unresolved edge dropped, no selection).
+        edge_table: Option<arqlet_model::ids::Table>,
     },
     /// The selected graph, laid out as it is.
     Plain {
@@ -2396,9 +2400,13 @@ fn prepare_selection(
     // What the selection structured already: reused below when it keeps every node (the graph is then the same).
     let graph: &Graph = &graph_in;
     let mut prepared: Option<(Option<Graph>, GraphIndex, BTreeSet<String>)> = None;
+    let mut edge_table: Option<arqlet_model::ids::Table> = None;
     let (selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
+        let found = found()?;
+        // (#528) Shares the slots with the one in `found` (a handle, not a copy).
+        edge_table = options.expect_writes.then(|| found.edge_table.clone());
         let (selected, pulled, view, index, collapsed) =
-            select_visible(&graph_in, found()?, limit, options)?;
+            select_visible(&graph_in, found, limit, options)?;
         prepared = Some((view, index, collapsed));
         (selected, pulled)
     } else {
@@ -2626,6 +2634,9 @@ fn prepare_selection(
             bounded,
             detail: None,
             retry: None,
+            // The source is the graph validated when the selection kept every node (it is then `graph_in` itself), and the
+            // table lists every edge of it when none was dropped as unresolved.
+            edge_table: edge_table.filter(|_| everything && omitted == 0),
         });
     }
     // Nothing of the selection's index is used: the graph is the only owner.
@@ -2901,6 +2912,7 @@ fn finish_layout(
             omitted,
             bounded,
             detail,
+            edge_table,
             ..
         } => {
             let mut snapshot = snapshot;
@@ -2925,7 +2937,13 @@ fn finish_layout(
                     source_validated: true,
                     partial: BTreeMap::new(),
                     base: None,
-                    cache: None,
+                    // (#528) The edge ids' table validation built: the first patch in place takes it instead of hashing them.
+                    cache: edge_table.map(|table| {
+                        std::sync::Arc::new(arqlet_model::PatchCache {
+                            edge_table: Some(table),
+                            ..Default::default()
+                        })
+                    }),
                 })
             });
             snapshot.collapsed_ids = collapsed.into_iter().collect();

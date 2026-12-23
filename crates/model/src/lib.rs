@@ -1581,6 +1581,10 @@ pub struct RouteConflict {
 #[derive(Debug, Clone)]
 pub struct Resolved {
     pub table: ids::Table,
+    /// Provisional (#528): the table of the graph's edge ids by position, which validation built to check them unique, kept for
+    /// whoever indexes the same edge list next (`PatchCache::edge_table`). For the list validated; a caller that drops edges
+    /// afterwards (`resolved_source`) does not use it.
+    pub edge_table: ids::Table,
     pub parent: Vec<Option<usize>>,
     pub ends: Vec<(Option<usize>, Option<usize>)>,
 }
@@ -1781,6 +1785,7 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
     }
     Ok(collect.then(|| Resolved {
         table: nodes.into_table(),
+        edge_table: edges.into_table(),
         parent: parents,
         ends,
     }))
@@ -3103,6 +3108,7 @@ impl GraphIndex {
             table,
             parent,
             ends,
+            ..
         } = found;
         let ends: Vec<_> = if ends.len() == graph.edges.len() {
             ends
@@ -3651,6 +3657,12 @@ pub struct LayoutOptions {
     /// `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bundle_labels: bool,
+    /// Provisional (#528): the host says it will write (edit in place) to this session. Import then keeps the table of the
+    /// edge ids that validation built (13 to 19 bytes per edge held from import on), so that the first write does not hash
+    /// every edge id again; without it import drops the table and the first write builds it. It changes no answer: only what
+    /// is held and when it is made. Off by default (omitted), so every serialized snapshot is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub expect_writes: bool,
     /// Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
     /// before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
     /// self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
@@ -3745,6 +3757,12 @@ pub struct LayoutOptions {
     /// when turned off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub uncross_tracks: bool,
+    /// Provisional (#1136): a node whose ports are declared with a side and an offset (`ports` of the graph, bound by
+    /// `edgePorts`) has them in a fixed order, so the crossing reduction orders the neighbouring layer by the positions of
+    /// those ports along the node's side (the sweep takes the declared offset as the place of the neighbour's end at the
+    /// node), not by the place of the node. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub order_by_fixed_ports: bool,
     /// Provisional (#1072): after the routes of single pass are built, a route that takes a short step (a jog) between the
     /// stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
     /// port and the route has two bends less. The port keeps its side, its order among the ports of the side and a gap to its
@@ -4819,6 +4837,7 @@ impl Default for LayoutOptions {
             appearance: AppearanceConfig::default(),
             edge_labels: BTreeMap::new(),
             bundle_labels: false,
+            expect_writes: false,
             mark_back_edges: false,
             port_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],
@@ -4845,6 +4864,7 @@ impl Default for LayoutOptions {
             component_packing: false,
             border_order_by_peers: true,
             uncross_tracks: true,
+            order_by_fixed_ports: false,
             align_ports: false,
             order_ports_by_approach: false,
             spread_ports: false,
@@ -8311,7 +8331,19 @@ mod validate_tests {
                 // Validated with the unresolved edge, as an import does, then the graph without it.
                 let mut with: Graph = serde_json::from_value(value.clone()).unwrap();
                 with.nodes = graph.nodes.clone();
-                validate_resolved(&with).unwrap()
+                let found = validate_resolved(&with).unwrap();
+                // (#528) The table of the edge ids that validation built is the list's, by position.
+                for (at, e) in with.edges.iter().enumerate() {
+                    assert_eq!(
+                        found.edge_table.get(&e.id, |p| with.edges[p].id.as_str()),
+                        Some(at)
+                    );
+                }
+                assert_eq!(
+                    found.edge_table.get("e9", |p| with.edges[p].id.as_str()),
+                    None
+                );
+                found
             };
             let graph = std::sync::Arc::new(graph);
             let made = GraphIndex::resolved(graph.clone(), found);

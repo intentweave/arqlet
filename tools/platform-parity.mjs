@@ -292,6 +292,22 @@ requests.push(['import object, side nodes by peers', {op: 'import', graph: graph
   options: {sideNodesByPeers: true}}]);
 requests.push(['import bpmn-pools, side nodes by peers', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {sideNodesByPeers: true}}]);
+// Fixed port order (#1136, `orderByFixedPorts`): a column of sources feeds the declared ports of a box (and of an open container) in another
+// order than their ids, on the west side, and a column of targets leaves the east ports; the drawing must be the same natively and in WASM.
+for (const [side, container] of [['left', false], ['left', true], ['right', false]]) {
+  const nodes = [{id: 'box', kind: container ? 'c' : 'n', label: 'box', parentId: null}];
+  if (container) nodes.push({id: 'inner', kind: 'n', label: 'inner', parentId: 'box'});
+  const edges = [], ports = [], edgePorts = [];
+  for (let g = 0; g < 12; g++) {
+    const id = `n${String(g).padStart(2, '0')}`, slot = (g * 7 + 3) % 12;
+    nodes.push({id, kind: 'n', label: id, parentId: null});
+    edges.push({id: `e${g}`, kind: 'k', source: side === 'left' ? id : 'box', target: side === 'left' ? 'box' : id});
+    ports.push({id: `p${g}`, nodeId: 'box', side, offset: (slot + 1) / 13});
+    edgePorts.push(side === 'left' ? {edgeId: `e${g}`, targetPort: `p${g}`} : {edgeId: `e${g}`, sourcePort: `p${g}`});
+  }
+  requests.push([`import fixed ports ${side}${container ? ', container' : ''}`, {op: 'import', limit: 100,
+    graph: {nodes, edges, ports, edgePorts, defaultDirection: 'lr'}, options: {orderByFixedPorts: true}}]);
+}
 // Ports off the corners (#1094, `keepPortsOffCorners`): with the port and track passes, on the benchmark inputs; the routes and the
 // resolved ports must be the same natively and in WASM.
 for (const name of ['network-vlan', 'org-chart']) {
@@ -408,6 +424,10 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
   requests.push(['import bundleLabels', {op: 'import', graph: bundled, limit: 100, options: {edgeLabels: specs, bundleLabels: true}}],
     ['configure labels keepBoxes', {op: 'configure', ...on({options: {keepBoxes: true, edgeLabels: specs, bundleLabels: true}})}],
     ['configure keepBoxes refused', {op: 'configure', ...on({options: {keepBoxes: true, direction: 'right'}})}]);
+  // The host says it will write (#528, provisional): the option travels with the snapshot, and an add on it answers as on the default one.
+  const expecting = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['import expectWrites', {op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}],
+    ['add after import expectWrites', {op: 'add', snapshot: expecting, expectedRevision: expecting.revision, sourceId: 'a', label: 'w'}]);
 }
 // The root strategy switch of a layered snapshot to `octilinear` with the aspect option (#717), and a stale switch refused.
 {

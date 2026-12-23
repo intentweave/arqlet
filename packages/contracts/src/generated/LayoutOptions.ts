@@ -49,6 +49,13 @@ configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in st
  */
 bundleLabels: boolean,
 /**
+ * Provisional (#528): the host says it will write (edit in place) to this session. Import then keeps the table of the
+ * edge ids that validation built (13 to 19 bytes per edge held from import on), so that the first write does not hash
+ * every edge id again; without it import drops the table and the first write builds it. It changes no answer: only what
+ * is held and when it is made. Off by default (omitted), so every serialized snapshot is unchanged.
+ */
+expectWrites: boolean,
+/**
  * Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
  * before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
  * self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
@@ -167,6 +174,13 @@ borderOrderByPeers?: boolean,
  * when turned off.
  */
 uncrossTracks?: boolean,
+/**
+ * Provisional (#1136): a node whose ports are declared with a side and an offset (`ports` of the graph, bound by
+ * `edgePorts`) has them in a fixed order, so the crossing reduction orders the neighbouring layer by the positions of
+ * those ports along the node's side (the sweep takes the declared offset as the place of the neighbour's end at the
+ * node), not by the place of the node. Omitted when off, so the default output does not change.
+ */
+orderByFixedPorts?: boolean,
 /**
  * Provisional (#1072): after the routes of single pass are built, a route that takes a short step (a jog) between the
  * stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the

@@ -9515,6 +9515,18 @@ fn place_after(
             plans.get(parent.unwrap_or("<root>")),
             &options.order_hints,
         );
+        if options.order_by_fixed_ports && !graph.ports.is_empty() {
+            if let Mode::Orientation(flow) = direction_for(graph, parent) {
+                let fixed =
+                    placement_order::fixed_ends(graph, options, flow, &order_links, &link_edges);
+                placement_order::order_by_fixed_ports(
+                    &mut levels,
+                    &order_links,
+                    &component_of,
+                    &fixed,
+                );
+            }
+        }
         if !options.given_order.is_empty() {
             placement_order::follow_given(&mut levels, &options.given_order);
         }

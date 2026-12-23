@@ -3,7 +3,7 @@
 //! building the structure again (`incremental::apply`). The twin is the same session with the path switched off
 //! (`engine_session::disable_in_place_defer_for_tests`): the copying path. Both give, request by request, the same answers (a refusal
 //! included), and after the next layout the same snapshot, scene, rows and content.
-use super::fast::TAKEN;
+use super::fast::{DERIVED_TABLES, TAKEN};
 use crate::engine_session::{
     disable_chunks_for_tests, disable_in_place_defer_for_tests, EngineSession,
 };
@@ -56,11 +56,34 @@ fn session() -> EngineSession {
     session_with(20)
 }
 
+thread_local! {
+    /// Tests (#528): the sessions of this thread are imported so that import keeps the table of the edge ids (`kept_table`).
+    static KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs a test body with sessions whose import keeps the table of its edge ids for the patch cache (`expectWrites: true`; without
+/// it import drops the table): no unresolved edge in the
+/// graph (it would be dropped, and the table with it) and a view limit below the node count (372), so that the import selects by
+/// what the first view shows, which keeps every node (the first view is the 36 containers at depth 1).
+fn with_kept_table(body: impl FnOnce()) {
+    KEPT.with(|k| k.set(true));
+    body();
+    KEPT.with(|k| k.set(false));
+}
+
 fn session_with(communities: usize) -> EngineSession {
     let mut s = EngineSession::new();
+    let kept = KEPT.with(std::cell::Cell::get);
+    let mut graph = graph();
+    if kept {
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| e["id"] != "eu");
+    }
     let a = s.run_value(
-        &json!({"op": "import", "graph": graph(), "limit": 10000, "scene": false,
-        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
+        &json!({"op": "import", "graph": graph, "limit": if kept { 100 } else { 10000 }, "scene": false,
+        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true, "expectWrites": kept}}),
     );
     assert_eq!(a["ok"], true, "{a}");
     assert!(s.snapshot().unwrap().full_graph.is_none(), "unbounded");
@@ -714,4 +737,91 @@ fn removals_leave_ports_and_edge_ports_to_the_copying_path() {
         before,
         "left to the copying path"
     );
+}
+
+// ---- The edge table import keeps (#528, slice 4) ----
+
+/// Acceptance (#528): with `expectWrites: true` the first write in place of a session whose import validated its graph takes the
+/// table of the edge ids that validation built, and does not hash them again; by default (no `expectWrites`) import holds no table
+/// and the first write makes it, as it always did, and so does one whose import dropped an edge as unresolved (the table lists
+/// the edges before). Flat and with communities.
+#[test]
+fn the_first_write_takes_the_table_import_kept() {
+    for communities in [0, 20] {
+        let before = DERIVED_TABLES.with(std::cell::Cell::get);
+        let kept = {
+            KEPT.with(|k| k.set(true));
+            let s = session_with(communities);
+            KEPT.with(|k| k.set(false));
+            s
+        };
+        assert_eq!(
+            DERIVED_TABLES.with(std::cell::Cell::get),
+            before,
+            "communities {communities}: the table was taken, not hashed"
+        );
+        drop(kept);
+        // How many tables the first write makes in a session imported by the first view (limit 100), with or without the
+        // unresolved edge `eu` in the graph, with or without `expectWrites`.
+        let made = |expect: bool, unresolved: bool| {
+            let before = DERIVED_TABLES.with(std::cell::Cell::get);
+            let mut graph = graph();
+            if !unresolved {
+                graph["edges"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|e| e["id"] != "eu");
+            }
+            let mut s = EngineSession::new();
+            let a = s.run_value(
+                &json!({"op": "import", "graph": graph, "limit": 100, "scene": false,
+                "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true, "expectWrites": expect}}),
+            );
+            assert_eq!(a["ok"], true, "{a}");
+            assert_eq!(
+                DERIVED_TABLES.with(std::cell::Cell::get),
+                before,
+                "import itself makes none"
+            );
+            let first = s.run_value(&json!({"op": "patch", "layout": "now", "scene": false,
+                "patch": {"nodes": [{"id": "warm", "kind": "fn", "label": "warm", "parentId": "p0d0f0"}]}}));
+            assert_eq!(first["ok"], true, "{first}");
+            DERIVED_TABLES.with(std::cell::Cell::get) - before
+        };
+        assert_eq!(made(true, false), 0, "communities {communities}: taken");
+        assert_eq!(
+            made(false, false),
+            1,
+            "communities {communities}: default holds none, the first write makes it"
+        );
+        assert_eq!(
+            made(true, true),
+            1,
+            "communities {communities}: an unresolved edge was dropped after validation: made"
+        );
+        assert_eq!(made(false, true), 1, "communities {communities}: default");
+    }
+}
+
+#[test]
+fn deferred_writes_after_the_kept_table_equal_the_copying_twin() {
+    with_kept_table(deferred_writes_in_place_equal_the_copying_twin);
+}
+
+#[test]
+fn random_streams_after_the_kept_table_equal_the_copying_twin() {
+    with_kept_table(random_deferred_streams_in_place_equal_the_copying_twin);
+}
+
+#[test]
+fn removals_after_the_kept_table_equal_the_copying_twin() {
+    with_kept_table(|| removals_equal_the_copying_twin(0, true));
+    with_kept_table(|| removals_equal_the_copying_twin(40, true));
+    with_kept_table(|| removals_equal_the_copying_twin(5, false));
+}
+
+#[test]
+fn long_stretches_after_the_kept_table_stay_in_place() {
+    with_kept_table(long_stretches_of_removals_and_additions_stay_in_place);
+    with_kept_table(long_stretches_of_a_flat_session_stay_in_place);
 }
