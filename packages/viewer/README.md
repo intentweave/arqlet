@@ -86,6 +86,17 @@ MATCH (r:rule)-[:writes|reads*2..20]->(r) RETURN DISTINCT r.id AS rule ORDER BY 
 Not built: binding a style rule to a query's result set directly (a host maps rows to `elements` itself), and the analysis
 (trigger relation, overlapping conditions), which belongs in the helper crate of #1006.
 
+## State machines (provisional, #1007, part a)
+
+A statechart is an ordinary graph with SysML v2 names: nodes of kind `state` (leaves, or containers for composite states), `region`
+containers inside a state (the lanes of an orthogonal state), pseudostates `initial`, `final`, `decision`, `merge`, `fork`, `join`,
+`history` and `deepHistory` (`pseudostate(kind)` gives their `shape`, `points` and size), and edges of kind `transition`. The host's
+texts come as a model, `{states: {id: {entry, do, exit}}, transitions: {id: {trigger, guard, effect}}}`, and
+`stateMachineOptions(graph, model)` derives the import options: sizes, `entry / do / exit` as the rows of leaf states, `trigger [guard]
+/ effect` as edge labels, `swimlanes` over the regions, `layerHints` (initial first, final last) and `markBackEdges`.
+`STYLE_PRESETS.stateMachine` draws it; transitions against the flow are dashed. A composite state shows no rows, and a region's
+back edge may run in the strip between its band and the border of the state. `fixtures/state-machine.*` is an order lifecycle.
+
 ## Cause-effect graphs and the decision table (provisional, #1006, part a)
 
 Causes on the left, effects on the right, gates between, drawn by the ordinary layered layout: no engine change. A host puts nodes of

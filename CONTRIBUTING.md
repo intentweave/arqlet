@@ -100,7 +100,7 @@ Workflows (`.github/workflows/`), and what runs when:
 
 | Workflow | Jobs | Pull request | `main`, release |
 | --- | --- | --- | --- |
-| `ci.yml` | `changes`, then in parallel `lint` (fmt, Cypher oracle, release check), `rust-test` (check, workspace tests), `rust-test-query` (the runtime's query feature tests), `wasm-query` (query WASM module and its package, isolation guard), `wasm-js` (`build.sh`, native Node module, typechecks, React Flow example, notices), `msrv`; `check` collects them | by the changed paths, below | everything |
+| `ci.yml` | `changes`, then in parallel `lint` (fmt, Cypher oracle, release check), `rust-check`, `rust-build` (builds the tests once, uploads the binaries) and `rust-test` (shards that run them: the runtime's integration tests in two groups, `rest` for everything else), `rust-test-query` (the runtime's query feature tests), `wasm-query` (query WASM module and its package, isolation guard), `wasm-js` (`build.sh`, native Node module, typechecks, React Flow example, notices), `msrv`; `check` collects them | by the changed paths, below | everything |
 | `platforms.yml` | `plan`, `platform` (one job per platform), `compare` | Linux x64, `fast` builds | all four platforms, `release` builds |
 | `node-binaries.yml` | `plan`, `platform` (four platforms) | only with the label `node-binaries`, or when it changes `node-binaries.yml` or `release.yml` | every release (called by `release.yml`), and by hand |
 | `export.yml`, `dco.yml` | export package tests, sign-off check | as before | as before |
@@ -113,6 +113,15 @@ The changed paths of a pull request (`tools/ci-changes.sh`) choose the jobs of `
   `examples/cypher`, `packages/viewer/fixtures`, `packages/contracts/src/generated`): `rust-test`, `rust-test-query` and `msrv` are skipped, the
   WASM and JavaScript jobs run;
 - anything else, including a change of `.github/` or `Cargo.*`: everything.
+
+Within the Rust jobs a pull request tests only the crates it changes and the crates that depend on them
+(`tools/ci-crates.mjs`, from `cargo metadata`; dev dependencies count): a change in `crates/query-cli` runs that crate's tests,
+a change in `crates/layout` runs layout, the runtime and the crates above them. A path that belongs to no crate and that the
+Rust tests may read (the lock file, workspace manifests, `.github/`, `tools/`, fixtures and datasets) runs everything, as does
+`main` after a merge and a release. The runtime's integration tests (`crates/runtime/tests/all.rs`) are split by module into
+the shards `runtime-1` and `runtime-2` (`tools/ci-shards.json`; `runtime-1` lists its modules, `runtime-2` is `["*"]` and runs every other module, so a new module needs no entry;
+the lists are balanced by measured time, the method is recorded in that file). The one result
+of the workflow is `check`.
 
 A skipped job counts as passed for a required check, and `check` always reports (it fails if any job failed). The Rust tests
 run in the profile `ci-test` (`Cargo.toml`): optimised, but with `overflow-checks` and `debug-assertions` as in the debug

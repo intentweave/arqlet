@@ -260,3 +260,21 @@ fn the_hints_survive_a_patch_a_toggle_and_a_refinement() {
     let again = on(&snapshot, json!({"op": "refine", "threads": 4}));
     assert_eq!(again["snapshot"], *refined);
 }
+
+/// #1007: a cycle behind a `first` node is broken where it is entered, not at the first id: `start -> z -> a -> z` ranks `z`
+/// before `a` (id order alone would take `a` first and turn the edge `z -> a`), and the link `a -> z` is the one turned.
+#[test]
+fn a_cycle_is_broken_where_it_is_entered() {
+    let g = json!({"nodes": [node("start", None), node("a", None), node("z", None), node("end", None)],
+        "edges": [edge("e1", "start", "z"), edge("e2", "z", "a"), edge("e3", "a", "z"), edge("e4", "a", "end")],
+        "defaultDirection": "lr"});
+    let s = import(&g, json!({"layerHints": {"start": "first", "end": "last"}}));
+    let in_plan = |a: &str, b: &str| layer(&s, "<root>", a) < layer(&s, "<root>", b);
+    assert!(
+        in_plan("start", "z") && in_plan("z", "a") && in_plan("a", "end"),
+        "{:?}",
+        ranks(&s, "<root>")
+    );
+    let reversed = &s["layeredPlans"]["<root>"]["reversedLinks"];
+    assert_eq!(reversed, &json!([{"source": "a", "target": "z"}]));
+}

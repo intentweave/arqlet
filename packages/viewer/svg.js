@@ -379,6 +379,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   :glyph?element('circle',{cx:glyph.cx,cy:glyph.cy,r:glyph.r,...look})
   :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):outline?element('polygon',{points:outline.map(p=>`${p.x},${p.y}`).join(' '),...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
  g.append(shape);if(hl&&lit.has(n.id)&&!glyph&&!attribute)glow(shape);
+ // Provisional (#1007): `ring` on a circle node: a second disc in the stroke's colour, `ring` units inside the outline (a final state).
+ if(n.shape==='circle'&&own.ring>0&&!glyph&&!attribute&&!skL)g.append(element('circle',{cx,cy,r:Math.max(0,Math.min(r.width,r.height)/2-(own.strokeWidth??1)/2-own.ring),fill:look.stroke,stroke:'none','pointer-events':'none'}));
  if(lineMode&&!attribute&&glyph?.kind!=='tick'){shape.setAttribute('fill','none');if(!glyph)hairline(shape);}
  // Provisional (partly shown containers): a rest (`rest:<container>`, kind `rest`) holds the children a container does not show; its outline is dashed, so that it reads as "more here".
  if(n.kind==='rest'&&!outline&&glyph?.kind!=='tick')shape.setAttribute('stroke-dasharray','6 4');

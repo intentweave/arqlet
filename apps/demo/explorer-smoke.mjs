@@ -23,8 +23,8 @@ export function looseEnds(scene, tol = 1.5) {
   return bad;
 }
 
-export async function explorerSmoke({dist, run}) {
-  const model = await import(pathToFileURL(join(dist, 'explorer-model.js')));
+export async function explorerSmoke({dist, mods, run}) {
+  const model = await import(pathToFileURL(join(mods, 'explorer-model.js')));
   const config = JSON.parse(readFileSync(join(dist, 'explorer.json'), 'utf8'));
   const datasets = JSON.parse(readFileSync(join(dist, 'datasets.json'), 'utf8'));
   const record = datasets.find(d => d.id === config.dataset);
