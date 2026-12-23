@@ -242,6 +242,11 @@ const mesh = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/e
 requests.push(['import over the grid bound, sparse repair', {...mesh, options: {...mesh.options, sparseRepairGrid: true}}]);
 // A bus view whose first routing leaves conflicts, so the second routing pass and its overlap resolution run (#212, #229).
 requests.push(['import with the second routing pass', JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), '60', '12', 'organic', 'lines', '60', '250'], {maxBuffer: 1 << 30}).toString())]);
+// Bus taps and bars past boxes (#220): drawn as bars, as lines, and a view whose tap search goes over its first grid bound.
+for (const [name, args] of [['bus bars past boxes', ['100', '30', 'organic', 'bar', '60', '250', '11']], ['bus lines past boxes', ['100', '30', 'organic', 'lines', '60', '250', '11']],
+  ['bus bars, tap search over the grid bound', ['200', '60', 'organic', 'bar', '120', '500', '7']]]) {
+  requests.push(['import ' + name, JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), ...args], {maxBuffer: 1 << 30}).toString())]);
+}
 // An incremental patch (#257, `incrementalPatch`): a few nodes and edges into one container of an organic view, with and
 // without buses; the local path and its checks must give the same answer natively and in WASM.
 for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus lines', 40, 6, 'lines'], ['bus bars', 40, 6, 'bar']]) {
@@ -263,6 +268,26 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
   requests.push(['measure nodeText (details in a box)', measured]);
   const sized = JSON.parse(execFileSync(native, {input: JSON.stringify(measured), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push(['scene of a box sized by text', {op: 'scene', snapshot: sized}]);
+}
+// Collapsible compartments (#1150, provisional): rows in compartments, a fold and an unfold through `measure`, and the scenes.
+{
+  const nd = id => ({id, kind: 'class', label: id});
+  const edge = (id, source, target) => ({id, kind: 'uses', source, target});
+  const graph = {nodes: ['cls', 'a', 'b', 'e'].map(nd), edges: [edge('e1', 'a', 'cls'), edge('e2', 'cls', 'b'), edge('e3', 'e', 'cls')],
+    ports: [{id: 'p1', nodeId: 'cls', side: 'left', offset: 0.5, row: 'a2'}, {id: 'p2', nodeId: 'cls', side: 'left', offset: 0.5, row: 'a3'}, {id: 'p3', nodeId: 'cls', side: 'right', offset: 0.5, row: 'o1'}],
+    edgePorts: [{edgeId: 'e1', sourcePort: null, targetPort: 'p1'}, {edgeId: 'e3', sourcePort: null, targetPort: 'p2'}, {edgeId: 'e2', sourcePort: 'p3', targetPort: null}]};
+  const row = (id, compartment) => ({id, label: id, width: 120, height: 20, ...(compartment ? {compartment} : {})});
+  const nodeRows = {cls: [row('name'), row('a1', 'attributes'), row('a2', 'attributes'), row('a3', 'attributes'), row('o1', 'operations'), row('o2', 'operations')]};
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const opened = run({op: 'import', graph, limit: 40, options: {nodeRows}}).snapshot;
+  const on = (snapshot, extra) => ({snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, ...extra});
+  requests.push(['import with compartments', {op: 'import', graph, limit: 40, options: {nodeRows}}],
+    ['import with a folded compartment', {op: 'import', graph, limit: 40, options: {nodeRows, foldedCompartments: {cls: ['attributes']}}}],
+    ['measure foldCompartments (fold)', {op: 'measure', ...on(opened, {foldCompartments: {cls: {attributes: true, operations: true}}})}]);
+  const folded = run({op: 'measure', ...on(opened, {foldCompartments: {cls: {attributes: true, operations: true}}})}).snapshot;
+  requests.push(['scene of a folded compartment', {op: 'scene', snapshot: folded}],
+    ['measure foldCompartments (unfold)', {op: 'measure', ...on(folded, {foldCompartments: {cls: {attributes: false, operations: false}}})}],
+    ['measure foldCompartments (unknown compartment refused)', {op: 'measure', ...on(opened, {foldCompartments: {cls: {nope: true}}})}]);
 }
 // A preview inside a collapsed container (#968, `appearance.containerPreview`): the scene of a collapsed view with the option, and a peek of it.
 {
@@ -451,6 +476,19 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
   const expecting = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push(['import expectWrites', {op: 'import', graph: bundled, limit: 100, options: {expectWrites: true}}],
     ['add after import expectWrites', {op: 'add', snapshot: expecting, expectedRevision: expecting.revision, sourceId: 'a', label: 'w'}]);
+}
+// Labels at the ends of an edge (#1151, provisional): a small class diagram with a role and a multiplicity at both ends of every
+// association, two parallel associations and a self-loop; at one and four threads.
+{
+  const edge = (id, source, target) => ({id, kind: 'association', source, target});
+  const diagram = {nodes: ['Customer', 'Order', 'Item', 'Address'].map(id => ({id, kind: 'class', label: id})),
+    edges: [edge('places', 'Customer', 'Order'), edge('lines', 'Order', 'Item'), edge('gift', 'Order', 'Item'), edge('home', 'Customer', 'Address'),
+      edge('work', 'Customer', 'Address'), edge('parent', 'Item', 'Item')]};
+  const spec = text => ({text, width: 8 * Math.max(...text.split('\n').map(l => l.length)), height: 14 * text.split('\n').length});
+  const ends = Object.fromEntries(diagram.edges.map(e => [e.id, {source: spec(`${e.id}\n1`), target: spec(`${e.target.toLowerCase()}\n0..*`)}]));
+  for (const threads of [1, 4]) requests.push([`import edgeEndLabels t${threads}`, {op: 'import', graph: diagram, limit: 100, options: {edgeEndLabels: ends, threads}}]);
+  const labelled = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: diagram, limit: 100, options: {edgeEndLabels: ends}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['scene edgeEndLabels', {op: 'scene', snapshot: labelled}]);
 }
 // The root strategy switch of a layered snapshot to `octilinear` with the aspect option (#717), and a stale switch refused.
 {
@@ -1490,9 +1528,9 @@ if (node) {
     {op: 'layout'},
     // #1046: removals in place on a flat session (and the same graph with communities that no container needs): edges, a leaf with edges,
     // a subtree, a container and its member, the symbols of a file one by one, a payload between, refusals, a removal together with a
-    // write (the copying path's); the layout, and the content. (The session's `memory` is compared at the end of the script: after in-place writes the native Node module's `memory`
-    // differs from layout-command's (no patch cache kept, id tables that layout-command does not hold), seen with additions alone as
-    // well, so an import that starts afresh follows.)
+    // write (the copying path's); the layout, and the content. (The default session's `memory` is compared at the end of the script, after an import that starts afresh:
+    // a `copy` session holds the form of the copying path after deferred writes, so its `memory` differs from layout-command's until then (#1081, `writes` in the answer);
+    // the comparison right after in-place writes is made with a session opened `writes: 'inPlace'`, below.)
     ...[0, 40].flatMap(communities => [
       {op: 'import', graph: (() => {
         const nodes = [];
@@ -1574,12 +1612,38 @@ if (node) {
   }
   // The session's memory estimate, against the native binary's session of the same requests (the module's own heap count,
   // `heapBytes` and `heapPeakBytes`, is the adapter's and left out).
-  const memory = (await session.text('{"op":"memory"}')).replace(/,"heapBytes":\d+/, '').replace(/,"heapPeakBytes":\d+/, '');
+  const hostFields = text => text.replace(/,"heapBytes":\d+/, '').replace(/,"heapPeakBytes":\d+/, '').replace(/,"writes":"\w+"/, '');
+  const memory = hostFields(await session.text('{"op":"memory"}'));
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request})), {session: 1, request: {op: 'memory'}}];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
     .toString().trim().split('\n').at(-1);
   if (memory !== binary) { sessionDiffer++; console.error('native Node module and layout-command differ in a session: memory'); }
   await session.close();
+  // #1081: `memory` right after a stretch of in-place writes (additions, removals), where a fresh import does not hide it: a Node session
+  // opened with `writes: 'inPlace'` holds what `layout-command`'s session does, and the default (`copy`) session says it does not (`writes`).
+  {
+    const stretch = [
+      {op: 'import', graph: {nodes: ['fa', 'fb', 'fc'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
+        edges: [{id: 'fe1', kind: 'calls', source: 'fa', target: 'fb'}, {id: 'fe2', kind: 'calls', source: 'fb', target: 'fc'}]}, limit: 100, scene: false, options: {levelOfDetail: {depth: 1}}},
+      {op: 'patch', layout: 'now', scene: false, patch: {nodes: [{id: 'fwarm', kind: 'fn', label: 'warm', parentId: 'fa'}]}},
+      ...Array.from({length: 7}, (_, k) => ({op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: `fn${k}`, kind: 'fn', label: `n${k}`, parentId: k % 2 ? 'fb' : 'fa'}],
+        edges: [{id: `fx${k}`, kind: 'calls', source: `fn${k}`, target: k ? `fn${k - 1}` : 'fc'}, {id: `fs${k}`, kind: 'calls', source: `fn${k}`, target: `fn${k}`}]}})),
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['fx3']}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['fn5']}},
+    ];
+    const memoryAfter = async writes => {
+      const s = await node.openSession(writes ? {writes} : undefined);
+      for (const request of stretch) await s.text(JSON.stringify(request));
+      const text = await s.text('{"op":"memory"}');
+      await s.close();
+      return text;
+    };
+    const stretchLines = [{session: 'open'}, ...stretch.map(request => ({session: 1, request})), {session: 1, request: {op: 'memory'}}];
+    const reference = execFileSync(native, ['--sessions'], {input: stretchLines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30}).toString().trim().split('\n').at(-1);
+    const inPlace = await memoryAfter('inPlace');
+    if (!inPlace.includes('"writes":"inPlace"') || hostFields(inPlace) !== reference) { sessionDiffer++; console.error('native Node module (writes: inPlace) and layout-command differ after in-place writes: memory'); }
+    if (!(await memoryAfter()).includes('"writes":"copy"')) { sessionDiffer++; console.error('native Node module: the default session does not say writes: copy in memory'); }
+  }
   wasmText.close(handle);
   nodeSessionsDiffer = sessionDiffer;
   console.error(`native Node module: ${requests.length} requests and ${script.length} session requests compared with WASM byte for byte (memory with layout-command), ${sessionDiffer ? 'DIFFERENT' : 'same'}`);
@@ -1686,9 +1750,10 @@ let foldDiffer = 0;
   const script = [
     {op: 'import', graph: {nodes, edges}, limit: 3000, layout: 'defer', scene: false, options: {levelOfDetail: {depth: 0}}},
     {op: 'layout', scene: false},
-    // (writes the in-place paths of #528 and #1046 decline: a removal together with an addition, which the copying path judges as a whole;
-    // the chunks start after four of these)
-    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`], nodes: [{id: `z${t}`, kind: 'k1', label: `z${t}`, parentId: 'n0'}]})),
+    // (writes the in-place paths of #528 and #1046 decline: a removal and an addition together with an edge change, which only the
+    // copying path judges; the chunks start after four of these. The in-place paths do not start chunks, and the Node module's
+    // sessions write by copy, so a write they take here would leave the Node module and the other hosts with different folds)
+    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`], changeEdges: [{id: `e${200 + t}`, weight: t}], nodes: [{id: `z${t}`, kind: 'k1', label: `z${t}`, parentId: 'n0'}]})),
     write({nodes: [{id: 'x0', kind: 'k1', label: 'x0', parentId: 'n0'}], edges: [{id: 'xe0', kind: 'uses', source: 'x0', target: 'n7'}]}),
     write({removeNodes: ['n1503', 'n2507'], removeEdges: ['e5', 'e3000']}),
     {op: 'fold', expectedRevision: 0},

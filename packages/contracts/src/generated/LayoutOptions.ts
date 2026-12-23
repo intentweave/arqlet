@@ -7,6 +7,7 @@ import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { ContainerSizing } from "./ContainerSizing";
 import type { CrossingEdges } from "./CrossingEdges";
+import type { EdgeEndLabels } from "./EdgeEndLabels";
 import type { EdgeRouting } from "./EdgeRouting";
 import type { GroupingCriterion } from "./GroupingCriterion";
 import type { Hidden } from "./Hidden";
@@ -64,6 +65,15 @@ expectWrites: boolean,
  */
 markBackEdges?: boolean, portLabels: { [key in string]: LabelSpec },
 /**
+ * Provisional (#1151): labels at the two ends of an edge (a role name, a multiplicity), keyed by edge id, each measured by
+ * the host as `edge_labels` are. The engine places each beside its end of the route (the first point for the source, the last
+ * for the target), off nodes, ports, routes and other labels; the scene lists it in `labels` with kind `end` and the id
+ * `<edge id>#source` or `<edge id>#target`. An end label that finds no free place is named in `labelsOmitted` and in a routing
+ * issue, never drawn over something. An edge the drawing lacks, or a bundled route, gets none. Omitted when empty, so
+ * default output does not change.
+ */
+edgeEndLabels?: { [key in string]: EdgeEndLabels },
+/**
  * Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
  */
 candidates: Array<number>,
@@ -89,6 +99,12 @@ labelPositions?: { [key in string]: Point },
  * Rows of leaf nodes (ADR 0011). A node with rows takes its size from them instead of from `node_sizes`.
  */
 nodeRows?: { [key in string]: Array<Row> },
+/**
+ * Provisional (#1150): the compartments of a node's rows (`Row::compartment`) that are folded, keyed by node id. A folded
+ * compartment shows one header row (`compartment:NAME`, labelled `NAME (n)`) in place of its rows; a row port bound to one
+ * of them sits on the header. Omitted when empty, so a request without it gives the same output as before.
+ */
+foldedCompartments?: { [key in string]: Array<string> },
 /**
  * Provisional (#772): text blocks of leaf nodes (parameters of a block), keyed by node id: the host's text of one or more
  * lines with the size it measured. The box of the node grows to hold the block under its title (`NODE_TEXT_TOP`), and

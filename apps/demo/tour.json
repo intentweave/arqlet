@@ -1998,8 +1998,8 @@
       "title": "Diagram types",
       "dataset": "diagram-types",
       "provisional": true,
-      "caption": "Three diagram types on the one layered engine, each with a style preset of the viewer: a call graph, a rule dependency graph with findings, and a cause-effect graph with its decision table.",
-      "limits": "Provisional throughout. The call graph is the static form only: no lanes by a field, no fork and join bars, no rank from time (#1003). Its parameters, namespace, async flag and call counts are data the page gives; the engine reads only the sizes of their rows, nothing is measured from code, the sizes of the rows are written into the request (the engine measures no text), and calls attach to the box, not to a row. In the rule graph the findings come from the host, here two queries; binding a style to a query result and the analysis itself are not built (#1008). The cause-effect table is given by the host and nothing is evaluated; there is no negation circle and no link between a table column and the drawing (#1006). The presets are drawn for a dark surface, and the page keeps the text of their dark boxes light on a light section.",
+      "caption": "Four diagram types on the one layered engine, each with a style preset of the viewer: a call graph, a rule dependency graph with findings, a cause-effect graph with its decision table, and a state machine.",
+      "limits": "Provisional throughout. The call graph is the static form only: no lanes by a field, no fork and join bars, no rank from time (#1003). Its parameters, namespace, async flag and call counts are data the page gives; the engine reads only the sizes of their rows, nothing is measured from code, the sizes of the rows are written into the request (the engine measures no text), and calls attach to the box, not to a row. In the rule graph the findings come from the host, here two queries; binding a style to a query result and the analysis itself are not built (#1008). The cause-effect table is given by the host and nothing is evaluated; there is no negation circle and no link between a table column and the drawing (#1006). The state machine is provisional too: the engine sees an ordinary graph, and the options (sizes, rows, labels, regions as lanes) come from a viewer module that nothing evaluates, so no state is executed and no coverage is computed. Entry, do and exit are rows of a state without folding (#1150); a composite state has no rows, and a decision diamond has no diagnostics (#1161); there is no profile package yet (#1154) and no matrix or coverage view yet (#1007, part b). The presets are drawn for a dark surface, and the page keeps the text of their dark boxes light on a light section.",
       "doc": "packages/viewer/README.md",
       "requests": [
         {
@@ -2378,6 +2378,309 @@
           "snapshot": {
             "$ref": "6.snapshot"
           }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph.graphs.state-machine"
+          },
+          "limit": 100,
+          "options": {
+            "markBackEdges": true,
+            "layerHints": {
+              "order.init": "first",
+              "pay.init": "first",
+              "ful.init": "first",
+              "order.final": "last"
+            },
+            "swimlanes": {
+              "kinds": [
+                "region"
+              ]
+            },
+            "nodeSizes": {
+              "order.init": {
+                "width": 16,
+                "height": 16
+              },
+              "fork1": {
+                "width": 8,
+                "height": 48
+              },
+              "join1": {
+                "width": 8,
+                "height": 48
+              },
+              "decide": {
+                "width": 28,
+                "height": 28
+              },
+              "rejected": {
+                "width": 83,
+                "height": 40
+              },
+              "pay.init": {
+                "width": 16,
+                "height": 16
+              },
+              "onhold": {
+                "width": 80,
+                "height": 40
+              },
+              "pay.h": {
+                "width": 26,
+                "height": 26
+              },
+              "ful.init": {
+                "width": 16,
+                "height": 16
+              },
+              "pack": {
+                "width": 80,
+                "height": 40
+              },
+              "paused": {
+                "width": 80,
+                "height": 40
+              },
+              "ful.hs": {
+                "width": 30,
+                "height": 30
+              },
+              "cancelled": {
+                "width": 90,
+                "height": 40
+              },
+              "merge1": {
+                "width": 28,
+                "height": 28
+              },
+              "order.final": {
+                "width": 24,
+                "height": 24
+              }
+            },
+            "nodeRows": {
+              "draft": [
+                {
+                  "id": "title",
+                  "label": "Draft",
+                  "width": 54,
+                  "height": 22
+                },
+                {
+                  "id": "entry",
+                  "label": "entry / openCart",
+                  "width": 116,
+                  "height": 18
+                },
+                {
+                  "id": "do",
+                  "label": "do / autosave",
+                  "width": 96,
+                  "height": 18
+                },
+                {
+                  "id": "exit",
+                  "label": "exit / lockCart",
+                  "width": 109,
+                  "height": 18
+                }
+              ],
+              "credit": [
+                {
+                  "id": "title",
+                  "label": "CreditCheck",
+                  "width": 105,
+                  "height": 22
+                },
+                {
+                  "id": "entry",
+                  "label": "entry / requestScore",
+                  "width": 142,
+                  "height": 18
+                }
+              ],
+              "stock": [
+                {
+                  "id": "title",
+                  "label": "StockCheck",
+                  "width": 96,
+                  "height": 22
+                },
+                {
+                  "id": "do",
+                  "label": "do / reserveItems",
+                  "width": 123,
+                  "height": 18
+                }
+              ],
+              "authorize": [
+                {
+                  "id": "title",
+                  "label": "Authorize",
+                  "width": 88,
+                  "height": 22
+                },
+                {
+                  "id": "entry",
+                  "label": "entry / holdFunds",
+                  "width": 123,
+                  "height": 18
+                }
+              ],
+              "capture": [
+                {
+                  "id": "title",
+                  "label": "Capture",
+                  "width": 71,
+                  "height": 22
+                },
+                {
+                  "id": "entry",
+                  "label": "entry / chargeCard",
+                  "width": 129,
+                  "height": 18
+                },
+                {
+                  "id": "exit",
+                  "label": "exit / releaseHold",
+                  "width": 129,
+                  "height": 18
+                }
+              ],
+              "pick": [
+                {
+                  "id": "title",
+                  "label": "Pick",
+                  "width": 46,
+                  "height": 22
+                },
+                {
+                  "id": "do",
+                  "label": "do / scanItems",
+                  "width": 103,
+                  "height": 18
+                }
+              ],
+              "ship": [
+                {
+                  "id": "title",
+                  "label": "Ship",
+                  "width": 46,
+                  "height": 22
+                },
+                {
+                  "id": "entry",
+                  "label": "entry / handOver",
+                  "width": 116,
+                  "height": 18
+                }
+              ],
+              "delivered": [
+                {
+                  "id": "title",
+                  "label": "Delivered",
+                  "width": 88,
+                  "height": 22
+                },
+                {
+                  "id": "entry",
+                  "label": "entry / sendReceipt",
+                  "width": 136,
+                  "height": 18
+                }
+              ]
+            },
+            "edgeLabels": {
+              "t2": {
+                "text": "edit / recalculate",
+                "width": 129,
+                "height": 18
+              },
+              "t3": {
+                "text": "submit",
+                "width": 50,
+                "height": 18
+              },
+              "t6": {
+                "text": "creditOk",
+                "width": 63,
+                "height": 18
+              },
+              "t7": {
+                "text": "reserved",
+                "width": 63,
+                "height": 18
+              },
+              "t9": {
+                "text": "[approved]",
+                "width": 76,
+                "height": 18
+              },
+              "t11": {
+                "text": "revise",
+                "width": 50,
+                "height": 18
+              },
+              "t13": {
+                "text": "authorized",
+                "width": 76,
+                "height": 18
+              },
+              "t14": {
+                "text": "timeout",
+                "width": 57,
+                "height": 18
+              },
+              "t15": {
+                "text": "resume",
+                "width": 50,
+                "height": 18
+              },
+              "t18": {
+                "text": "picked",
+                "width": 50,
+                "height": 18
+              },
+              "t19": {
+                "text": "packed / printLabel",
+                "width": 136,
+                "height": 18
+              },
+              "t20": {
+                "text": "suspend",
+                "width": 57,
+                "height": 18
+              },
+              "t21": {
+                "text": "resume",
+                "width": 50,
+                "height": 18
+              },
+              "t23": {
+                "text": "done",
+                "width": 37,
+                "height": 18
+              },
+              "t24": {
+                "text": "cancel [not shipped]",
+                "width": 142,
+                "height": 18
+              },
+              "t25": {
+                "text": "cancel",
+                "width": 50,
+                "height": 18
+              }
+            }
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "8.snapshot"
+          }
         }
       ],
       "view": {
@@ -2385,7 +2688,8 @@
         "decor": {
           "1": "callGraph",
           "3": "ruleDependencies",
-          "7": "causeEffect"
+          "7": "causeEffect",
+          "9": "stateMachine"
         }
       },
       "checks": [
@@ -2412,6 +2716,14 @@
         {
           "at": "7.scene.routes.length",
           "min": 10
+        },
+        {
+          "at": "8.ok",
+          "equals": true
+        },
+        {
+          "at": "9.scene.routes.length",
+          "min": 28
         },
         {
           "at": "4.rowCount",
@@ -2474,6 +2786,24 @@
           "needs": [
             6,
             7
+          ],
+          "prefetch": [
+            8,
+            9
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "A state machine, an order lifecycle made up for this page, in the names of SysML v2. A state is a rounded box; its entry, do and exit actions are rows below its name, and a transition is written trigger [guard] / effect on its line. Processing has two regions, Payment and Fulfilment, that run in parallel and are drawn as bands one above the other. The small marks are pseudostates: a disc for the start, a ringed disc for the end, a bar for a fork and a join, a diamond for a decision and a merge, H and H* for the history of a region. A transition that runs against the flow is dashed and orange (the option markBackEdges): the return from Rejected to Draft, the self-transition edit, and the returns from the history nodes.",
+          "show": {
+            "scene": 9
+          },
+          "needs": [
+            8,
+            9
           ],
           "camera": {
             "all": true

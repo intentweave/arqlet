@@ -6556,18 +6556,18 @@ impl EngineSession {
                     // A removal renumbers the tables where they stand; an addition extends them by a tail.
                     nodes.renumber_removed(&gone.nodes);
                     edges.renumber_removed(&gone.edges);
-                    let removal = !gone.nodes.is_empty() || !gone.edges.is_empty();
-                    let nodes = if removal {
+                    // What follows the removal is the tail the patch adds.
+                    let nodes = if staged.nodes_added.is_empty() {
                         nodes
                     } else {
                         nodes.extended(n, n - staged.nodes_added.len(), |p| {
                             arqlet_model::GraphRead::node_id_str(&*source, p)
                         })
                     };
-                    let edges = if removal {
+                    let edges = if staged.edges_added.is_empty() {
                         edges
                     } else {
-                        edges.extended(e, staged.edges_before, |p| {
+                        edges.extended(e, e - staged.edges_added.len(), |p| {
                             arqlet_model::GraphRead::edge_id_str(&*source, p)
                         })
                     };

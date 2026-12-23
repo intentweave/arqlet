@@ -1,0 +1,183 @@
+{
+ "schemaVersion": 1,
+ "revision": 1,
+ "layoutVersion": 1,
+ "ports": [],
+ "labels": [],
+ "crossings": [],
+ "showPorts": false,
+ "bounds": {
+  "x": 0,
+  "y": 0,
+  "width": 480,
+  "height": 320
+ },
+ "nodes": [
+  {
+   "id": "P",
+   "kind": "component",
+   "label": "Producer",
+   "parentId": null,
+   "bounds": {
+    "x": 32,
+    "y": 32,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "Q",
+   "kind": "component",
+   "label": "Queue",
+   "parentId": null,
+   "bounds": {
+    "x": 192,
+    "y": 32,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "R",
+   "kind": "component",
+   "label": "Reader",
+   "parentId": null,
+   "bounds": {
+    "x": 352,
+    "y": 32,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "X",
+   "kind": "component",
+   "label": "Sink",
+   "parentId": null,
+   "bounds": {
+    "x": 32,
+    "y": 224,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  },
+  {
+   "id": "Y",
+   "kind": "component",
+   "label": "Log",
+   "parentId": null,
+   "bounds": {
+    "x": 352,
+    "y": 224,
+    "width": 96,
+    "height": 48
+   },
+   "container": false,
+   "aggregate": false,
+   "collapsed": false,
+   "invalid": false
+  }
+ ],
+ "routes": [],
+ "busLines": [
+  {
+   "id": "bus",
+   "label": "events",
+   "kind": "bus",
+   "bounds": {
+    "x": 32,
+    "y": 144,
+    "width": 416,
+    "height": 8
+   },
+   "taps": [
+    {
+     "edge": "t1",
+     "node": "P",
+     "points": [
+      {
+       "x": 80,
+       "y": 80
+      },
+      {
+       "x": 80,
+       "y": 144
+      }
+     ]
+    },
+    {
+     "edge": "t2",
+     "node": "Q",
+     "points": [
+      {
+       "x": 240,
+       "y": 80
+      },
+      {
+       "x": 240,
+       "y": 144
+      }
+     ]
+    },
+    {
+     "edge": "t3",
+     "node": "X",
+     "points": [
+      {
+       "x": 80,
+       "y": 152
+      },
+      {
+       "x": 80,
+       "y": 224
+      }
+     ]
+    },
+    {
+     "edge": "t4",
+     "node": "Y",
+     "points": [
+      {
+       "x": 400,
+       "y": 152
+      },
+      {
+       "x": 400,
+       "y": 224
+      }
+     ]
+    },
+    {
+     "edge": "t5",
+     "node": "R",
+     "points": [
+      {
+       "x": 400,
+       "y": 144
+      },
+      {
+       "x": 400,
+       "y": 80
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

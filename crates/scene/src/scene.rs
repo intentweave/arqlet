@@ -284,6 +284,12 @@ pub struct SceneRow {
     pub id: String,
     pub label: String,
     pub bounds: Rect,
+    /// Provisional (#1150): the compartment the row belongs to. Omitted for a row without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compartment: Option<String>,
+    /// Provisional (#1150): the row is the header of a folded compartment (its rows are not drawn). Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
 }
 
 /// Provisional (ADR 0049 section 3, display fields of a lens): the fields a request named for the kind of a node or route.
@@ -999,7 +1005,10 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
 /// `Scene::labels_omitted`).
 fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
     let options = &snapshot.options;
-    if options.edge_labels.is_empty() && options.port_labels.is_empty() {
+    if options.edge_labels.is_empty()
+        && options.port_labels.is_empty()
+        && options.edge_end_labels.is_empty()
+    {
         return Vec::new();
     }
     // A label is told apart by its kind and id: an edge, a bus and a port may share an id (the answer lists ids only).
@@ -1043,6 +1052,18 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
             asked.push(("bus", &bus.id));
         }
     }
+    // Provisional (#1151): the ends of an edge that is drawn (not a follower of a bundle's route), as `<edge>#source` or `#target`.
+    let end_ids: Vec<(String, String)> = options
+        .edge_end_labels
+        .iter()
+        .filter(|(id, _)| routes.contains(id.as_str()))
+        .flat_map(|(id, ends)| {
+            [("source", &ends.source), ("target", &ends.target)]
+                .into_iter()
+                .filter(|(_, spec)| spec.is_some())
+                .map(move |(end, _)| ("end".to_string(), format!("{id}#{end}")))
+        })
+        .collect();
     for id in options.port_labels.keys() {
         if ports.contains(id.as_str()) {
             asked.push(("port", id));
@@ -1053,6 +1074,12 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
         .filter(|label| !placed.contains(label))
         .map(|(_, id)| id.to_string())
         .collect();
+    omitted.extend(
+        end_ids
+            .into_iter()
+            .filter(|(kind, id)| !placed.contains(&(kind.as_str(), id.as_str())))
+            .map(|(_, id)| id),
+    );
     omitted.stable_sort();
     omitted.dedup();
     omitted
@@ -2346,7 +2373,8 @@ mod tests {
 
 /// The rows of a node, stacked from the top inside its padding (ADR 0011), as the model places them.
 fn node_rows(snapshot: &Snapshot, id: &str, bounds: &Rect) -> Vec<SceneRow> {
-    let Some(rows) = snapshot.options.node_rows.get(id) else {
+    let in_use = snapshot.options.rows_in_use();
+    let Some(rows) = in_use.get(id) else {
         return Vec::new();
     };
     arqlet_model::row_bounds(bounds, rows)
@@ -2356,6 +2384,8 @@ fn node_rows(snapshot: &Snapshot, id: &str, bounds: &Rect) -> Vec<SceneRow> {
             id: row.id.clone(),
             label: row.label.clone(),
             bounds,
+            compartment: row.compartment.clone(),
+            folded: !row.stands_for.is_empty(),
         })
         .collect()
 }

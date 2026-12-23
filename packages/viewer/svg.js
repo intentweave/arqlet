@@ -1,4 +1,5 @@
 import {FLOW_CSS,FLOW_DASH,flowAttributes} from './flow.js';
+import {arrowShapeOf,headElements,shapeSpec,trimFits,trimOf,trimPoints} from './arrowheads.js';
 import {isSceneColumns,sceneOfColumns} from './scene-columns.js';
 import {createStyle, glyphOf, orientGlyphs, outlineOf, routeToGlyphs} from './style.js';
 import {hatchPath, sketchHatch, sketchOf, sketchPath, sketchPoints, sketchShape} from './sketch.js';
@@ -47,7 +48,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix,highlight,labels,flow,reducedMotion}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onCompartment,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix,highlight,labels,flow,reducedMotion}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // Provisional (#1000): the hand-drawn look (sketch.js). A sketched box is one path holding both strokes, a sketched route one
@@ -70,8 +71,9 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const still=reducedMotion??(typeof globalThis.matchMedia==='function'&&globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches),flowOn=!!flow,flowMoves=flowOn&&!still,flowOptions=typeof flow==='object'?flow:{};
  if(flowMoves)svg.append(element('style',{},FLOW_CSS));
  // One marker per arrowhead colour: the theme's is the first (its id is the host's), a style's others follow.
- const markers=new Map([[T.arrow,markerId]]);
- const markerFor=colour=>{if(!colour||colour===T.arrow)return markerId;if(!markers.has(colour)){const id=`${markerId}-${markers.size}`;const m=element('marker',{id,viewBox:'0 0 10 10',refX:9,refY:5,markerUnits:'userSpaceOnUse',markerWidth:8,markerHeight:8,orient:'auto-start-reverse'});m.append(element('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:colour}));defs.append(m);markers.set(colour,id);}return markers.get(colour);};
+ const markers=new Map([[`${T.arrow}|triangle|false`,markerId]]);
+ // Provisional (#1152): a marker per colour and head shape; a hollow head sits at the base of a route that was cut short (`trimmed`).
+ const markerFor=(colour,shape='triangle',trimmed=false)=>{if((!colour||colour===T.arrow)&&shape==='triangle')return markerId;const key=`${colour||T.arrow}|${shape}|${trimmed}`;if(!markers.has(key)){const id=`${markerId}-${markers.size}`,spec=shapeSpec(shape);const m=element('marker',{id,viewBox:'0 0 10 10',refX:trimmed?10-spec.trim:spec.tip,refY:5,markerUnits:'userSpaceOnUse',markerWidth:8,markerHeight:8,orient:'auto-start-reverse',...(shape==='triangle'?{}:{overflow:'visible'})});for(const e of headElements(shape,colour||T.arrow))m.append(element(e.tag,e.attrs));defs.append(m);markers.set(key,id);}return markers.get(key);};
  const nodes=new Map(scene.nodes.map(n=>[n.id,n])),absolute=new Map(scene.nodes.map(n=>[n.id,n.bounds]));
  // Provisional (#1065, ADR 0047 section 9.8), all off by default: line drawing (the sheet's `lineDrawing`: no fills, hairlines that keep
  // one pixel at any scale), highlight and dim (`highlight` ids at full strength, the others at the sheet's `dimOpacity`; `faded` nodes
@@ -270,7 +272,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  // and the junctions as dots below. A net is drawn per edge instead (its routes are whole) when its edges differ in look, stand for
  // several edges, or end at a glyph.
  const byRoute=new Map(scene.routes.map(r=>[r.id,r])),netOf=new Map();
- for(const net of scene.nets??[]){const members=net.edges.map(m=>byRoute.get(m.edge)),sig=r=>{const l=looks.edge(r);return JSON.stringify([l.stroke,l.width,l.opacity,l.dash,l.arrow]);};
+ for(const net of scene.nets??[]){const members=net.edges.map(m=>byRoute.get(m.edge)),sig=r=>{const l=looks.edge(r);return JSON.stringify([l.stroke,l.width,l.opacity,l.dash,l.arrow,l.arrowHead]);};
   if(members.every(r=>r&&(r.weight??1)===1&&(r.backWeight===undefined||r.backWeight===null)&&!r.members?.length&&!glyphs.has(r.source)&&!glyphs.has(r.target))&&new Set(members.map(sig)).size===1)for(const r of members)netOf.set(r.id,net);}
  for(const route of scene.routes){const weight=route.weight??1,isActive=route===active,dim=!!active&&!isActive;
   if(netOf.has(route.id)){if(onSelectRoute){const hit=element('polyline',{points:route.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);if(onHover){hit.onpointerenter=()=>onHover({edgeId:route.id});hit.onpointerleave=()=>onHover(null);}svg.append(hit);}continue;}
@@ -283,9 +285,10 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   const look=looks.edge(route);
   const width=look.width??(aggregated?Math.min(7,1+1.2*Math.log2(total+1)):Math.min(4,1.6+0.4*(weight-1)));
   const opacity=look.opacity??(aggregated?0.3+0.55*Math.min(1,Math.log2(total+1)/6):.75);
-  const arrow=look.arrow==='none'||flowMoves?null:markerFor(look.arrow);
+  const headName=look.arrow==='none'||flowMoves?null:arrowShapeOf(look.arrowHead),startName=look.arrow==='none'||flowMoves?null:look.arrowStart!==undefined?arrowShapeOf(look.arrowStart):back>0?headName:null;
+  const cutEnd=headName&&trimFits(drawn,headName),cutStart=startName&&trimFits(drawn.slice().reverse(),startName),shown=cutEnd||cutStart?trimPoints(drawn,cutStart?trimOf(startName):0,cutEnd?trimOf(headName):0):drawn,shownPoints=shown===drawn?points:shown.map(p=>`${p.x},${p.y}`).join(' ');
   const skR=sketchOf(look);
-  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&routeLit(route)?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&routeLit(route)&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:flowOn?{'stroke-dasharray':flowOptions.dash??FLOW_DASH}:{}),...(flowMoves?flowAttributes({weight:total,speed:flowOptions.speed,dash:look.dash??flowOptions.dash}):{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:groupColours?SKETCH_ATTRS:{})});
+  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(shown,route.id,skR.roughness,!!look.dash):shownPoints,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&routeLit(route)?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&routeLit(route)&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:flowOn?{'stroke-dasharray':flowOptions.dash??FLOW_DASH}:{}),...(flowMoves?flowAttributes({weight:total,speed:flowOptions.speed,dash:look.dash??flowOptions.dash}):{}),...(headName?{'marker-end':`url(#${markerFor(look.arrow,headName,cutEnd)})`}:{}),...(startName?{'marker-start':`url(#${markerFor(look.arrow,startName,cutStart)})`}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:groupColours?SKETCH_ATTRS:{})});
   if(hl&&routeLit(route))glow(line);if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=routeFactor(route);if(f<1)line.setAttribute('opacity',round4(f));}
   if(look.count==='none'){}
   else if(aggregated&&total>1){line.append(element('title',{},`${weight} edge${weight===1?'':'s'} ${route.source} → ${route.target}${back?`, ${back} back`:''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},back?`${weight} ⇄ ${back}`:String(weight)));}
@@ -294,12 +297,12 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   if(onSelectRoute){const hit=element('polyline',{points,fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);if(onHover){hit.onpointerenter=()=>onHover({edgeId:route.id});hit.onpointerleave=()=>onHover(null);}svg.append(hit);}
  }
   for(const net of new Set(netOf.values())){
-   const look=looks.edge(byRoute.get(net.edges[0].edge)),skN=sketchOf(look),width=look.width??1.6,opacity=look.opacity??.75,arrow=look.arrow==='none'?null:markerFor(look.arrow);
+   const look=looks.edge(byRoute.get(net.edges[0].edge)),skN=sketchOf(look),width=look.width??1.6,opacity=look.opacity??.75,headName=look.arrow==='none'?null:arrowShapeOf(look.arrowHead);
    const ids=new Set(net.edges.map(m=>m.edge)),dim=!!active&&!ids.has(active.id);
    // The branch each edge ends on (the trunk, -1, for an edge that ends where the trunk does) carries the arrow.
    const ends=new Set(net.edges.map(m=>m.branches.length?m.branches[m.branches.length-1]:-1));
    const part=(index,points,edges)=>{if(points.length<2)return;const isActive=!!active&&edges.includes(active.id),bad=edges.some(id=>{const r=byRoute.get(id);return r.invalid||conflictedRoutes.has(id);});
-    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:skN?sketchPoints(points,`${net.id}:${index}`,skN.roughness,!!look.dash):points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&edges.some(id=>routeLit(byRoute.get(id)))?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&edges.some(id=>routeLit(byRoute.get(id)))&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round',...(skN?{'stroke-linecap':'round',class:'lw-sketch'}:{})});
+    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:(()=>{const shown=headName&&ends.has(index)&&trimFits(points,headName)?trimPoints(points,0,trimOf(headName)):points;return skN?sketchPoints(shown,`${net.id}:${index}`,skN.roughness,!!look.dash):shown.map(p=>`${p.x},${p.y}`).join(' ');})(),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&edges.some(id=>routeLit(byRoute.get(id)))?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&edges.some(id=>routeLit(byRoute.get(id)))&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(headName&&ends.has(index)?{'marker-end':`url(#${markerFor(look.arrow,headName,trimFits(points,headName))})`}:{}),'pointer-events':'none','stroke-linejoin':'round',...(skN?{'stroke-linecap':'round',class:'lw-sketch'}:{})});
     if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=Math.max(...edges.map(id=>routeFactor(byRoute.get(id))));if(f<1)line.setAttribute('opacity',round4(f));}
     svg.append(line);};
    part(-1,net.trunk,[...ids]);
@@ -405,6 +408,9 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
 // is the title, a rule separates it from the others.
 if(n.rows?.length){
   n.rows.forEach((row,i)=>{const b=row.bounds,t=element('text',{x:b.x+6,y:b.y+b.height/2+5,fill:i===0?own.text??T.text:T.row,'font-size':i===0?14:13,'font-weight':i===0?'600':'400',...(row.id?.startsWith('arqlet:property:')?{}:{'pointer-events':'none'})},row.label);if(row.id?.startsWith('arqlet:property:'))t.append(element('title',{},row.label));if(textAt(i===0?14:13))g.append(t);});
+  // Provisional (#1150): the first row of a compartment (or the header row of a folded one) carries a fold marker, `▾` open and
+  // `▸` folded; with `onCompartment(nodeId, compartment, folded, event)` a click on it asks the host to fold or unfold.
+  {const seen=new Set();for(const row of n.rows){if(!row.compartment||seen.has(row.compartment))continue;seen.add(row.compartment);const b=row.bounds,m=element('text',{x:b.x+b.width-14,y:b.y+b.height/2+5,'font-size':13,fill:T.row,class:'lw-compartment-marker','data-compartment-node':n.id,'data-compartment':row.compartment,'data-folded':row.folded?'true':'false','pointer-events':onCompartment?'all':'none',...(onCompartment?{style:'cursor:pointer',role:'button',tabindex:0,'aria-label':`${row.folded?'Unfold':'Fold'} ${row.compartment} of ${n.label}`}:{})},row.folded?'▸':'▾');if(onCompartment)m.onclick=e=>{e.stopPropagation();onCompartment(n.id,row.compartment,!!row.folded,e);};g.append(m);}}
   const t=n.rows[0].bounds;
   if(n.rows.length>1)g.append(element('line',{x1:r.x,y1:t.y+t.height+2,x2:r.x+r.width,y2:t.y+t.height+2,stroke:T.frameStroke,'pointer-events':'none'}));
 }

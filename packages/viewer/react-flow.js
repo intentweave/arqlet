@@ -15,7 +15,7 @@ export function toReactFlow(scene,{overlayNode=false,draggable=false,style:sheet
  // (an interchange): its middle, length, thickness, border width and angle in degrees, and where its name goes.
  const tickOf=n=>{const g=glyphs.get(n.id),o=n.bounds;if(g?.kind==='tick')return {tick:{x1:g.cx-o.x,y1:g.cy-o.y,x2:g.x2-o.x,y2:g.y2-o.y,width:g.width,labelX:g.labelX-o.x,labelY:g.labelY-o.y,align:g.align,baseline:g.baseline}};
   if(g?.kind==='pill')return {pill:{cx:g.cx-o.x,cy:g.cy-o.y,length:g.length,thickness:g.thickness,width:g.width,angle:Math.round(Math.atan2(g.ny,g.nx)*180/Math.PI*1e6)/1e6,labelX:g.labelX-o.x,labelY:g.labelY-o.y,align:g.align,baseline:g.baseline}};return {};};
- const edgeLook=r=>{const o=looks.edge(r),gs=glyphs.get(r.source),gt=glyphs.get(r.target);return {...(gs||gt?{points:routeToGlyphs(r.points,gs,gt)}:{}),stroke:o.stroke??T.route,arrow:o.arrow??T.arrow,...(o.width!==undefined?{width:o.width}:{}),...(o.opacity!==undefined?{opacity:o.opacity}:{}),...(o.dash?{dash:o.dash}:{}),invalid:T.invalid};};
+ const edgeLook=r=>{const o=looks.edge(r),gs=glyphs.get(r.source),gt=glyphs.get(r.target);return {...(gs||gt?{points:routeToGlyphs(r.points,gs,gt)}:{}),stroke:o.stroke??T.route,arrow:o.arrow??T.arrow,...(o.arrowHead?{arrowHead:o.arrowHead}:{}),...(o.arrowStart?{arrowStart:o.arrowStart}:{}),...(o.width!==undefined?{width:o.width}:{}),...(o.opacity!==undefined?{opacity:o.opacity}:{}),...(o.dash?{dash:o.dash}:{}),invalid:T.invalid};};
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const byId=new Map(scene.nodes.map(n=>[n.id,n])),handles=new Map(scene.nodes.map(n=>[n.id,[]]));
  for(const route of scene.routes){

@@ -181,7 +181,7 @@ pub fn unit_outline(
 /// A row of a leaf node's content (ADR 0011): a piece of the content with its own size, stacked from the top in the order
 /// given. The node's size follows from its rows. A row is layout geometry, not a graph node: it takes no part in the
 /// arrangement of the diagram.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -191,6 +191,20 @@ pub struct Row {
     pub label: String,
     pub width: f64,
     pub height: f64,
+    /// Provisional (#1150): the compartment (a named group of rows, such as `attributes`) the row belongs to. A compartment
+    /// can be folded (`LayoutOptions::folded_compartments`): its rows give way to one header row. Rows of one compartment
+    /// need not be adjacent; the header stands where the first of them stood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compartment: Option<String>,
+    /// Provisional (#1150): set only on the header row of a folded compartment (`LayoutOptions::rows_in_use`), never read
+    /// from a request: the ids of the rows it stands for. A port bound to one of them sits on the header.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stands_for: Vec<String>,
+}
+
+/// Provisional (#1150): the id of the header row of a folded compartment.
+pub fn compartment_header_id(compartment: &str) -> String {
+    format!("compartment:{compartment}")
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -2021,6 +2035,59 @@ pub fn node_text_top(rows: Option<&Vec<Row>>) -> f64 {
     }
 }
 
+/// Provisional (#1150): `rows` with each folded compartment replaced by its header row, which is the height of the compartment's
+/// first row and as wide as its widest. A row id that the header stands for is `row_id_in` the header's.
+pub fn fold_rows(rows: &[Row], folded: &BTreeSet<String>) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    for row in rows {
+        match row.compartment.as_deref().filter(|c| folded.contains(*c)) {
+            None => out.push(row.clone()),
+            Some(name) => {
+                let id = compartment_header_id(name);
+                if let Some(header) = out.iter_mut().find(|r| r.id == id) {
+                    header.width = header.width.max(row.width);
+                    header.stands_for.push(row.id.clone());
+                    header.label = format!("{name} ({})", header.stands_for.len());
+                } else {
+                    out.push(Row {
+                        id,
+                        label: format!("{name} (1)"),
+                        width: row.width,
+                        height: row.height,
+                        compartment: Some(name.to_string()),
+                        stands_for: vec![row.id.clone()],
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Provisional (#1150): the id a row port's row has among `rows` as in use: the header's when a folded compartment holds it.
+pub fn row_id_in<'a>(rows: &'a [Row], row_id: &'a str) -> &'a str {
+    rows.iter()
+        .find(|r| r.stands_for.iter().any(|s| s == row_id))
+        .map_or(row_id, |r| r.id.as_str())
+}
+
+impl LayoutOptions {
+    /// Provisional (#1150): the rows as laid out and drawn: `node_rows` with the folded compartments (`folded_compartments`)
+    /// replaced by their header rows. Without a fold it is `node_rows` itself, borrowed.
+    pub fn rows_in_use(&self) -> std::borrow::Cow<'_, BTreeMap<String, Vec<Row>>> {
+        if self.folded_compartments.values().all(BTreeSet::is_empty) {
+            return std::borrow::Cow::Borrowed(&self.node_rows);
+        }
+        let mut rows = self.node_rows.clone();
+        for (node, folded) in &self.folded_compartments {
+            if let Some(list) = rows.get_mut(node) {
+                *list = fold_rows(list, folded);
+            }
+        }
+        std::borrow::Cow::Owned(rows)
+    }
+}
+
 /// The rectangles of a node's rows, stacked from the top inside the padding, as wide as the node's inner width. The
 /// scene and the port placement both use this, so a row port meets the row the viewer draws.
 pub fn row_bounds(node: &Rect, rows: &[Row]) -> Vec<(String, Rect)> {
@@ -3670,6 +3737,14 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "is_false")]
     pub mark_back_edges: bool,
     pub port_labels: BTreeMap<String, LabelSpec>,
+    /// Provisional (#1151): labels at the two ends of an edge (a role name, a multiplicity), keyed by edge id, each measured by
+    /// the host as `edge_labels` are. The engine places each beside its end of the route (the first point for the source, the last
+    /// for the target), off nodes, ports, routes and other labels; the scene lists it in `labels` with kind `end` and the id
+    /// `<edge id>#source` or `<edge id>#target`. An end label that finds no free place is named in `labelsOmitted` and in a routing
+    /// issue, never drawn over something. An edge the drawing lacks, or a bundled route, gets none. Omitted when empty, so
+    /// default output does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edge_end_labels: BTreeMap<String, EdgeEndLabels>,
     /// Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
     pub candidates: Vec<usize>,
     /// Whether the routing-only candidate is evaluated.
@@ -3690,6 +3765,11 @@ pub struct LayoutOptions {
     /// Rows of leaf nodes (ADR 0011). A node with rows takes its size from them instead of from `node_sizes`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_rows: BTreeMap<String, Vec<Row>>,
+    /// Provisional (#1150): the compartments of a node's rows (`Row::compartment`) that are folded, keyed by node id. A folded
+    /// compartment shows one header row (`compartment:NAME`, labelled `NAME (n)`) in place of its rows; a row port bound to one
+    /// of them sits on the header. Omitted when empty, so a request without it gives the same output as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folded_compartments: BTreeMap<String, BTreeSet<String>>,
     /// Provisional (#772): text blocks of leaf nodes (parameters of a block), keyed by node id: the host's text of one or more
     /// lines with the size it measured. The box of the node grows to hold the block under its title (`NODE_TEXT_TOP`), and
     /// the scene lists the block as a label of kind `node` with its place inside the box. A node the graph lacks, a container
@@ -4848,6 +4928,7 @@ impl Default for LayoutOptions {
             expect_writes: false,
             mark_back_edges: false,
             port_labels: BTreeMap::new(),
+            edge_end_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],
             routing_candidate: true,
             objectives: DEFAULT_OBJECTIVES.to_vec(),
@@ -4857,6 +4938,7 @@ impl Default for LayoutOptions {
             geometry_revisions: BTreeMap::new(),
             label_positions: BTreeMap::new(),
             node_rows: BTreeMap::new(),
+            folded_compartments: BTreeMap::new(),
             node_text: BTreeMap::new(),
             node_orientation: BTreeMap::new(),
             node_names: BTreeMap::new(),
@@ -5803,6 +5885,20 @@ impl NameLayout {
     }
 }
 
+/// Provisional (#1151): the labels at the two ends of one edge (`LayoutOptions::edge_end_labels`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct EdgeEndLabels {
+    /// At the first point of the route (the edge's source).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub source: Option<LabelSpec>,
+    /// At the last point of the route (the edge's target).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub target: Option<LabelSpec>,
+}
 /// Measured text rectangle. Hosts may supply exact font measurements.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -5938,7 +6034,7 @@ pub struct CorridorGap {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlacedLabel {
     pub id: String,
-    /// `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box, or (#1138) `name`: the name of a node outside its box (`LayoutOptions::node_names`).
+    /// `edge`, `port`, `bus`, (#1151) `end`: a label at one end of an edge (`LayoutOptions::edge_end_labels`; its id is `<edge id>#source` or `#target`), (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box, or (#1138) `name`: the name of a node outside its box (`LayoutOptions::node_names`).
     pub kind: String,
     pub text: String,
     pub bounds: Rect,

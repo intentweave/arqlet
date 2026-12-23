@@ -111,6 +111,17 @@ pub(crate) struct Removed {
     pub edges_before: usize,
 }
 
+/// What `Detached::mixed` made (provisional, #528): what the additions made, and what the removal took, as `Removed` has it.
+pub(crate) struct Mixed {
+    pub done: Done,
+    pub nodes: Vec<usize>,
+    pub edges: Vec<usize>,
+    pub removed: std::collections::BTreeSet<String>,
+    pub edges_dropped: Vec<String>,
+    /// The number of edges before the removal.
+    pub edges_before: usize,
+}
+
 /// The communities a patch changes, in the order they were found (and who has been found, for a quick answer).
 #[derive(Default)]
 struct Touched {
@@ -167,6 +178,18 @@ pub(crate) fn removable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
         && patch.change_edges.is_empty()
         && patch.memberships.is_none()
         && patch.remove_memberships.is_empty()
+        && unshared(snapshot, 0)
+}
+
+/// Provisional (#528): whether `patch` removes and also adds or changes nodes, and the snapshot is held by nothing else and has no
+/// communities: the shape `Detached::mixed` edits.
+pub(crate) fn mixable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+    (!patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty())
+        && (!patch.nodes.is_empty() || !patch.edges.is_empty() || !patch.change_nodes.is_empty())
+        && patch.change_edges.is_empty()
+        && patch.memberships.is_none()
+        && patch.remove_memberships.is_empty()
+        && snapshot.options.communities == 0
         && unshared(snapshot, 0)
 }
 
@@ -574,7 +597,16 @@ impl Detached {
     }
 
     /// The checks of a patch, with nothing changed: where the new nodes go, the edges' ends, the counts they raise.
-    fn check<'p>(&self, patch: &'p GraphPatch, threshold: usize) -> Option<Plan<'p>> {
+    ///
+    /// `removal` (#528): the places of the nodes and edges (ascending) that the same patch removes before it adds, for a patch with
+    /// both. The plan is then of no use (its places are those before the removal): it only says whether the additions would be taken
+    /// after it.
+    fn check<'p>(
+        &self,
+        patch: &'p GraphPatch,
+        threshold: usize,
+        removal: Option<(&[usize], &[usize])>,
+    ) -> Option<Plan<'p>> {
         let real = self.graph.nodes.len();
         let added = patch.nodes.len();
         let graph = &self.graph;
@@ -583,7 +615,8 @@ impl Detached {
             Some(view) => view.nodes[p].id.as_str(),
             None => graph.nodes[p].id.as_str(),
         };
-        let exists = |id: &str| self.node_table.get(id, ids);
+        let node_gone = |p: usize| removal.is_some_and(|(g, _)| g.binary_search(&p).is_ok());
+        let exists = |id: &str| self.node_table.get(id, ids).filter(|&p| !node_gone(p));
         let old_real = |id: &str| exists(id).filter(|&p| p < real);
         let mut at: HashMap<&str, usize> = HashMap::with_capacity(added);
         let mut parents: Vec<Option<usize>> = Vec::with_capacity(added);
@@ -634,7 +667,9 @@ impl Detached {
                     omitted_new += 1;
                 }
                 if !edge_ids.insert(e.id.as_str())
-                    || table.get(&e.id, |p| graph.edges[p].id.as_str()).is_some()
+                    || table
+                        .get(&e.id, |p| graph.edges[p].id.as_str())
+                        .is_some_and(|p| removal.is_none_or(|(_, d)| d.binary_search(&p).is_err()))
                 {
                     return None;
                 }
@@ -733,7 +768,7 @@ impl Detached {
         let added = patch.nodes.len();
         let real_new = real + added;
         self.ensure_cache();
-        let Some(plan) = self.check(patch, threshold) else {
+        let Some(plan) = self.check(patch, threshold, None) else {
             return Err(self);
         };
         let Plan {
@@ -962,6 +997,44 @@ impl Detached {
         })
     }
 
+    /// Provisional (#528): a patch that removes and adds or changes, on a view without communities: the changes, the removals and
+    /// the additions in the order the copying path has (`GraphPatch`), each edited where it stands. Both halves are checked before
+    /// anything changes (the additions against the nodes and edges that stay), so that `Err` leaves the structure as it was and the
+    /// copying path gives the reasons.
+    pub fn mixed(mut self, patch: &GraphPatch, omitted_before: usize) -> Result<Mixed, Detached> {
+        if self.view.is_some() {
+            return Err(self);
+        }
+        self.ensure_cache();
+        let edges_old = self.graph.edges.len();
+        let Some((gone, dropped)) = self.check_removal(patch, 0) else {
+            return Err(self);
+        };
+        if self.check(patch, 0, Some((&gone, &dropped))).is_none() {
+            return Err(self);
+        }
+        let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
+        // What is left of the patch: the changes (of nodes that stay: the copying path refuses a change of one that goes) and the
+        // additions.
+        let rest = GraphPatch {
+            nodes: patch.nodes.clone(),
+            edges: patch.edges.clone(),
+            change_nodes: patch.change_nodes.clone(),
+            ..GraphPatch::default()
+        };
+        let Ok(done) = self.apply(&rest, 0, omitted_before) else {
+            unreachable!("the additions were checked against the nodes and edges that stay");
+        };
+        Ok(Mixed {
+            done,
+            nodes: gone,
+            edges: dropped,
+            removed,
+            edges_dropped,
+            edges_before: edges_old,
+        })
+    }
+
     /// Provisional (#1046): the nodes and edges `patch` removes taken out of the lists where they stand, the order of the rest kept
     /// (so every answer is the copying path's), and the places renumbered in place: the lists, the index (`parent`, `container`,
     /// `ends`), the node lookup, and the counts and the edge lookup of the cache. What is allocated is the size of the patch (the
@@ -984,7 +1057,30 @@ impl Detached {
         };
         let (gone, dropped) = plan;
         super::phases::lap("remove.lap");
-        // From here nothing refuses the patch.
+        let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
+        // A patch that succeeds makes new allocations for the graph, as the other path does.
+        drop(std::mem::take(&mut self.shell));
+        let (source, structure) = self.into_structure();
+        Ok(Removed {
+            source,
+            structure,
+            nodes: gone,
+            edges: dropped,
+            removed,
+            edges_dropped,
+            edges_before: edges_old,
+        })
+    }
+
+    /// The edit of a removal that `check_removal` accepted (`gone` and `dropped` ascending): the ids of the nodes and edges that go.
+    /// Nothing refuses it.
+    fn remove_planned(
+        &mut self,
+        gone: &[usize],
+        dropped: &[usize],
+    ) -> (std::collections::BTreeSet<String>, Vec<String>) {
+        let real = self.graph.nodes.len();
+        let edges_old = self.graph.edges.len();
         let removed: std::collections::BTreeSet<String> = gone
             .iter()
             .map(|&i| self.graph.nodes[i].id.clone())
@@ -996,7 +1092,7 @@ impl Detached {
         let is_gone = |g: &[usize], i: usize| g.binary_search(&i).is_ok();
         let cache = self.cache.as_mut().expect("the cache is made");
         // The counts, at the places they had: the children a container loses, the degrees the dropped edges gave.
-        for &i in &gone {
+        for &i in gone {
             match self.parent[i] {
                 Some(p) if !is_gone(&gone, p) => {
                     cache.children[p] -= 1;
@@ -1008,7 +1104,7 @@ impl Detached {
                 None => cache.root_children -= 1,
             }
         }
-        for &e in &dropped {
+        for &e in dropped {
             let (Some(a), Some(b)) = self.ends[e] else {
                 continue;
             };
@@ -1079,18 +1175,7 @@ impl Detached {
         super::phases::lap("remove.nodes");
         // The projection is of the graph before.
         cache.projection = None;
-        // A patch that succeeds makes new allocations for the graph, as the other path does.
-        drop(std::mem::take(&mut self.shell));
-        let (source, structure) = self.into_structure();
-        Ok(Removed {
-            source,
-            structure,
-            nodes: gone,
-            edges: dropped,
-            removed,
-            edges_dropped,
-            edges_before: edges_old,
-        })
+        (removed, edges_dropped)
     }
 
     /// The checks of a removal, with nothing changed: the places of the nodes that go (the named, and everything below them) and of
