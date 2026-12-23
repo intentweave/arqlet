@@ -166,6 +166,11 @@ fn run(request: Value) -> Value {
 }
 
 fn import(graph: &Graph, options: Value) -> Value {
+    // The drawing before the port passes (`spreadPorts` and `keepPortsOffCorners`, on by default since 0.21).
+    let mut options = options;
+    for key in ["spreadPorts", "keepPortsOffCorners"] {
+        options[key] = json!(false);
+    }
     let reply = run(json!({"op": "import", "graph": graph, "limit": 1000, "options": options}));
     assert_eq!(reply["ok"], true, "{reply}");
     reply["snapshot"].clone()

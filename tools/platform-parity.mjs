@@ -290,6 +290,9 @@ for (const name of ['bpmn-pools', 'workflow-dag']) {
 // natively and in WASM too.
 requests.push(['import bpmn-pools, align ports off', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {alignPorts: false}}]);
+// `spreadPorts` and `keepPortsOffCorners` are on by default since 0.21 (#1160); with both off the drawing must be the same natively and in WASM too.
+requests.push(['import bpmn-pools, spread ports and corners off', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {spreadPorts: false, keepPortsOffCorners: false}}]);
 // Side nodes in the first rank of a container across the flow (#1099, `sideNodesByPeers`): the demo's object, whose groups are all
 // vertical inside a horizontal root, and a benchmark input; the drawing must be the same natively and in WASM.
 requests.push(['import object, side nodes by peers', {op: 'import', graph: graph('apps/demo/data/arqlet-object.json'), limit: 100,

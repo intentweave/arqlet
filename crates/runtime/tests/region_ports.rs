@@ -37,6 +37,11 @@ fn graph(strategy: &str) -> Value {
 }
 
 fn import(graph: &Value, options: Value) -> Snapshot {
+    // The drawing before the port passes (`spreadPorts` and `keepPortsOffCorners`, on by default since 0.21).
+    let mut options = options;
+    for key in ["spreadPorts", "keepPortsOffCorners"] {
+        options[key] = json!(false);
+    }
     let r = call(json!({"op": "import", "graph": graph, "limit": 100, "options": options}));
     assert_eq!(r["ok"], true, "{r}");
     serde_json::from_value(r["snapshot"].clone()).unwrap()
