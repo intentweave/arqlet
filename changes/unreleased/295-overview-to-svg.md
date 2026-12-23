@@ -1,0 +1,1 @@
+- Viewer: `overviewToSvg` (`@arqlet/viewer/overview-svg.js`, provisional), the cluster overview as a standalone SVG string without a DOM (#295).
