@@ -732,6 +732,485 @@
           "parentId": "obj:Order"
         }
       ]
+    },
+    "state-machine": {
+      "defaultDirection": "lr",
+      "nodes": [
+        {
+          "id": "order",
+          "kind": "state",
+          "label": "Order",
+          "parentId": null
+        },
+        {
+          "id": "order.init",
+          "kind": "initial",
+          "label": "",
+          "parentId": "order",
+          "shape": "circle"
+        },
+        {
+          "id": "draft",
+          "kind": "state",
+          "label": "Draft",
+          "parentId": "order"
+        },
+        {
+          "id": "fork1",
+          "kind": "fork",
+          "label": "",
+          "parentId": "order",
+          "shape": "rect"
+        },
+        {
+          "id": "credit",
+          "kind": "state",
+          "label": "CreditCheck",
+          "parentId": "order"
+        },
+        {
+          "id": "stock",
+          "kind": "state",
+          "label": "StockCheck",
+          "parentId": "order"
+        },
+        {
+          "id": "join1",
+          "kind": "join",
+          "label": "",
+          "parentId": "order",
+          "shape": "rect"
+        },
+        {
+          "id": "decide",
+          "kind": "decision",
+          "label": "",
+          "parentId": "order",
+          "shape": "polygon",
+          "points": [
+            [
+              0.5,
+              0
+            ],
+            [
+              1,
+              0.5
+            ],
+            [
+              0.5,
+              1
+            ],
+            [
+              0,
+              0.5
+            ]
+          ]
+        },
+        {
+          "id": "rejected",
+          "kind": "state",
+          "label": "Rejected",
+          "parentId": "order"
+        },
+        {
+          "id": "processing",
+          "kind": "state",
+          "label": "Processing",
+          "parentId": "order"
+        },
+        {
+          "id": "payment",
+          "kind": "region",
+          "label": "Payment",
+          "parentId": "processing"
+        },
+        {
+          "id": "fulfilment",
+          "kind": "region",
+          "label": "Fulfilment",
+          "parentId": "processing"
+        },
+        {
+          "id": "pay.init",
+          "kind": "initial",
+          "label": "",
+          "parentId": "payment",
+          "shape": "circle"
+        },
+        {
+          "id": "authorize",
+          "kind": "state",
+          "label": "Authorize",
+          "parentId": "payment"
+        },
+        {
+          "id": "capture",
+          "kind": "state",
+          "label": "Capture",
+          "parentId": "payment"
+        },
+        {
+          "id": "onhold",
+          "kind": "state",
+          "label": "OnHold",
+          "parentId": "payment"
+        },
+        {
+          "id": "pay.h",
+          "kind": "history",
+          "label": "H",
+          "parentId": "payment",
+          "shape": "circle"
+        },
+        {
+          "id": "ful.init",
+          "kind": "initial",
+          "label": "",
+          "parentId": "fulfilment",
+          "shape": "circle"
+        },
+        {
+          "id": "pick",
+          "kind": "state",
+          "label": "Pick",
+          "parentId": "fulfilment"
+        },
+        {
+          "id": "pack",
+          "kind": "state",
+          "label": "Pack",
+          "parentId": "fulfilment"
+        },
+        {
+          "id": "ship",
+          "kind": "state",
+          "label": "Ship",
+          "parentId": "fulfilment"
+        },
+        {
+          "id": "paused",
+          "kind": "state",
+          "label": "Paused",
+          "parentId": "fulfilment"
+        },
+        {
+          "id": "ful.hs",
+          "kind": "deepHistory",
+          "label": "H*",
+          "parentId": "fulfilment",
+          "shape": "circle"
+        },
+        {
+          "id": "delivered",
+          "kind": "state",
+          "label": "Delivered",
+          "parentId": "order"
+        },
+        {
+          "id": "cancelled",
+          "kind": "state",
+          "label": "Cancelled",
+          "parentId": "order"
+        },
+        {
+          "id": "merge1",
+          "kind": "merge",
+          "label": "",
+          "parentId": "order",
+          "shape": "polygon",
+          "points": [
+            [
+              0.5,
+              0
+            ],
+            [
+              1,
+              0.5
+            ],
+            [
+              0.5,
+              1
+            ],
+            [
+              0,
+              0.5
+            ]
+          ]
+        },
+        {
+          "id": "order.final",
+          "kind": "final",
+          "label": "",
+          "parentId": "order",
+          "shape": "circle"
+        }
+      ],
+      "edges": [
+        {
+          "id": "t1",
+          "kind": "transition",
+          "source": "order.init",
+          "target": "draft"
+        },
+        {
+          "id": "t2",
+          "kind": "transition",
+          "source": "draft",
+          "target": "draft"
+        },
+        {
+          "id": "t3",
+          "kind": "transition",
+          "source": "draft",
+          "target": "fork1"
+        },
+        {
+          "id": "t4",
+          "kind": "transition",
+          "source": "fork1",
+          "target": "credit"
+        },
+        {
+          "id": "t5",
+          "kind": "transition",
+          "source": "fork1",
+          "target": "stock"
+        },
+        {
+          "id": "t6",
+          "kind": "transition",
+          "source": "credit",
+          "target": "join1"
+        },
+        {
+          "id": "t7",
+          "kind": "transition",
+          "source": "stock",
+          "target": "join1"
+        },
+        {
+          "id": "t8",
+          "kind": "transition",
+          "source": "join1",
+          "target": "decide"
+        },
+        {
+          "id": "t9",
+          "kind": "transition",
+          "source": "decide",
+          "target": "processing"
+        },
+        {
+          "id": "t10",
+          "kind": "transition",
+          "source": "decide",
+          "target": "rejected"
+        },
+        {
+          "id": "t11",
+          "kind": "transition",
+          "source": "rejected",
+          "target": "draft"
+        },
+        {
+          "id": "t12",
+          "kind": "transition",
+          "source": "pay.init",
+          "target": "authorize"
+        },
+        {
+          "id": "t13",
+          "kind": "transition",
+          "source": "authorize",
+          "target": "capture"
+        },
+        {
+          "id": "t14",
+          "kind": "transition",
+          "source": "authorize",
+          "target": "onhold"
+        },
+        {
+          "id": "t15",
+          "kind": "transition",
+          "source": "onhold",
+          "target": "pay.h"
+        },
+        {
+          "id": "t16",
+          "kind": "transition",
+          "source": "pay.h",
+          "target": "authorize"
+        },
+        {
+          "id": "t17",
+          "kind": "transition",
+          "source": "ful.init",
+          "target": "pick"
+        },
+        {
+          "id": "t18",
+          "kind": "transition",
+          "source": "pick",
+          "target": "pack"
+        },
+        {
+          "id": "t19",
+          "kind": "transition",
+          "source": "pack",
+          "target": "ship"
+        },
+        {
+          "id": "t20",
+          "kind": "transition",
+          "source": "pack",
+          "target": "paused"
+        },
+        {
+          "id": "t21",
+          "kind": "transition",
+          "source": "paused",
+          "target": "ful.hs"
+        },
+        {
+          "id": "t22",
+          "kind": "transition",
+          "source": "ful.hs",
+          "target": "pick"
+        },
+        {
+          "id": "t23",
+          "kind": "transition",
+          "source": "processing",
+          "target": "delivered"
+        },
+        {
+          "id": "t24",
+          "kind": "transition",
+          "source": "processing",
+          "target": "cancelled"
+        },
+        {
+          "id": "t25",
+          "kind": "transition",
+          "source": "draft",
+          "target": "cancelled"
+        },
+        {
+          "id": "t26",
+          "kind": "transition",
+          "source": "delivered",
+          "target": "merge1"
+        },
+        {
+          "id": "t27",
+          "kind": "transition",
+          "source": "cancelled",
+          "target": "merge1"
+        },
+        {
+          "id": "t28",
+          "kind": "transition",
+          "source": "merge1",
+          "target": "order.final"
+        }
+      ]
+    }
+  },
+  "stateMachine": {
+    "states": {
+      "draft": {
+        "entry": "openCart",
+        "do": "autosave",
+        "exit": "lockCart"
+      },
+      "credit": {
+        "entry": "requestScore"
+      },
+      "stock": {
+        "do": "reserveItems"
+      },
+      "authorize": {
+        "entry": "holdFunds"
+      },
+      "capture": {
+        "entry": "chargeCard",
+        "exit": "releaseHold"
+      },
+      "pick": {
+        "do": "scanItems"
+      },
+      "ship": {
+        "entry": "handOver"
+      },
+      "delivered": {
+        "entry": "sendReceipt"
+      }
+    },
+    "transitions": {
+      "t1": {},
+      "t2": {
+        "trigger": "edit",
+        "effect": "recalculate"
+      },
+      "t3": {
+        "trigger": "submit"
+      },
+      "t4": {},
+      "t5": {},
+      "t6": {
+        "trigger": "creditOk"
+      },
+      "t7": {
+        "trigger": "reserved"
+      },
+      "t8": {},
+      "t9": {
+        "guard": "approved"
+      },
+      "t10": {},
+      "t11": {
+        "trigger": "revise"
+      },
+      "t12": {},
+      "t13": {
+        "trigger": "authorized"
+      },
+      "t14": {
+        "trigger": "timeout"
+      },
+      "t15": {
+        "trigger": "resume"
+      },
+      "t16": {},
+      "t17": {},
+      "t18": {
+        "trigger": "picked"
+      },
+      "t19": {
+        "trigger": "packed",
+        "effect": "printLabel"
+      },
+      "t20": {
+        "trigger": "suspend"
+      },
+      "t21": {
+        "trigger": "resume"
+      },
+      "t22": {},
+      "t23": {
+        "trigger": "done"
+      },
+      "t24": {
+        "trigger": "cancel",
+        "guard": "not shipped"
+      },
+      "t25": {
+        "trigger": "cancel"
+      },
+      "t26": {},
+      "t27": {},
+      "t28": {}
     }
   }
 }

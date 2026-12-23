@@ -318,6 +318,18 @@ share an id are told apart when it is built (the label's kind and id), but appea
 (`edgeLabels`, `portLabels`, bus labels) nothing is asked for and an answer is as it was; with `portLabels` or a bus label a
 default answer may now carry `labelsOmitted` when one of them is not placed.
 
+### Labels at the ends of an edge
+
+Provisional (#1151): `options.edgeEndLabels` maps edge IDs to `{source?: {text, width, height}, target?: {text, width, height}}`, a label
+at each end of an edge (a role name, a multiplicity), measured by the host as `edgeLabels` are (sizes up to 10,000). The engine places
+each beside its end of the route (the first point for the source, the last for the target), next to the end segment and to one side of
+it, nearest places first, clear of nodes, other labels and all routes, also those of parallel edges. The scene lists it in `labels` with
+`kind: "end"` and the id `<edge id>#source` or `<edge id>#target`; every renderer draws it as it draws an edge label. A label that finds
+no place is not drawn: its id is in `scene.labelsOmitted` and a routing issue says so. An edge the drawing lacks (or whose route is a
+bundle's) gets none. It is accepted by `import`, `configure` (also with `keepBoxes`, which then moves nothing) and `refine`. The
+layout reserves no room for these labels: where two parallel edges run close, or a gap between boxes is narrower than a label, set
+`nodeSpacing` and `layerSpacing` or accept an omitted label. Omitted when empty, so every drawing without it is unchanged.
+
 ### Edge labels in an overview
 
 Provisional (#714): `overview` accepts `options.edgeLabels` (the same map, sizes up to 10,000). The answer then has `placedLabels`
