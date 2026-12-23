@@ -50,6 +50,16 @@ test('a transition text is trigger [guard] / effect; the rows are entry, do, exi
   assert.deepEqual(stateRows({}), []);
   // A composite state has no rows (the engine takes rows of leaves): its actions are not turned into rows.
   assert.deepEqual(Object.keys(stored.nodeRows).filter(id => graph.nodes.some(n => n.parentId === id)), []);
+  // A leaf state with actions keeps its name: its first row is the title (the node's label), then entry, do, exit.
+  for (const [id, actions] of Object.entries(model.states ?? {})) {
+    const n = graph.nodes.find(x => x.id === id);
+    if (graph.nodes.some(c => c.parentId === id) || !['entry', 'do', 'exit'].some(k => actions[k])) continue;
+    const rows = stored.nodeRows[id];
+    assert.deepEqual(rows[0].id, 'title', id);
+    assert.equal(rows[0].label, n.label, id);
+    assert.ok(rows[0].width >= 80, id);
+    assert.deepEqual(rows.slice(1).map(r => r.label), stateRows(actions).map(r => r.label), id);
+  }
 });
 
 test('the preset draws states, a ringed final disc, bars and diamonds, and the back edges dashed', () => {
