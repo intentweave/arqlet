@@ -5343,6 +5343,8 @@ fn routing_params(options: &LayoutOptions) -> arqlet_routing::Params {
             .required_clearance
             .map_or(0., |c| c + options.track_spacing),
         sparse_grid: options.sparse_repair_grid,
+        // Set by the repair from the graph (#1146).
+        sparse_last: false,
     }
 }
 
