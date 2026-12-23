@@ -8,7 +8,9 @@
 //! the other routes.
 use arqlet_model::StableSort;
 use arqlet_model::{Point, Snapshot};
-use arqlet_scene::metrics::{route_conflicts, route_conflicts_replaced, DrawEdge, Drawing};
+use arqlet_scene::metrics::{
+    route_conflicts, route_conflicts_replaced, ConflictIndex, DrawEdge, Drawing, RouteConflicts,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -184,15 +186,78 @@ pub(crate) fn keeps_stubs(old: &[Point], new: &[Point]) -> bool {
 /// The conflicts of a route against everything, in the order of the objectives: hits, shared lines, near-node segments,
 /// crossings, near-parallel runs, bends.
 pub(crate) fn conflicts(drawing: &Drawing, id: &str) -> Option<[usize; 6]> {
-    let c = route_conflicts(drawing, id).ok()?;
-    Some([
+    Some(counts(&route_conflicts(drawing, id).ok()?))
+}
+
+fn counts(c: &RouteConflicts) -> [usize; 6] {
+    [
         c.line_node_hits.len() + c.container_traversals.len(),
         c.shared_lines.len(),
         c.hugging.len() + c.container_hugging.len(),
         c.crossings.len() + c.shared_endpoint_crossings.len(),
         c.near_parallel.len(),
         c.bends,
-    ])
+    ]
+}
+
+/// The measurements of the passes that move one route at a time and keep or undo the move (#1160: `separateTracks`,
+/// `spreadPorts`, `keepPortsOffCorners`), prepared once for the drawing: `conflicts` and `crossing_points` give what the
+/// functions of the same name give on the working drawing, without checking and rebuilding every route per candidate. The
+/// working drawing and this measure change together, through `set`.
+pub(crate) struct Measure<'a> {
+    index: ConflictIndex<'a>,
+    /// The bounding box of each route as drawn (min x, min y, max x, max y).
+    boxes: Vec<(f64, f64, f64, f64)>,
+}
+
+impl<'a> Measure<'a> {
+    /// `base` is the drawing as the pass starts (a copy that the pass does not change).
+    pub(crate) fn new(base: &'a Drawing) -> Self {
+        Measure {
+            index: ConflictIndex::new(base),
+            boxes: base.edges.iter().map(|e| bbox(&e.points)).collect(),
+        }
+    }
+
+    /// The route number `at` is drawn along `points` from now on.
+    pub(crate) fn set(&mut self, at: usize, points: &[Point]) {
+        self.index.set_points(at, points);
+        self.boxes[at] = bbox(points);
+    }
+
+    /// The conflicts of the route `id`, as `conflicts` gives them.
+    pub(crate) fn conflicts(&self, id: &str) -> Option<[usize; 6]> {
+        Some(counts(&self.index.route_conflicts(id).ok()?))
+    }
+
+    /// The crossing points of the route `mover` with every other route of `edges` (the working drawing's).
+    pub(crate) fn crossing_points(&self, edges: &[DrawEdge], mover: usize) -> usize {
+        // Segments whose boxes are apart by more than a rounding error do not cross.
+        const APART: f64 = 1e-6;
+        let apart = |a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)| {
+            a.0 > b.2 + APART || b.0 > a.2 + APART || a.1 > b.3 + APART || b.1 > a.3 + APART
+        };
+        let p = &edges[mover].points;
+        let m = self.boxes[mover];
+        let mut n = 0;
+        for (k, e) in edges.iter().enumerate() {
+            if k == mover || apart(m, self.boxes[k]) {
+                continue;
+            }
+            for a in p.windows(2) {
+                let ab = bbox(a);
+                if apart(ab, self.boxes[k]) {
+                    continue;
+                }
+                for b in e.points.windows(2) {
+                    if !apart(ab, bbox(b)) && cross(&a[0], &a[1], &b[0], &b[1]) {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    }
 }
 
 /// The conflicts of the two routes against everything, in the order of the objectives (hits, shared lines, near-node

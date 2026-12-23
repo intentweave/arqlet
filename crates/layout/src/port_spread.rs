@@ -8,7 +8,7 @@
 //! other than a rectangle stay where they are.
 use crate::port_align::{along, at, fits};
 use crate::port_order::{from_port, moved};
-use crate::track_uncross::{conflicts, crossings, with_points};
+use crate::track_uncross::{with_points, Measure};
 use arqlet_model::{NodeShape, ResolvedPort, Snapshot};
 use arqlet_scene::geom::{dist, Rect, EPS};
 use arqlet_scene::metrics::{Drawing, PORT_GAP, RUN_GAP};
@@ -18,16 +18,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const STUB: f64 = 12.;
 /// Rounds over all sides: a move can make room for another.
 const ROUNDS: usize = 2;
-
-fn crossing_points(drawing: &Drawing, route: usize) -> usize {
-    drawing
-        .edges
-        .iter()
-        .enumerate()
-        .filter(|&(k, _)| k != route)
-        .map(|(_, e)| crossings(&drawing.edges[route].points, &e.points))
-        .sum()
-}
 
 /// The drawing, the ports and the sides the port passes work on (#1072, #1094).
 pub(crate) struct Sides {
@@ -121,6 +111,8 @@ pub(crate) fn spread_ports(snapshot: &mut Snapshot) -> usize {
         ports,
         groups,
     } = &mut sides;
+    let base = drawing.clone();
+    let mut measure = Measure::new(&base);
     let mut moved_ports = 0;
     for _ in 0..ROUNDS {
         let mut progress = false;
@@ -142,7 +134,16 @@ pub(crate) fn spread_ports(snapshot: &mut Snapshot) -> usize {
                 }
                 // The later port moves on, else the earlier one moves back.
                 for (port, to) in [(cur, pa + PORT_GAP), (prev, pb - PORT_GAP)] {
-                    if try_move(drawing, ports, plain, edge_index, &order, port, to) {
+                    if try_move(
+                        drawing,
+                        &mut measure,
+                        ports,
+                        plain,
+                        edge_index,
+                        &order,
+                        port,
+                        to,
+                    ) {
                         moved_ports += 1;
                         progress = true;
                         break;
@@ -167,6 +168,7 @@ pub(crate) fn spread_ports(snapshot: &mut Snapshot) -> usize {
 /// Moves `port` to `to` along its side with the first segment of its route, when that is allowed (module comment).
 pub(crate) fn try_move(
     drawing: &mut Drawing,
+    measure: &mut Measure,
     ports: &mut [ResolvedPort],
     plain: &BTreeMap<String, Rect>,
     edge_index: &BTreeMap<String, usize>,
@@ -207,18 +209,20 @@ pub(crate) fn try_move(
         return false;
     }
     let id = drawing.edges[route].id.clone();
-    let Some(before) = conflicts(drawing, &id) else {
+    let Some(before) = measure.conflicts(&id) else {
         return false;
     };
-    let points_before = crossing_points(drawing, route);
+    let points_before = measure.crossing_points(&drawing.edges, route);
+    measure.set(route, &new);
     let old = std::mem::replace(&mut drawing.edges[route].points, new);
-    let better = crossing_points(drawing, route) <= points_before
-        && conflicts(drawing, &id).is_some_and(|after| {
+    let better = measure.crossing_points(&drawing.edges, route) <= points_before
+        && measure.conflicts(&id).is_some_and(|after| {
             after[..4].iter().zip(&before[..4]).all(|(x, y)| x <= y)
                 && after[4] <= before[4]
                 && after[5] <= before[5]
         });
     if !better {
+        measure.set(route, &old);
         drawing.edges[route].points = old;
         return false;
     }
