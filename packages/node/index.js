@@ -6,6 +6,8 @@ import {createRequire} from 'node:module';
 import {existsSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 
+export {engineVersion} from '@arqlet/engine-client/engine-version.js';
+
 const here = import.meta.dirname;
 
 /** The platform key of the prebuilt module and its package (`darwin-arm64`, `linux-x64-gnu`, `win32-x64-msvc`, ...). */

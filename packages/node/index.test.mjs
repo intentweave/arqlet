@@ -298,3 +298,14 @@ test('the process exits after the last session is closed (#319)', {skip: skipNat
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /closed/);
 });
+
+test('engineVersion is the version an exported snapshot carries, native and WASM', {skip: skipNative}, async () => {
+  const {engineVersion} = await import('./index.js');
+  const {engineVersion: fromClient} = await import('../engine-client/engine-version.js');
+  assert.equal(engineVersion, fromClient);
+  const session = createSession(await loadEngine({engine: 'native'}), {resident: true});
+  try {
+    assert.equal((await session.import({nodes: [{id: 'a', kind: 'k', label: 'a'}], edges: []}, {limit: 1})).ok, true);
+    assert.equal((await session.exportSnapshot()).engineVersion, engineVersion);
+  } finally { await session.close(); }
+});
