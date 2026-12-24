@@ -85,18 +85,21 @@
    {
     "id": "entry",
     "label": "entry / openCart",
+    "compartment": "entry",
     "width": 116,
     "height": 18
    },
    {
     "id": "do",
     "label": "do / autosave",
+    "compartment": "do",
     "width": 96,
     "height": 18
    },
    {
     "id": "exit",
     "label": "exit / lockCart",
+    "compartment": "exit",
     "width": 109,
     "height": 18
    }
@@ -111,6 +114,7 @@
    {
     "id": "entry",
     "label": "entry / requestScore",
+    "compartment": "entry",
     "width": 142,
     "height": 18
    }
@@ -125,6 +129,7 @@
    {
     "id": "do",
     "label": "do / reserveItems",
+    "compartment": "do",
     "width": 123,
     "height": 18
    }
@@ -133,12 +138,14 @@
    {
     "id": "entry",
     "label": "entry / startBatch",
+    "compartment": "entry",
     "width": 129,
     "height": 18
    },
    {
     "id": "exit",
     "label": "exit / closeBatch",
+    "compartment": "exit",
     "width": 123,
     "height": 18
    }
@@ -153,6 +160,7 @@
    {
     "id": "entry",
     "label": "entry / holdFunds",
+    "compartment": "entry",
     "width": 123,
     "height": 18
    }
@@ -167,12 +175,14 @@
    {
     "id": "entry",
     "label": "entry / chargeCard",
+    "compartment": "entry",
     "width": 129,
     "height": 18
    },
    {
     "id": "exit",
     "label": "exit / releaseHold",
+    "compartment": "exit",
     "width": 129,
     "height": 18
    }
@@ -187,6 +197,7 @@
    {
     "id": "do",
     "label": "do / scanItems",
+    "compartment": "do",
     "width": 103,
     "height": 18
    }
@@ -201,6 +212,7 @@
    {
     "id": "entry",
     "label": "entry / handOver",
+    "compartment": "entry",
     "width": 116,
     "height": 18
    }
@@ -215,6 +227,7 @@
    {
     "id": "entry",
     "label": "entry / sendReceipt",
+    "compartment": "entry",
     "width": 136,
     "height": 18
    }

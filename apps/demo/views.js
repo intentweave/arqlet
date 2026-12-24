@@ -91,7 +91,7 @@ let clearHover = null;
  * A scene. `view` = {before (an earlier scene, to count the boxes that kept their place), refused (the refusal's answer), hits (node ids)}.
  * Returns `{geometry, summary, text}`.
  */
-export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet, hulls = false, note, grouped}) {
+export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet, hulls = false, note, grouped, onCompartment}) {
   // Hover path (#984, stage 1): what comes before and after the box or line under the pointer, from this scene alone.
   clearHover?.(); clearHover = null; canvas.classList.remove('lw-hp-on');
   const onHover = target => {
@@ -100,7 +100,7 @@ export function drawScene(canvas, scene, {title, nodeCount, before, refused, que
     if (path) clearHover = markHoverPath(canvas, scene, path, {document, colour: isDark(canvas) ? '#ffc861' : '#d98a00', inject: false});
   };
   // The query section's sheet is a line drawing in which only the hits stay bright (`highlight`); the others are dimmed, not hidden.
-  renderSvg(canvas, scene, {document, style: sheet, onHover, ...(hits.length ? {highlight: hits} : {})});
+  renderSvg(canvas, scene, {document, style: sheet, onHover, ...(onCompartment ? {onCompartment} : {}), ...(hits.length ? {highlight: hits} : {})});
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   canvas.setAttribute('aria-label', `${title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
   const hullInfo = hulls ? drawHulls(canvas, scene) : null;

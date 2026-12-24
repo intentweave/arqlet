@@ -64,6 +64,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   let failed = false;
   const drawings = new Map();   // key -> {svg, geometry, summary, text}: each distinct drawing is kept, so a revisit shows the same drawing
   let shown = null;
+  let shownShow = null;         // the show of the drawing on screen (a fold makes one the beats do not list)
   let edgeStyle = 'liquid';     // the style toggle of a liquid section (#1097, #1109): liquid bridges (the default since #1058), the rounded routes of #1090 or hierarchical bundling
   let applied = null;
   let manual = null;
@@ -129,11 +130,12 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     if (show.scene !== undefined && step.view.type === 'scene') {
       const hitsAnswer = show.highlight === undefined ? null : answers[show.highlight];
       // A diagram type (section diagram-types): the page lays the host's marks and its style preset over the engine's scene (diagrams.js); the layout stays the engine's.
-      const decor = step.view.decor?.[show.scene] ? decorate(step.view.decor[show.scene], {scene: sceneOf(show.scene), sheet: look.sheetOf(step.id), dataset, answers, show}) : null;
+      const decorName = show.decor ?? step.view.decor?.[show.scene];
+      const decor = decorName ? decorate(decorName, {scene: sceneOf(show.scene), sheet: look.sheetOf(step.id), dataset, answers, show}) : null;
       result = drawScene(svg, decor?.scene ?? sceneOf(show.scene), {title, nodeCount: decor?.nodeCount ?? record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
         hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: decor?.sheet ?? (show.style === 'metro' ? metroSheet() : look.sheetOf(step.id)), grouped: step.view.grouped,
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : show.mark === undefined ? [] : [answers[show.mark].node.shownAs],
-        query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
+        query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined, ...(step.view.fold ? {onCompartment: foldCompartment} : {})});
       delete svg.dataset.preset;
       if (decor) {
         svg.dataset.preset = decor.preset;
@@ -167,11 +169,36 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     // An SVG element has no `hidden` property: the attribute is set, and demo.css hides it.
     for (const d of drawings.values()) d.svg.toggleAttribute('hidden', d !== next || gliding);
     if (was && was !== next && !reduced()) { next.svg.classList.remove('swap'); void next.svg.getBoundingClientRect(); next.svg.classList.add('swap'); }
-    shown = next;
+    shown = next; shownShow = show;
     summary.textContent = next.summary;
     if (tableHost) { tableHost.replaceChildren(...(next.table ? [next.table] : [])); tableHost.toggleAttribute('hidden', !next.table); }
     text.replaceChildren(...next.text.map(n => n.cloneNode(true)));
     return next;
+  }
+
+  // A click on the fold marker of a compartment (#1150, provisional): one `measure` with foldCompartments on the snapshot that drew the box on show
+  // (a stale revision is refused by the engine and said in the summary), then its scene; the answers go after the step's own, and the drawing replaces the one on show.
+  let folding = false;
+  async function foldCompartment(nodeId, compartment, folded) {
+    const base = shownShow?.scene, snapshot = base === undefined ? undefined : answers[base - 1]?.snapshot;
+    if (!snapshot || folding) return;
+    folding = true;
+    const mine = token;
+    try {
+      const folds = await engine.run({op: 'measure', snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, foldCompartments: {[nodeId]: {[compartment]: !folded}}});
+      if (mine !== token) return;
+      if (!folds.ok) { summary.textContent = `The engine refused the fold: ${folds.error}`; return; }
+      const drawn = await engine.run({op: 'scene', snapshot: folds.snapshot});
+      if (mine !== token) return;
+      if (!drawn.ok) { summary.textContent = `The engine refused the scene: ${drawn.error}`; return; }
+      const k = Math.max(answers.length, step.requests.length);
+      answers[k] = folds; answers[k + 1] = drawn;
+      swapTo({scene: k + 1, decor: shownShow.decor ?? step.view.decor?.[base]});
+      stage.dataset.folded = `${nodeId}:${compartment}:${!folded}`;
+      applied = null; applyCamera(lastPosition);
+    } catch (error) {
+      if (mine === token) summary.textContent = `The fold failed: ${error?.message ?? error}`;
+    } finally { folding = false; }
   }
 
   // --- Camera --------------------------------------------------------------------------------------------------------------
@@ -266,6 +293,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   async function onBeat(b) {
     const mine = ++token;
     manual = null;
+    delete stage.dataset.folded;
     const spec = step.beats[b];
     stage.setAttribute('aria-busy', 'true');
     try {

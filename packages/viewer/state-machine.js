@@ -41,15 +41,15 @@ const CHAR_WIDTH = 6.6, LINE_HEIGHT = 18;
 const textBox = text => ({width: Math.ceil(Math.max(...text.split('\n').map(l => l.length)) * CHAR_WIDTH) + 10, height: LINE_HEIGHT * text.split('\n').length});
 
 /**
- * The rows of a state: its `entry`, `do` and `exit` actions, in that order, as `entry / action` (one row each, titled by the keyword).
- * Only the compartments: the viewer draws the first row of a box as its title, so `stateMachineOptions` prepends the state's name
+ * The rows of a state: its `entry`, `do` and `exit` actions, in that order, as `entry / action` (one row each, titled by the keyword; a compartment may list several actions, `['a', 'b']`: the rows `entry` and `entry.2`).
+ * Each row names its compartment (`compartment`, #1150), so a host can fold it with `measure` `foldCompartments`. Only the compartments: the viewer draws the first row of a box as its title, so `stateMachineOptions` prepends the state's name
  * as a `title` row.
  */
 export function stateRows(actions = {}, measure = textBox) {
-  return ['entry', 'do', 'exit'].filter(k => actions[k]).map(k => {
-    const label = `${k} / ${actions[k]}`;
-    return {id: k, label, ...measure(label)};
-  });
+  return ['entry', 'do', 'exit'].flatMap(k => [actions[k] ?? []].flat().filter(Boolean).map((action, i) => {
+    const label = `${k} / ${action}`;
+    return {id: i ? `${k}.${i + 1}` : k, label, compartment: k, ...measure(label)};
+  }));
 }
 
 /**

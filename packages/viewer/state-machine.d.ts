@@ -6,9 +6,9 @@ export function pseudostate(kind: string, options?: {direction?: string}): {shap
 export function transitionLabel(t?: {trigger?: string; guard?: string; effect?: string}): string;
 export interface TextSize { width: number; height: number }
 /** Provisional (#1007): the `entry`, `do` and `exit` actions of a state as rows `entry / action`, in that order (the compartments only; `stateMachineOptions` prepends the state's name as a `title` row). */
-export function stateRows(actions?: {entry?: string; do?: string; exit?: string}, measure?: (text: string) => TextSize): {id: string; label: string; width: number; height: number}[];
+export function stateRows(actions?: {entry?: string | string[]; do?: string | string[]; exit?: string | string[]}, measure?: (text: string) => TextSize): {id: string; label: string; compartment: string; width: number; height: number}[];
 export interface StateMachineModel {
-  states?: Record<string, {entry?: string; do?: string; exit?: string}>;
+  states?: Record<string, {entry?: string | string[]; do?: string | string[]; exit?: string | string[]}>;
   transitions?: Record<string, {trigger?: string; guard?: string; effect?: string}>;
 }
 /** Provisional (#1007): the layout options of a state machine (sizes, rows, labels, `swimlanes` over `region` containers, `markBackEdges`), derived from the graph and its model; the graph is not changed. */

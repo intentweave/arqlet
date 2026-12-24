@@ -9,6 +9,8 @@ import {PROFILES, PROFILE_VERSION, ProfileError, applyProfile, validateProfile, 
 import {stateMachineOptions} from '../viewer/state-machine.js';
 import {STYLE_PRESETS, createStyle} from '../viewer/style.js';
 import {sceneToText} from '../viewer/text.js';
+import {spawnSync} from 'node:child_process';
+import {createEngine} from '../engine-client/wasm-client.js';
 
 const read = (path, base = '../viewer/fixtures/') => JSON.parse(readFileSync(new URL(base + path, import.meta.url), 'utf8'));
 const {graph, model} = read('state-machine.graph.json'), stored = read('state-machine.options.json'), scene = read('state-machine.scene.json');
@@ -98,4 +100,48 @@ test('a host\'s own profile, written outside the package, needs no engine change
   });
   assert.equal(request.graph.nodes[0].shape, 'circle');
   assert.equal(style.rules[0].selector, 'leaf[kind=mode]');
+});
+
+// Provisional (#1150): the compartments `entry`, `do` and `exit` are foldable. The engine of the test is the WASM module (`LW_WASM`, or the
+// playground's build) or else the native `layout-command` (`ARQLET_LAYOUT_COMMAND`, or `target/fast`); without either the test is skipped.
+const wasmPath = process.env.LW_WASM ?? new URL('../../apps/playground/generated/arqlet.wasm', import.meta.url).pathname;
+const native = process.env.ARQLET_LAYOUT_COMMAND ?? new URL('../../target/fast/layout-command', import.meta.url).pathname;
+const engine = async () => existsSync(wasmPath) ? (await createEngine(readFileSync(wasmPath))).run : existsSync(native) ? r => JSON.parse(spawnSync(native, {input: JSON.stringify(r), maxBuffer: 1 << 28}).stdout.toString()) : null;
+
+test('the profile\'s rows name their compartment, and a list of actions gives a row each', () => {
+  const rows = stored.nodeRows;
+  assert.ok(Object.values(rows).flat().filter(r => r.id !== 'title').every(r => r.compartment === r.id), 'entry, do and exit carry compartment');
+  assert.ok(Object.values(rows).flat().filter(r => r.id === 'title').every(r => r.compartment === undefined), 'a title is no compartment');
+  const m = {states: {...model.states, processing: {entry: ['startBatch', 'openLedger'], exit: 'closeBatch'}}};
+  const got = applyProfile(graph, profile, {model: m}).request.options;
+  assert.deepEqual(got.nodeRows.processing.map(r => [r.id, r.compartment]), [['entry', 'entry'], ['entry.2', 'entry'], ['exit', 'exit']]);
+  assert.deepEqual(got, stateMachineOptions(graph, m));
+  const plain = {...profile, nodeKinds: {...profile.nodeKinds, state: {text: {...profile.nodeKinds.state.text, compartments: profile.nodeKinds.state.text.compartments.map(({foldable, ...c}) => c)}}}};
+  assert.equal(JSON.stringify(applyProfile(graph, plain, {model}).request.options.nodeRows).includes('compartment'), false, 'without foldable no row names one');
+  assert.throws(() => validateProfile(mergeDeep(profile, {nodeKinds: {state: {text: {compartments: [{id: 'x', foldable: 'yes'}]}}}})), /foldable: a boolean is expected/);
+});
+
+test('folding the entry of Processing through the engine makes the box smaller, and unfolding restores it', async t => {
+  const run = await engine();
+  if (!run) return t.skip('run apps/playground/build.sh or cargo build --profile fast -p arqlet-runtime --bin layout-command first');
+  const m = {states: {...model.states, processing: {entry: ['startBatch', 'openLedger', 'logStart'], exit: 'closeBatch'}}};
+  const {request} = applyProfile(graph, profile, {model: m});
+  const imported = await run(request);
+  assert.equal(imported.ok, true, imported.error);
+  const box = async snapshot => (await run({op: 'scene', snapshot})).scene.nodes.find(n => n.id === 'processing');
+  const open = await box(imported.snapshot);
+  assert.deepEqual(open.rows.map(r => r.id), ['entry', 'entry.2', 'entry.3', 'exit']);
+  const at = snapshot => ({snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const folded = await run({op: 'measure', ...at(imported.snapshot), foldCompartments: {processing: {entry: true}}});
+  assert.equal(folded.ok, true, folded.error);
+  const small = await box(folded.snapshot);
+  assert.deepEqual(small.rows.map(r => [r.id, r.label, r.folded]), [['compartment:entry', 'entry (3)', true], ['exit', 'exit / closeBatch', undefined]]);
+  assert.ok(small.bounds.height < open.bounds.height, `the box gets smaller (${open.bounds.height} to ${small.bounds.height})`);
+  const stale = await run({op: 'measure', ...at(folded.snapshot), expectedRevision: folded.snapshot.revision + 1, foldCompartments: {processing: {entry: false}}});
+  assert.equal(stale.ok, false, 'a stale revision is refused, nothing applied');
+  const back = await run({op: 'measure', ...at(folded.snapshot), foldCompartments: {processing: {entry: false}}});
+  assert.equal(back.ok, true, back.error);
+  const again = await box(back.snapshot);
+  assert.deepEqual(again.rows.map(r => r.id), open.rows.map(r => r.id));
+  assert.equal(again.bounds.height, open.bounds.height);
 });

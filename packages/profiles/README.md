@@ -18,8 +18,8 @@ SysML v2 names (State Transition View). Extractors are the host's; this list is 
 
 - Node kinds: `state` (leaf, or a container for a composite state; `parentId` nests), `region` (container inside a state, one lane per orthogonal region), `initial`, `final`, `decision`, `merge`, `fork`, `join`, `history`, `deepHistory` (pseudostates; the profile sets their shape and size).
 - Edge kind: `transition` (source to target in logical direction).
-- Row kinds: the compartments of a leaf `state`, `entry`, `do`, `exit`, shown as `entry / action`; the state's name is the first row `title`. Composite states show none (the engine takes rows of leaves).
-- Model texts: `model.states[stateId].{entry,do,exit}` and `model.transitions[edgeId].{trigger,guard,effect}`; a transition's label is `trigger [guard] / effect`.
+- Row kinds: the compartments of a leaf `state`, `entry`, `do`, `exit`, shown as `entry / action`; the state's name is the first row `title`. A compartment with `foldable: true` (provisional, #1150) names itself in its row (`compartment`), so a host can fold it with `measure` `foldCompartments`. Composite states show theirs under the title.
+- Model texts: `model.states[stateId].{entry,do,exit}` (a text or a list of texts, one row each) and `model.transitions[edgeId].{trigger,guard,effect}`; a transition's label is `trigger [guard] / effect`.
 - Options: `markBackEdges`, `layerHints` (initial first, final last), `swimlanes` over `region`.
 
 Tests: `node --test packages/profiles/index.test.mjs`; the golden picture is `golden/state-machine.txt` (`UPDATE_GOLDEN=1` rewrites it after review).

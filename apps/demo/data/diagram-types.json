@@ -1134,7 +1134,10 @@
         "entry": "holdFunds"
       },
       "capture": {
-        "entry": "chargeCard",
+        "entry": [
+          "chargeCard",
+          "recordCharge"
+        ],
         "exit": "releaseHold"
       },
       "pick": {
