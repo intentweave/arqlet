@@ -149,7 +149,7 @@ fn overlay_build_on_a_compact_graph_equals_the_flat_one() {
     let show = |r: &Result<overlay::Overlay, Value>| match r {
         Err(v) => json!({"err": v}),
         Ok(o) => json!({
-            "graph": serde_json::to_value(&o.graph).unwrap(), "open": o.ends.open, "absent": o.ends.absent,
+            "graph": serde_json::to_value(&o.graph).unwrap(), "open": o.open, "absent": o.absent,
             "outsideNodes": o.outside_nodes, "outsideEdges": o.outside_edges,
             "loaded": [o.loaded_nodes, o.loaded_edges],
         }),
@@ -165,7 +165,7 @@ fn overlay_build_on_a_compact_graph_equals_the_flat_one() {
         let flat = overlay::build(&partial, &members, || members.shell(), &alone);
         let other = overlay::build(&partial, &compact, || members.shell(), &alone);
         assert_eq!(show(&flat), show(&other));
-        let open: Vec<String> = flat.unwrap().ends.open.into_iter().collect();
+        let open: Vec<String> = flat.unwrap().open.into_iter().collect();
         assert!(!open.is_empty(), "the scope has open ends");
         let demand =
             json!({"demand": {"blocks": [{"on": "adjacency", "ids": open, "direction": "both"}]}});

@@ -2562,7 +2562,10 @@ fn scoped_run(
     let outcome = arqlet_query_json::run_partial(
         &overlay.graph,
         &watched,
-        &overlay.ends,
+        &arqlet_query_json::PartialEnds {
+            open: overlay.open,
+            absent: overlay.absent,
+        },
         v,
         Some(crate::guard::stopped),
     )?;

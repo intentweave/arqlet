@@ -8723,11 +8723,27 @@ impl EngineSession {
             }
         }
         let def = crate::lens_render::lens_of(v, None)?;
-        let mut resolved = crate::lens_render::resolve_with(
-            self.current()?.whole_graph(),
-            &def,
-            Some(&self.content),
-        )?;
+        // Provisional (ADR 0055 L5): a scope session demands what the lens lacks, and draws nothing until it has it.
+        let (partial_graph, coverage) = match self.partial.as_deref() {
+            None => (None, None),
+            Some(partial) => {
+                use crate::scope::lens_demand::Lensed;
+                match crate::scope::lens_demand::prepare(
+                    partial,
+                    self.current()?.whole_graph(),
+                    v,
+                    &def,
+                )? {
+                    Lensed::Stopped(answer) => return Ok(answer),
+                    Lensed::Ready { graph, coverage } => (graph, Some(coverage)),
+                }
+            }
+        };
+        let graph = match &partial_graph {
+            Some(graph) => graph,
+            None => self.current()?.whole_graph(),
+        };
+        let mut resolved = crate::lens_render::resolve_with(graph, &def, Some(&self.content))?;
         resolved.threads = crate::lens_render::threads_of(v);
         let (carry, tolerance) = crate::lens_render::carry_of(v)?;
         let unchanged = self
@@ -8740,6 +8756,7 @@ impl EngineSession {
                 // A request naming another source revision was refused above. The lens was resolved on the source as it is now
                 // and drew the same boxes, so the open view is the drawing of this revision: it is not revived, it is current.
                 view.source_revision = revision;
+                view.coverage = coverage;
                 // The same lens again: every box is where it was (also with `carry: "required"`: nothing was laid out, so
                 // nothing was declined).
                 if carry != crate::lens_render::Carry::Off {
@@ -8789,6 +8806,8 @@ impl EngineSession {
                     return Ok(refusal);
                 }
             }
+            let mut view = view;
+            view.coverage = coverage;
             self.lens_view = Some(view);
             report = made;
         }
