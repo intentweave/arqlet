@@ -570,10 +570,16 @@ fn removals_equal_the_copying_twin(communities: usize, takes_removals: bool) {
             assert!(took, "step {step}: in place: {request}");
             taken_removals += 1;
         }
-        if !takes_removals && removes {
-            assert!(!took, "step {step}: communities: {request}");
-        }
         assert!(fast.chunked_whole().is_none(), "step {step}: flat");
+        if !takes_removals && removes {
+            // Over the threshold a removal is the copying path's. From step 13 the file p3d0f0 is down to 5 members or fewer
+            // (the threshold), so what only touches it is taken.
+            assert_eq!(
+                took,
+                [13, 14, 15, 16, 18].contains(&step),
+                "step {step}: communities: {request}"
+            );
+        }
         fast.verify_graph_ids()
             .unwrap_or_else(|e| panic!("step {step}: {e}"));
         let q = json!({"op": "content", "nodeIds": ["p1d0f0s0", "g", "ghost", "again"], "edgeIds": ["e0", "x4", "e-later"]});
@@ -1015,9 +1021,13 @@ fn mixed_groups_are_left_to_the_copying_path_where_communities_are_made() {
             twin(&mut copy, &request),
             "step {step}"
         );
-        // Only the first group (it adds) may be taken, as with communities before.
+        // Only the first group (it adds) may be taken, and step 13, which touches only a file that has no more than 5 members
+        // by then; every other group touches a container over the threshold.
         let took = TAKEN.with(std::cell::Cell::get) - before;
-        assert!(took <= usize::from(step == 0), "step {step}");
+        assert!(
+            took <= usize::from(step == 0 || step == 13),
+            "step {step}: {request}"
+        );
     }
     assert_eq!(state(&mut fast), state(&mut copy));
 }
@@ -1061,4 +1071,516 @@ fn mixed_groups_naming_nodes_after_a_removal_equal_the_copying_twin() {
         }
         assert_eq!(state_with(&mut fast, 1), state_with(&mut copy, 1));
     }
+}
+
+// ---- `changeEdges` and memberships in the same patch (#528) ----
+
+fn edge_change_script() -> Vec<Value> {
+    let leaf =
+        |id: &str, parent: &str| json!({"id": id, "kind": "fn", "label": id, "parentId": parent});
+    let edge =
+        |id: &str, a: &str, b: &str| json!({"id": id, "kind": "calls", "source": a, "target": b});
+    let group = |g: &str, members: Value| json!({"dimensions": [{"id": "team", "label": "Team", "groups": [{"id": g, "members": members}]}]});
+    vec![
+        defer(json!({"nodes": [leaf("g", "p1d0f0"), leaf("h", "p1d0f0")],
+            "edges": [edge("x1", "g", "h"), edge("x2", "h", "g"), edge("x3", "g", "g"), edge("x4", "g", "h")]})),
+        // Kind, weight and weight taken away; a parallel edge; a self-loop.
+        defer(
+            json!({"changeEdges": [{"id": "x1", "kind": "uses"}, {"id": "x4", "weight": 5}, {"id": "x3", "weight": 2}]}),
+        ),
+        defer(json!({"changeEdges": [{"id": "x4", "weight": null}, {"id": "e0", "weight": 3}]})),
+        // Ends: both, one, to a self-loop and from one, reversed.
+        defer(
+            json!({"changeEdges": [{"id": "x1", "source": "h", "target": "g"}, {"id": "x2", "target": "h"},
+            {"id": "x3", "target": "p7d1f1s0"}, {"id": "e1", "source": "p3d0f0s1"}]}),
+        ),
+        // To a node the same patch adds, beside a removal of another edge.
+        defer(
+            json!({"removeEdges": ["x4"], "nodes": [leaf("k", "p2d0f0")], "changeEdges": [{"id": "x1", "target": "k"}],
+            "edges": [edge("k1", "k", "g")], "changeNodes": [{"id": "g", "label": "renamed"}]}),
+        ),
+        // A kind change of an edge at a node the same patch removes (it goes with the node), and of another edge.
+        defer(
+            json!({"removeNodes": ["h"], "changeEdges": [{"id": "x1", "kind": "owns", "weight": 4}, {"id": "x2", "kind": "owns"}]}),
+        ),
+        // Memberships with writes: a dimension added, a group added, a group removed and another added.
+        defer(
+            json!({"memberships": group("a", json!(["g", "k", "nobody"])), "changeEdges": [{"id": "k1", "kind": "reads"}]}),
+        ),
+        defer(
+            json!({"memberships": group("b", json!(["p0"])), "nodes": [leaf("m", "p4d0f0")], "edges": [edge("m1", "m", "k")]}),
+        ),
+        defer(
+            json!({"removeMemberships": [{"dimension": "team", "group": "a"}], "memberships": group("c", json!(["m"])),
+            "removeEdges": ["m1"]}),
+        ),
+        // Memberships alone while a layout is pending, and a dimension removed.
+        defer(json!({"memberships": group("d", json!(["g"]))})),
+        defer(
+            json!({"removeMemberships": [{"dimension": "team"}], "changeEdges": [{"id": "k1", "weight": 2}]}),
+        ),
+        // Refusals: nothing changes.
+        defer(json!({"changeEdges": [{"id": "nobody", "kind": "uses"}]})),
+        defer(json!({"changeEdges": [{"id": "k1", "kind": "uses"}, {"id": "k1", "kind": "owns"}]})),
+        defer(json!({"removeEdges": ["k1"], "changeEdges": [{"id": "k1", "kind": "uses"}]})),
+        defer(json!({"changeEdges": [{"id": "k1", "weight": 0}]})),
+        defer(json!({"changeEdges": [{"id": "k1", "target": "nobody"}]})),
+        defer(
+            json!({"changeEdges": [{"id": "k1", "kind": "uses"}], "removeMemberships": [{"dimension": "nothing"}]}),
+        ),
+        defer(json!({"changeEdges": [{"id": "k1", "kind": "uses"}],
+            "memberships": {"dimensions": [{"id": "d", "groups": [{"id": "z", "parent": "none"}]}]}})),
+        defer(
+            json!({"changeEdges": [{"id": "k1", "kind": "uses"}], "edges": [edge("k1", "k", "g")]}),
+        ),
+        // Ends changed beside a removed node: the copying path's (accepted or refused).
+        defer(json!({"removeNodes": ["m"], "changeEdges": [{"id": "k1", "target": "p0d0f0s0"}]})),
+        defer(json!({"removeNodes": ["k"], "changeEdges": [{"id": "x2", "target": "k"}]})),
+        // And in place again, with a payload.
+        json!({"op": "change", "layout": "defer", "scene": false,
+            "patch": {"changeEdges": [{"id": "e2", "kind": "uses", "weight": 7}]},
+            "payload": {"set": {"edges": {"e2": {"w": 7}}}}}),
+        defer(
+            json!({"changeEdges": [{"id": "e2", "source": "p0d0f0s0", "target": "p0d0f0s0"}], "removeEdges": ["e3"]}),
+        ),
+    ]
+}
+
+/// Whether the in-place path takes `request` (which the copying path accepted): everything but a memberships-only patch with no
+/// layout pending (it needs none) and new ends beside a removed node.
+fn takes(request: &Value, pending: bool) -> bool {
+    let patch = &request["patch"];
+    let has = |k: &str| patch.get(k).is_some();
+    let re_ends = patch["changeEdges"].as_array().is_some_and(|l| {
+        l.iter()
+            .any(|c| c.get("source").is_some() || c.get("target").is_some())
+    });
+    let memberships_only = patch
+        .as_object()
+        .unwrap()
+        .keys()
+        .all(|k| k == "memberships" || k == "removeMemberships");
+    !(has("removeNodes") && re_ends) && (pending || !memberships_only)
+}
+
+fn edge_changes_equal_the_copying_twin(communities: usize) {
+    let mut fast = session_with(communities);
+    let mut fast4 = session_with(communities);
+    let mut copy = session_with(communities);
+    let payload =
+        json!({"op": "payload", "set": {"edges": {"e0": {"w": 1}}, "nodes": {"ghost": {"a": 1}}}});
+    for s in [&mut fast, &mut fast4] {
+        s.run_value(&payload);
+    }
+    twin(&mut copy, &payload);
+    let mut taken_writes = 0;
+    let mut pending = false;
+    for (step, request) in edge_change_script().into_iter().enumerate() {
+        let before = TAKEN.with(std::cell::Cell::get);
+        let a = fast.run_value(&request);
+        let took = TAKEN.with(std::cell::Cell::get) - before;
+        let a4 = fast4.run_value(&request);
+        let b = twin(&mut copy, &request);
+        assert_eq!(a, b, "step {step}: {request}");
+        assert_eq!(a4, b, "four threads, step {step}");
+        let expected = a["ok"] == true && takes(&request, pending);
+        assert_eq!(took, usize::from(expected), "step {step}: {request}: {a}");
+        taken_writes += took;
+        pending |= a["ok"] == true;
+        assert!(fast.chunked_whole().is_none(), "step {step}: flat");
+        fast.verify_graph_ids()
+            .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        let q = json!({"op": "content", "nodeIds": ["g", "ghost"], "edgeIds": ["e0", "e2", "x1"]});
+        assert_eq!(
+            fast.run_value(&q),
+            copy.run_value(&q),
+            "content, step {step}"
+        );
+        assert_eq!(
+            memory_of(&mut fast),
+            memory_of(&mut copy),
+            "memory, step {step}"
+        );
+        if step % 5 == 4 {
+            let expected = state_with(&mut copy, 1);
+            assert_eq!(state_with(&mut fast, 1), expected, "step {step}");
+            assert_eq!(
+                state_with(&mut fast4, 4),
+                expected,
+                "four threads, step {step}"
+            );
+            pending = false;
+        }
+    }
+    assert!(taken_writes >= 10, "in place: {taken_writes}");
+    let last = state_with(&mut fast, 1);
+    assert_eq!(last, state_with(&mut copy, 1));
+    assert_eq!(state_with(&mut fast4, 4), last);
+}
+
+/// Acceptance (#528): `changeEdges` (kind, weight, ends) and memberships, alone and with removals and writes, on a flat session: the
+/// answers of the copying path request by request (refusals included), and its snapshot, scene, rows and content after the layout,
+/// at one thread and at four.
+#[test]
+fn edge_and_membership_changes_in_place_equal_the_copying_twin() {
+    edge_changes_equal_the_copying_twin(0);
+}
+
+#[test]
+fn edge_and_membership_changes_in_place_equal_the_copying_twin_without_divided_containers() {
+    edge_changes_equal_the_copying_twin(40);
+    with_kept_table(edge_and_membership_changes_in_place_equal_the_copying_twin);
+}
+
+/// A view with communities leaves edge changes to the copying path.
+#[test]
+fn edge_changes_are_left_to_the_copying_path_where_communities_are_made() {
+    let mut fast = session_with(5);
+    let mut copy = session_with(5);
+    for (step, request) in edge_change_script().into_iter().enumerate() {
+        let before = TAKEN.with(std::cell::Cell::get);
+        assert_eq!(
+            fast.run_value(&request),
+            twin(&mut copy, &request),
+            "step {step}"
+        );
+        if request["patch"].get("changeEdges").is_some() {
+            assert_eq!(TAKEN.with(std::cell::Cell::get), before, "step {step}");
+        }
+    }
+    assert_eq!(state(&mut fast), state(&mut copy));
+}
+
+/// Random streams of every write the flat in-place path takes, mixed, on edges and nodes that may be gone (refusals): the twin
+/// agrees step by step and after the layout.
+#[test]
+fn random_streams_of_edge_and_membership_changes_equal_the_copying_twin() {
+    let before = TAKEN.with(std::cell::Cell::get);
+    for seed in 1..=8u64 {
+        let mut rng = seed * 104_729;
+        let mut next = |bound: usize| {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((rng >> 33) as usize) % bound
+        };
+        let mut fast = session_with(0);
+        let mut copy = session_with(0);
+        for step in 0..50 {
+            let node = |next: &mut dyn FnMut(usize) -> usize| {
+                if step > 0 && next(4) == 0 {
+                    format!("a{}", next(step))
+                } else {
+                    format!("p{}d{}f{}s{}", next(12), next(2), next(2), next(6))
+                }
+            };
+            let edge = |next: &mut dyn FnMut(usize) -> usize| {
+                if step > 0 && next(3) == 0 {
+                    format!("r{}", next(step))
+                } else {
+                    format!("e{}", next(60))
+                }
+            };
+            let mut patch = serde_json::Map::new();
+            for _ in 0..1 + next(3) {
+                let (key, value) = match next(8) {
+                    0 => (
+                        "nodes",
+                        json!([{"id": format!("a{step}"), "kind": "fn", "label": "a", "parentId": format!("p{}d0f0", next(12))}]),
+                    ),
+                    1 => (
+                        "edges",
+                        json!([{"id": format!("r{step}"), "kind": "calls", "source": node(&mut next), "target": node(&mut next)}]),
+                    ),
+                    2 => ("removeEdges", json!([edge(&mut next)])),
+                    3 => ("removeNodes", json!([node(&mut next)])),
+                    4 => (
+                        "changeEdges",
+                        json!([{"id": edge(&mut next), "kind": "uses", "weight": next(4)}]),
+                    ),
+                    5 => (
+                        "changeEdges",
+                        json!([{"id": edge(&mut next), "target": node(&mut next)}]),
+                    ),
+                    6 => (
+                        "changeEdges",
+                        json!([{"id": edge(&mut next), "source": node(&mut next), "target": node(&mut next)}]),
+                    ),
+                    _ => (
+                        "memberships",
+                        json!({"dimensions": [{"id": "t", "groups": [{"id": format!("g{}", next(3)), "members": [node(&mut next)]}]}]}),
+                    ),
+                };
+                patch.insert(key.into(), value);
+            }
+            let request = defer(Value::Object(patch));
+            let a = fast.run_value(&request);
+            assert_eq!(
+                a,
+                twin(&mut copy, &request),
+                "seed {seed} step {step}: {request}"
+            );
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
+            if step % 10 == 9 {
+                assert_eq!(
+                    state(&mut fast),
+                    state(&mut copy),
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+        assert_eq!(state(&mut fast), state(&mut copy), "seed {seed}");
+    }
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    assert!(taken > 100, "the in-place path ran: {taken}");
+}
+
+// ---- Removals and mixed groups beside communities (#528) ----
+
+/// 27 packages of 2 directories of 2 files of 5 symbols: edges within a file (in a chain, and more), and between the first
+/// symbols of packages in three groups of nine (a community holds 8 members at least). With `communities` 12 only the top
+/// level (27 packages) is divided, and an edit inside a package touches no divided container.
+fn local_graph() -> Value {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let edge = |id: String, a: String, b: String| json!({"id": id, "kind": "calls", "source": a, "target": b});
+    for p in 0..27 {
+        nodes.push(json!({"id": format!("p{p}"), "kind": "package", "label": format!("p{p}")}));
+        for d in 0..2 {
+            nodes.push(json!({"id": format!("p{p}d{d}"), "kind": "dir", "label": "d", "parentId": format!("p{p}")}));
+            for f in 0..2 {
+                let fid = format!("p{p}d{d}f{f}");
+                nodes.push(json!({"id": fid, "kind": "file", "label": fid, "parentId": format!("p{p}d{d}")}));
+                for s in 0..5 {
+                    let sid = format!("{fid}s{s}");
+                    nodes.push(json!({"id": sid, "kind": "fn", "label": sid, "parentId": fid}));
+                    if s > 0 {
+                        edges.push(edge(
+                            format!("{sid}-c"),
+                            format!("{fid}s{}", s - 1),
+                            sid.clone(),
+                        ));
+                        edges.push(edge(
+                            format!("{sid}-m"),
+                            sid.clone(),
+                            format!("{fid}s{}", (s * 3) % 5),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for p in 0..27 {
+        for k in 1..=4 {
+            edges.push(edge(
+                format!("far{p}-{k}"),
+                format!("p{p}d0f0s0"),
+                format!("p{}d0f0s0", p / 9 * 9 + (p % 9 + k) % 9),
+            ));
+        }
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+fn session_local() -> EngineSession {
+    let kept = KEPT.with(std::cell::Cell::get);
+    let mut s = EngineSession::new();
+    let a = s.run_value(
+        &json!({"op": "import", "graph": local_graph(), "limit": if kept { 100 } else { 10000 }, "scene": false,
+        "options": {"communities": 12, "levelOfDetail": {"depth": 1}, "liftEdges": true, "expectWrites": kept}}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    // One immediate write: the session keeps the structure of its source graph from then on.
+    let a = s.run_value(&json!({"op": "patch", "layout": "now", "scene": false,
+        "patch": {"changeNodes": [{"id": "p0d0f0s0", "label": "warm"}]}}));
+    assert_eq!(a["ok"], true, "{a}");
+    let snapshot = s.snapshot().unwrap();
+    let structure = snapshot.structure.as_ref().expect("kept");
+    assert!(
+        structure.view.nodes.len() > structure.source.flat().nodes.len(),
+        "the top level is divided: {} view nodes over {}",
+        structure.view.nodes.len(),
+        structure.source.flat().nodes.len()
+    );
+    s
+}
+
+/// The writes, and whether the in-place path takes each.
+fn community_script() -> Vec<(Value, bool)> {
+    let leaf =
+        |id: &str, parent: &str| json!({"id": id, "kind": "fn", "label": id, "parentId": parent});
+    let edge =
+        |id: &str, a: &str, b: &str| json!({"id": id, "kind": "calls", "source": a, "target": b});
+    vec![
+        // Removals within files: edges, a symbol, two symbols (the first of a file has edges to other packages: below).
+        (defer(json!({"removeEdges": ["p1d0f0s1-c"]})), true),
+        (
+            defer(json!({"removeEdges": ["p0d0f0s2-c", "p0d0f0s2-m"]})),
+            true,
+        ),
+        (defer(json!({"removeNodes": ["p2d0f0s3"]})), true),
+        (
+            defer(json!({"removeNodes": ["p2d0f0s1", "p3d1f1s4"], "removeEdges": ["p4d0f0s1-c"]})),
+            true,
+        ),
+        // A whole file, and then a directory: their containers are no divided ones.
+        (defer(json!({"removeNodes": ["p5d0f1"]})), true),
+        (defer(json!({"removeNodes": ["p6d1"]})), true),
+        // Mixed: a symbol goes, one comes with edges; changes of nodes and edges (a weight that makes a new best connected node).
+        (
+            defer(
+                json!({"removeNodes": ["p7d0f0s4"], "nodes": [leaf("g", "p7d0f0")], "edges": [edge("g1", "g", "p7d0f0s0"), edge("g2", "g", "g")],
+            "changeNodes": [{"id": "p7d0f0s1", "label": "renamed"}]}),
+            ),
+            true,
+        ),
+        (
+            defer(json!({"changeEdges": [{"id": "g1", "weight": 90}]})),
+            true,
+        ),
+        (
+            defer(
+                json!({"changeEdges": [{"id": "g1", "weight": null}, {"id": "p8d0f0s1-c", "weight": 40, "kind": "uses"}]}),
+            ),
+            true,
+        ),
+        (
+            defer(
+                json!({"changeEdges": [{"id": "g1", "target": "p7d0f1s0"}], "removeEdges": ["g2"]}),
+            ),
+            true,
+        ),
+        // The best connected node goes.
+        (
+            defer(
+                json!({"removeNodes": ["g"], "changeNodes": [{"id": "p7d0f0s1", "label": "again"}]}),
+            ),
+            true,
+        ),
+        (
+            defer(
+                json!({"memberships": {"dimensions": [{"id": "t", "groups": [{"id": "a", "members": ["p1d0f0s0"]}]}]},
+            "removeEdges": ["p9d0f0s1-c"]}),
+            ),
+            true,
+        ),
+        // The top level is divided: a link between packages, a new or removed node there, is the copying path's.
+        (defer(json!({"removeEdges": ["far0-1"]})), false),
+        (defer(json!({"removeNodes": ["p10d0f0s0"]})), false),
+        (defer(json!({"removeNodes": ["p11"]})), false),
+        (
+            defer(json!({"changeEdges": [{"id": "far1-1", "weight": 7}]})),
+            false,
+        ),
+        (
+            defer(
+                json!({"removeEdges": ["p1d0f0s2-c"], "nodes": [{"id": "top", "kind": "package", "label": "top"}]}),
+            ),
+            false,
+        ),
+        // Refusals.
+        (defer(json!({"removeNodes": ["nobody"]})), false),
+        (defer(json!({"removeEdges": ["p1d0f0s1-c"]})), false),
+        // And in place again.
+        (defer(json!({"removeEdges": ["p1d0f0s3-c"]})), true),
+        (defer(json!({"nodes": [leaf("h", "p2d0f0")]})), true),
+        (defer(json!({"removeNodes": ["h"]})), true),
+    ]
+}
+
+fn removals_beside_communities_equal_the_copying_twin_body() {
+    let mut fast = session_local();
+    let mut fast4 = session_local();
+    let mut copy = session_local();
+    for (step, (request, takes)) in community_script().into_iter().enumerate() {
+        let before = TAKEN.with(std::cell::Cell::get);
+        let a = fast.run_value(&request);
+        let took = TAKEN.with(std::cell::Cell::get) - before;
+        let a4 = fast4.run_value(&request);
+        let b = twin(&mut copy, &request);
+        assert_eq!(a, b, "step {step}: {request}");
+        assert_eq!(a4, b, "four threads, step {step}");
+        assert_eq!(took, usize::from(takes), "step {step}: {request}: {a}");
+        fast.verify_graph_ids()
+            .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        if step % 4 == 3 {
+            let expected = state_with(&mut copy, 1);
+            assert_eq!(state_with(&mut fast, 1), expected, "step {step}");
+            assert_eq!(
+                state_with(&mut fast4, 4),
+                expected,
+                "four threads, step {step}"
+            );
+        }
+    }
+    let last = state_with(&mut fast, 1);
+    assert_eq!(last, state_with(&mut copy, 1));
+    assert_eq!(state_with(&mut fast4, 4), last);
+}
+
+/// Acceptance (#528): on a session with communities, removals, mixed groups and changed edges that touch no divided container are
+/// taken in place and give the answers of the copying path, the labels of the communities included; the others are left to it.
+#[test]
+fn removals_beside_communities_equal_the_copying_twin() {
+    removals_beside_communities_equal_the_copying_twin_body();
+    with_kept_table(removals_beside_communities_equal_the_copying_twin_body);
+}
+
+#[test]
+fn random_streams_beside_communities_equal_the_copying_twin() {
+    let before = TAKEN.with(std::cell::Cell::get);
+    for seed in 1..=8u64 {
+        let mut rng = seed * 15_485_863;
+        let mut next = |bound: usize| {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((rng >> 33) as usize) % bound
+        };
+        let mut fast = session_local();
+        let mut copy = session_local();
+        for step in 0..50 {
+            let file = format!("p{}d{}f{}", next(12), next(2), next(2));
+            let patch = match next(8) {
+                0 => {
+                    json!({"removeEdges": [format!("{file}s{}-{}", 1 + next(4), if next(2) == 0 { "c" } else { "m" })]})
+                }
+                1 => json!({"removeNodes": [format!("{file}s{}", next(5))]}),
+                2 => json!({"removeNodes": [file]}),
+                3 => json!({"removeNodes": [format!("{file}s{}", next(5))],
+                    "nodes": [{"id": format!("a{step}"), "kind": "fn", "label": "a", "parentId": file}],
+                    "edges": [{"id": format!("r{step}"), "kind": "calls", "source": format!("a{step}"), "target": format!("{file}s{}", next(5))}]}),
+                4 => {
+                    json!({"changeEdges": [{"id": format!("{file}s{}-c", 1 + next(4)), "weight": next(60)}]})
+                }
+                5 => {
+                    json!({"changeEdges": [{"id": format!("{file}s{}-m", 1 + next(4)), "target": format!("{file}s{}", next(5))}],
+                    "changeNodes": [{"id": format!("{file}s{}", next(5)), "label": format!("l{step}")}]})
+                }
+                6 => json!({"removeEdges": [format!("far{}-{}", next(12), 1 + next(3))]}),
+                _ => {
+                    json!({"edges": [{"id": format!("e{step}"), "kind": "calls", "source": format!("{file}s{}", next(5)), "target": format!("{file}s{}", next(5))}]})
+                }
+            };
+            let request = defer(patch);
+            assert_eq!(
+                fast.run_value(&request),
+                twin(&mut copy, &request),
+                "seed {seed} step {step}: {request}"
+            );
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
+            if step % 10 == 9 {
+                assert_eq!(
+                    state(&mut fast),
+                    state(&mut copy),
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+        assert_eq!(state(&mut fast), state(&mut copy), "seed {seed}");
+    }
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    assert!(taken > 100, "the in-place path ran: {taken}");
 }

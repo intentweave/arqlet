@@ -8,17 +8,18 @@
 //! that exist or are new, and `changeNodes` of kind, label and shape; where every container the write touches (the parent of a
 //! new node, the lowest common container of a new edge's ends) stays within `communities` members, so that no community
 //! changes but its label (the nodes below it, the best connected one). Provisional (#1046): a patch that only removes
-//! (`Detached::remove`) edits the lists and the lookups where they stand, order-preserving, where the view has no communities (a
-//! deferred write without a layout, so no undo log). Anything else (removals with a write, moves, changed edges,
-//! memberships, a container that would be divided, a graph another holder shares) and every doubt (an id that exists, a parent
+//! (`Detached::remove`) edits the lists and the lookups where they stand, order-preserving, where it touches no container that
+//! communities are made of (a deferred write without a layout, so no undo log). Provisional (#528): a removal with a write, `changeEdges` and memberships
+//! (`Detached::mixed`, a deferred write too). Anything else (moves, ports, edge ports and buses, which `base_of` keeps out of
+//! the kept structure altogether, a container that would be divided, a graph another holder shares) and every doubt (an id that exists, a parent
 //! that is missing) returns the structure untouched before anything is changed, and the caller takes the borrowing path, which
 //! answers the same and gives the reasons. Tests compare both on random streams of writes.
 use arqlet_layout::communities::COMMUNITY_KIND;
 use arqlet_layout::overview::COMMUNITY_PREFIX;
 use arqlet_model::ids::Table;
 use arqlet_model::{
-    Edge, Graph, GraphIndex, GraphPatch, Node, NodeLookup, PatchCache, Snapshot, ViewStructure,
-    Whole,
+    Edge, Graph, GraphIndex, GraphPatch, Memberships, Node, NodeLookup, PatchCache, Snapshot,
+    ViewStructure, Whole,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -118,8 +119,24 @@ pub(crate) struct Mixed {
     pub edges: Vec<usize>,
     pub removed: std::collections::BTreeSet<String>,
     pub edges_dropped: Vec<String>,
+    /// The edges whose ends `changeEdges` changed, in the order of the list.
+    pub edges_re_ended: Vec<String>,
     /// The number of edges before the removal.
     pub edges_before: usize,
+}
+
+/// One edge of `changeEdges` as it will be: its place and ends (unified numbering, as `Plan::ends`) and its new value.
+struct EdgeEdit {
+    place: usize,
+    ends: (usize, usize),
+    edge: Edge,
+    re_ended: bool,
+}
+
+/// What `changeEdges` and the memberships of a patch come to, judged with nothing changed.
+struct Edits {
+    edges: Vec<EdgeEdit>,
+    memberships: Option<Memberships>,
 }
 
 /// The communities a patch changes, in the order they were found (and who has been found, for a quick answer).
@@ -181,14 +198,18 @@ pub(crate) fn removable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
         && unshared(snapshot, 0, 0)
 }
 
-/// Provisional (#528): whether `patch` removes and also adds or changes nodes, and the snapshot is held by nothing else: the shape
-/// `Detached::mixed` edits (with `communities`, only where the view has none and the write leaves every container within them).
+/// Provisional (#528): whether `patch` removes and also adds or changes nodes, or changes edges or memberships, and the snapshot is
+/// held by nothing else: the shape `Detached::mixed` edits (with `communities`, only where the write touches no container they are
+/// made of).
 pub(crate) fn mixable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
-    (!patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty())
-        && (!patch.nodes.is_empty() || !patch.edges.is_empty() || !patch.change_nodes.is_empty())
-        && patch.change_edges.is_empty()
-        && patch.memberships.is_none()
-        && patch.remove_memberships.is_empty()
+    let removes = !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty();
+    (!patch.change_edges.is_empty()
+        || patch.memberships.is_some()
+        || !patch.remove_memberships.is_empty()
+        || removes
+            && (!patch.nodes.is_empty()
+                || !patch.edges.is_empty()
+                || !patch.change_nodes.is_empty()))
         && unshared(snapshot, 0, 0)
 }
 
@@ -305,6 +326,28 @@ fn source_parent(parent: &[Option<usize>], real: usize, mut at: Option<usize>) -
         at = parent[p];
     }
     None
+}
+
+/// The nodes below each community and the best connected of them (ties to the earlier node), counted in `cache` anew.
+fn count_below(cache: &mut PatchCache, parent: &[Option<usize>], real: usize) {
+    if cache.below.is_empty() {
+        return;
+    }
+    cache.below.fill(0);
+    cache.best.fill(None);
+    for node in 0..real {
+        let mut up = parent[node];
+        while let Some(cluster) = up {
+            if cluster >= real {
+                let c = cluster - real;
+                cache.below[c] += 1;
+                if cache.best[c].is_none_or(|b| cache.degree[node] > cache.degree[b]) {
+                    cache.best[c] = Some(node);
+                }
+            }
+            up = parent[cluster];
+        }
+    }
 }
 
 /// The nodes, edges and ports of the graph behind `arc` moved out of it (the rest stays, and is copied: the settings, buses and
@@ -586,21 +629,7 @@ impl Detached {
                 cache.degree[b] = cache.degree[b].saturating_add(w);
             }
         }
-        if clusters > 0 {
-            for node in 0..real {
-                let mut up = self.parent[node];
-                while let Some(cluster) = up {
-                    if cluster >= real {
-                        let c = cluster - real;
-                        cache.below[c] += 1;
-                        if cache.best[c].is_none_or(|b| cache.degree[node] > cache.degree[b]) {
-                            cache.best[c] = Some(node);
-                        }
-                    }
-                    up = self.parent[cluster];
-                }
-            }
-        }
+        count_below(&mut cache, &self.parent, real);
         self.cache = Some(cache);
     }
 
@@ -1010,9 +1039,8 @@ impl Detached {
         }
     }
 
-    /// Provisional (#528): a patch that removes and adds or changes, on a view without communities (none made: with `threshold`, the
-    /// containers the write touches stay within it, as in `remove` and `apply`): the changes, the removals and
-    /// the additions in the order the copying path has (`GraphPatch`), each edited where it stands. Both halves are checked before
+    /// Provisional (#528): a patch that removes and adds or changes, where the containers the write touches stay within `threshold`
+    /// (as in `remove` and `apply`): the changes, the removals and the additions in the order the copying path has (`GraphPatch`), each edited where it stands. Both halves are checked before
     /// anything changes (the additions against the nodes and edges that stay), so that `Err` leaves the structure as it was and the
     /// copying path gives the reasons.
     pub fn mixed(
@@ -1022,7 +1050,7 @@ impl Detached {
         omitted_before: usize,
     ) -> Result<Mixed, Detached> {
         let real = self.graph.nodes.len();
-        if self.view.as_ref().is_some_and(|v| v.nodes.len() != real) {
+        if !self.clear_of_communities(patch) {
             return Err(self);
         }
         self.ensure_cache();
@@ -1033,6 +1061,9 @@ impl Detached {
         // The plan of the additions, in the places before the removal; it is moved to the places after it, so that nothing is
         // checked, and nothing can be refused, once the lists are edited.
         let Some(plan) = self.check(patch, threshold, Some((&gone, &dropped))) else {
+            return Err(self);
+        };
+        let Some(edits) = self.check_edits(patch, threshold, (&gone, &dropped)) else {
             return Err(self);
         };
         let after = |p: usize| {
@@ -1057,7 +1088,29 @@ impl Detached {
                 .collect(),
             ..plan
         };
+        let edits = Edits {
+            edges: edits
+                .edges
+                .into_iter()
+                // An edge that goes with a removed node: changed and then removed.
+                .filter(|e| dropped.binary_search(&e.place).is_err())
+                .map(|e| EdgeEdit {
+                    place: e.place - dropped.partition_point(|&d| d < e.place),
+                    ends: (after(e.ends.0), after(e.ends.1)),
+                    ..e
+                })
+                .collect(),
+            ..edits
+        };
+        let edges_re_ended = edits
+            .edges
+            .iter()
+            .filter(|e| e.re_ended)
+            .map(|e| e.edge.id.clone())
+            .collect();
         let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
+        self.edit_planned(edits, patch.nodes.len());
+        self.relabel();
         let done = self.apply_plan(patch, plan, omitted_before);
         Ok(Mixed {
             done,
@@ -1065,8 +1118,245 @@ impl Detached {
             edges: dropped,
             removed,
             edges_dropped,
+            edges_re_ended,
             edges_before: edges_old,
         })
+    }
+
+    /// The checks of `changeEdges` and the memberships, with nothing changed. `None` for what the copying path refuses (it gives
+    /// the reason) or judges differently: an unknown, repeated or removed edge, weight 0, an end that is not there, new ends
+    /// beside removed nodes (the removal would have to see them), and, where communities are made, a link that changes in a
+    /// container they might be made of.
+    fn check_edits(
+        &self,
+        patch: &GraphPatch,
+        threshold: usize,
+        (gone, _dropped): (&[usize], &[usize]),
+    ) -> Option<Edits> {
+        let graph = &self.graph;
+        let cache = self.cache.as_ref()?;
+        let real = graph.nodes.len();
+        let memberships = if patch.memberships.is_some() || !patch.remove_memberships.is_empty() {
+            let new = super::patched_memberships(&graph.memberships, patch).ok()?;
+            new.validate().ok()?;
+            Some(new)
+        } else {
+            None
+        };
+        let mut edges = Vec::with_capacity(patch.change_edges.len());
+        if patch.change_edges.is_empty() {
+            return Some(Edits { edges, memberships });
+        }
+        let table = cache.edge_table.as_ref()?;
+        let added: HashMap<&str, usize> = patch
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(k, n)| (n.id.as_str(), real + k))
+            .collect();
+        let find = |id: &str| {
+            self.node_table
+                .get(id, |p| graph.nodes[p].id.as_str())
+                .filter(|p| gone.binary_search(p).is_err())
+                .or_else(|| added.get(id).copied())
+        };
+        let named: HashSet<&str> = patch.remove_edges.iter().map(String::as_str).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for c in &patch.change_edges {
+            let id = c.id.as_str();
+            if !seen.insert(id) || named.contains(id) || c.weight == Some(Some(0)) {
+                return None;
+            }
+            let place = table.get(id, |p| graph.edges[p].id.as_str())?;
+            let (Some(a), Some(b)) = self.ends[place] else {
+                return None;
+            };
+            let mut edge = graph.edges[place].clone();
+            if let Some(kind) = &c.kind {
+                edge.kind = kind.clone();
+            }
+            if let Some(weight) = c.weight {
+                edge.weight = weight;
+            }
+            if let Some(source) = &c.source {
+                edge.source = source.clone();
+            }
+            if let Some(target) = &c.target {
+                edge.target = Some(target.clone());
+            }
+            let old = &graph.edges[place];
+            let re_ended = edge.source != old.source || edge.target != old.target;
+            let ends = if re_ended {
+                if !patch.remove_nodes.is_empty() {
+                    return None;
+                }
+                (find(&edge.source)?, find(edge.target.as_deref()?)?)
+            } else {
+                (a, b)
+            };
+            if threshold > 0 {
+                let parent = |u: usize| {
+                    if u < real {
+                        source_parent(&self.parent, real, self.parent[u])
+                    } else {
+                        let id = patch.nodes[u - real].parent_id.as_deref()?;
+                        find(id)
+                    }
+                };
+                for (a, b) in [(a, b), ends] {
+                    if a == b {
+                        continue;
+                    }
+                    let mut chain = vec![a];
+                    while let Some(p) = parent(*chain.last().expect("a chain")) {
+                        // A parent among the new nodes that leads back is refused elsewhere; no walk is longer than the nodes.
+                        if chain.len() > real + patch.nodes.len() {
+                            return None;
+                        }
+                        chain.push(p);
+                    }
+                    let (mut up, mut steps) = (Some(b), 0);
+                    while let Some(u) = up.filter(|u| !chain.contains(u)) {
+                        steps += 1;
+                        if steps > real + patch.nodes.len() {
+                            return None;
+                        }
+                        up = parent(u);
+                    }
+                    let members = match up {
+                        Some(x) if x == a || x == b => continue,
+                        None => cache.root_children as usize + patch.nodes.len(),
+                        Some(c) if c < real => cache.children[c] as usize + patch.nodes.len(),
+                        Some(_) => patch.nodes.len(),
+                    };
+                    if members > threshold {
+                        return None;
+                    }
+                }
+            }
+            edges.push(EdgeEdit {
+                place,
+                ends,
+                edge,
+                re_ended,
+            });
+        }
+        Some(Edits { edges, memberships })
+    }
+
+    /// Writes what `check_edits` accepted, at the places after the removal and before the `added` nodes go in: the edges, their
+    /// ends and the degrees, and the memberships. Nothing refuses it, and there is no undo (only `mixed` edits so).
+    fn edit_planned(&mut self, edits: Edits, added: usize) {
+        let cache = self.cache.as_mut().expect("the cache is made");
+        if !edits.edges.is_empty() {
+            cache.degree.resize(self.graph.nodes.len() + added, 0);
+        }
+        for e in edits.edges {
+            let w = self.graph.edges[e.place].count() as u64;
+            if let (Some(a), Some(b)) = self.ends[e.place] {
+                cache.degree[a] = cache.degree[a].saturating_sub(w);
+                if b != a {
+                    cache.degree[b] = cache.degree[b].saturating_sub(w);
+                }
+            }
+            let (a, b) = e.ends;
+            let w = e.edge.count() as u64;
+            cache.degree[a] = cache.degree[a].saturating_add(w);
+            if b != a {
+                cache.degree[b] = cache.degree[b].saturating_add(w);
+            }
+            self.ends[e.place] = (Some(a), Some(b));
+            self.graph.edges[e.place] = e.edge;
+        }
+        if let Some(memberships) = edits.memberships {
+            if let Some(view) = self.view.as_mut() {
+                view.memberships = memberships.clone();
+            }
+            self.graph.memberships = memberships;
+        }
+    }
+
+    /// Before the counts are made (a pass over every node and edge, again for each write after one the copying path took, whose
+    /// structure has none): whether the removed and changed edges, the removed nodes and the additions stay out of the containers
+    /// that communities are made of. Only a screen, so that a write the checks would decline costs a pass over the edge ids and
+    /// no more: the checks decide. Always true without communities or with the counts made.
+    fn clear_of_communities(&self, patch: &GraphPatch) -> bool {
+        let Some(view) = &self.view else {
+            return true;
+        };
+        let real = self.graph.nodes.len();
+        if view.nodes.len() == real || self.cache.as_ref().is_some_and(PatchCache::counts_made) {
+            return true;
+        }
+        let up = |u: usize| source_parent(&self.parent, real, self.parent[u]);
+        let divided: HashSet<Option<usize>> = (real..view.nodes.len()).map(up).collect();
+        let find = |id: &str| {
+            self.node_table
+                .get(id, |p| view.nodes[p].id.as_str())
+                .filter(|&p| p < real)
+        };
+        // Whether the link of two nodes is in a divided container (a node with itself or one above it is in none).
+        let linked = |a: usize, b: usize| {
+            let mut chain = vec![a];
+            while let Some(p) = up(*chain.last().expect("a chain")) {
+                chain.push(p);
+            }
+            let mut at = Some(b);
+            while let Some(u) = at.filter(|u| !chain.contains(u)) {
+                at = up(u);
+            }
+            at != Some(a) && at != Some(b) && divided.contains(&at)
+        };
+        let gone: HashSet<usize> = patch
+            .remove_nodes
+            .iter()
+            .filter_map(|id| find(id))
+            .collect();
+        if gone.iter().any(|&i| divided.contains(&up(i)))
+            || patch.nodes.iter().any(|n| match n.parent_id.as_deref() {
+                None => divided.contains(&None),
+                Some(p) => find(p).is_some_and(|p| divided.contains(&Some(p))),
+            })
+            || patch.edges.iter().any(|e| {
+                matches!(
+                    (find(&e.source), e.target.as_deref().and_then(find)),
+                    (Some(a), Some(b)) if linked(a, b)
+                )
+            })
+        {
+            return false;
+        }
+        let named: HashSet<&str> = patch
+            .remove_edges
+            .iter()
+            .map(String::as_str)
+            .chain(patch.change_edges.iter().map(|c| c.id.as_str()))
+            .collect();
+        if named.is_empty() && gone.is_empty() {
+            return true;
+        }
+        !self.graph.edges.iter().zip(&self.ends).any(|(e, &ends)| {
+            matches!(ends, (Some(a), Some(b))
+                if (gone.contains(&a) || gone.contains(&b) || named.contains(e.id.as_str())) && linked(a, b))
+        })
+    }
+
+    /// What the communities say of the nodes below them, again, after a removal or changed edges: one pass over the nodes (no
+    /// community comes or goes on this path), and the labels that differ. Nothing without communities.
+    fn relabel(&mut self) {
+        let Some(view) = self.view.as_mut() else {
+            return;
+        };
+        let real = self.graph.nodes.len();
+        let cache = self.cache.as_mut().expect("the cache is made");
+        count_below(cache, &self.parent, real);
+        for c in 0..cache.below.len() {
+            let node = &view.nodes[real + c];
+            let label = label_of(&self.graph, &node.id, cache.below[c], cache.best[c]);
+            if node.label != label {
+                view.nodes[real + c].label = label;
+            }
+        }
     }
 
     /// Provisional (#1046): the nodes and edges `patch` removes taken out of the lists where they stand, the order of the rest kept
@@ -1074,12 +1364,11 @@ impl Detached {
     /// `ends`), the node lookup, and the counts and the edge lookup of the cache. What is allocated is the size of the patch (the
     /// places that go, the ids it answers); a pass over the lists and the lookups moves what follows a removal, as the copying path
     /// does on a copy. `Err` with the structure as it was for what this path leaves to the copying path, which gives the
-    /// reasons: an id that is not there, a view with communities, a container that a community might be made of again.
+    /// reasons: an id that is not there, a container that a community might be made of again, a removed node with communities.
     pub fn remove(mut self, patch: &GraphPatch, threshold: usize) -> Result<Removed, Detached> {
-        // A view of its own without communities (a copy of the nodes, as the copying path makes it for `communities` above 0) is
-        // edited with the source; one with communities is made again by the copying path.
-        let real = self.graph.nodes.len();
-        if self.view.as_ref().is_some_and(|v| v.nodes.len() != real) {
+        // A view of its own (a copy of the nodes, as the copying path makes it for `communities` above 0, then the communities) is
+        // edited with the source; the communities stay where the removal touches no container they are made of.
+        if !super::phases::time("remove.screen", || self.clear_of_communities(patch)) {
             return Err(self);
         }
         super::phases::time("remove.cache", || self.ensure_cache());
@@ -1092,6 +1381,7 @@ impl Detached {
         let (gone, dropped) = plan;
         super::phases::lap("remove.lap");
         let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
+        self.relabel();
         // A patch that succeeds makes new allocations for the graph, as the other path does.
         drop(std::mem::take(&mut self.shell));
         let (source, structure) = self.into_structure();
@@ -1127,7 +1417,7 @@ impl Detached {
         let cache = self.cache.as_mut().expect("the cache is made");
         // The counts, at the places they had: the children a container loses, the degrees the dropped edges gave.
         for &i in gone {
-            match self.parent[i] {
+            match source_parent(&self.parent, real, self.parent[i]) {
                 Some(p) if !is_gone(&gone, p) => {
                     cache.children[p] -= 1;
                     if cache.children[p] == 0 {
@@ -1160,7 +1450,7 @@ impl Detached {
         }
         super::phases::lap("remove.edges");
         // The ends: the dropped ones out, the others at the places the nodes moved to.
-        {
+        if !gone.is_empty() || !dropped.is_empty() {
             let first = if gone.is_empty() {
                 dropped.first().copied().unwrap_or(0)
             } else {
@@ -1195,7 +1485,8 @@ impl Detached {
             for p in self.parent[..first].iter_mut() {
                 *p = at(*p);
             }
-            for r in first..real {
+            // The communities, after the nodes, move up with them.
+            for r in first..self.parent.len() {
                 if next < gone.len() && gone[next] == r {
                     next += 1;
                     continue;
@@ -1286,12 +1577,22 @@ impl Detached {
                 return None;
             };
         }
+        // A node that goes with communities of its own takes them along: the copying path numbers the rest.
+        if let Some(view) = &self.view {
+            if (real..view.nodes.len()).any(|c| {
+                source_parent(&self.parent, real, self.parent[c])
+                    .is_some_and(|p| gone.binary_search(&p).is_ok())
+            }) {
+                return None;
+            }
+        }
         if threshold > 0 {
             // The containers whose members or links change: where a node that goes was (when that container stays), and the lowest
             // common container of each edge that goes. None of them may be one that communities are made of.
             let mut affected: Vec<Option<usize>> = Vec::new();
+            let parent = |u: usize| source_parent(&self.parent, real, self.parent[u]);
             for &i in &gone {
-                match self.parent[i] {
+                match parent(i) {
                     Some(p) if gone.binary_search(&p).is_ok() => {}
                     other => affected.push(other),
                 }
@@ -1304,7 +1605,7 @@ impl Detached {
                     continue;
                 }
                 let mut chain_a = vec![a];
-                while let Some(p) = self.parent[*chain_a.last().expect("a chain")] {
+                while let Some(p) = parent(*chain_a.last().expect("a chain")) {
                     chain_a.push(p);
                 }
                 let mut up = b;
@@ -1312,7 +1613,7 @@ impl Detached {
                     if chain_a.contains(&up) {
                         break Some(up);
                     }
-                    match self.parent[up] {
+                    match parent(up) {
                         Some(p) => up = p,
                         None => break None,
                     }
