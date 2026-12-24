@@ -71,6 +71,26 @@ and on `@arqlet/node` alike. A cut or wrong stream is refused with the engine's 
 `{ok: false, error: 'badBinary: ...'}`; the cache counts `rejected.invalid`) and nothing is loaded half. See
 `docs/integration-guide.md` ("Warm start from a stored snapshot").
 
+### A layout session in the write path (provisional, #252)
+
+A writer or ingest pipeline precomputes its views and stores them per revision:
+
+```js
+import {createWriteSession} from '@arqlet/engine-client/write-session.js';
+
+const writer = createWriteSession(engine, {
+  views: [{name: 'all'}, {name: 'overview', setup: [{op: 'toggle', nodeId: 'root'}]}],
+  store: async (version, {source}) => { /* one transaction: version.views[i] = {view, snapshot, scene} */ },
+});
+await writer.open(graph, {revision: 1});
+await writer.apply({revision: 2, baseRevision: 1, patch: {removeNodes: ['old']}});
+```
+
+Each version equals laying out its predecessor's snapshots with the patch. A group whose `baseRevision` is not the writer's
+is refused (`stale`), a refused patch changes no view, and after a failed store (`unstored`) only `flush()` or `resume()` go
+on. A restarted writer calls `resume(version, {source})` with the stored version and the graph that the store's `source()`
+gave for it. Example: `examples/write-path/`. The writer keeps one engine session, with its copy of the graph, per view.
+
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
