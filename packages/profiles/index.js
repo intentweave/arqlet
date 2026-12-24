@@ -44,8 +44,8 @@ const SCHEMA = object({
     shape: oneOf('rect', 'circle', 'polygon', 'triangle'), points: listOf((v, p) => { if (!Array.isArray(v) || v.length !== 2) fail(p, 'a pair [x, y] is expected'); v.forEach((x, i) => num(x, `${p}[${i}]`)); }),
     size: size, bar: bool, layer: oneOf('first', 'last'), lane: bool,
     // A leaf of this kind is sized from its label; with compartments its rows (the label first as `title`, then one row per
-    // compartment the model gives text for).
-    text: object({minWidth: num, minHeight: num, pad: num, compartments: listOf(object({id: str, prefix: str}))}),
+    // compartment the model gives text for; a `foldable` compartment names itself in its row, `compartment`, #1150, provisional).
+    text: object({minWidth: num, minHeight: num, pad: num, compartments: listOf(object({id: str, prefix: str, foldable: bool}))}),
   })),
   edgeKinds: mapOf(object({label: listOf(part)})),
   layout: object({options: free}),
@@ -96,10 +96,11 @@ export function applyProfile(graph, profile, {overrides = {}, model = {}, measur
       if (k.layer) layerHints[n.id] = k.layer;
     } else if (k.text) {
       const {minWidth = 0, minHeight = 0, pad = 0, compartments = []} = k.text, t = measure(n.label);
-      const rows = compartments.filter(c => model[texts.nodes]?.[n.id]?.[c.id]).map(c => {
-        const label = `${c.prefix ?? ''}${model[texts.nodes][n.id][c.id]}`;
-        return {id: c.id, label, ...measure(label)};
-      });
+      // A compartment's text is one action or a list of them (one row each: `entry`, `entry.2`, ...).
+      const rows = compartments.flatMap(c => [model[texts.nodes]?.[n.id]?.[c.id] ?? []].flat().filter(Boolean).map((action, i) => {
+        const label = `${c.prefix ?? ''}${action}`;
+        return {id: i ? `${c.id}.${i + 1}` : c.id, label, ...(c.foldable ? {compartment: c.id} : {}), ...measure(label)};
+      }));
       // A container of this kind takes its compartments as rows under its title; its size comes from its members.
       if (containers.has(n.id)) { if (rows.length) nodeRows[n.id] = rows; return k.shape && !n.shape ? {...n, shape: k.shape} : n; }
       const width = Math.max(minWidth, t.width + pad);

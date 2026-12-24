@@ -132,7 +132,7 @@
     "licence": "MIT OR Apache-2.0 (this repository)",
     "committed": "apps/demo/data/diagram-types.json",
     "file": "diagram-types.json",
-    "sha256": "44025aa56cb4e4a2bb478c79517015b94dd497f5a62d9542a9cf2092f265c89e",
+    "sha256": "90345e08ce801f74b2fe81d42ba4fd3b741a699a0426307172f167569e886dfb",
     "nodes": 67,
     "edges": 65,
     "note": "Invented and generic, not real software or rules: four separate graphs in one file (a report generator's calls with a recursion, a rule set with the attributes it reads and writes, a coupon and shipping rule as causes, gates and effects, and an order lifecycle as a state machine with two regions, a cycle, a self-transition, history, decision, merge, fork and join), the constraint and the decision table of the third, the texts of the states and transitions of the fourth, and the counts add the four."

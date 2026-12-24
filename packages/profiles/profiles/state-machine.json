@@ -5,7 +5,7 @@
   "model": {"nodes": "states", "edges": "transitions"},
   "nodeKinds": {
     "state": {"text": {"minWidth": 80, "minHeight": 40, "pad": 20, "compartments": [
-      {"id": "entry", "prefix": "entry / "}, {"id": "do", "prefix": "do / "}, {"id": "exit", "prefix": "exit / "}]}},
+      {"id": "entry", "prefix": "entry / ", "foldable": true}, {"id": "do", "prefix": "do / ", "foldable": true}, {"id": "exit", "prefix": "exit / ", "foldable": true}]}},
     "region": {"lane": true},
     "initial": {"shape": "circle", "size": [16, 16], "layer": "first"},
     "final": {"shape": "circle", "size": [24, 24], "layer": "last"},

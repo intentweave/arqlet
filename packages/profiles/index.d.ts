@@ -15,7 +15,7 @@ export interface NodeKindSpec {
   /** The kind is a lane container (`swimlanes`). */
   lane?: boolean;
   /** A leaf of this kind is sized from its label; with compartments, rows (title first). */
-  text?: { minWidth?: number; minHeight?: number; pad?: number; compartments?: { id: string; prefix?: string }[] };
+  text?: { minWidth?: number; minHeight?: number; pad?: number; compartments?: { id: string; prefix?: string; /** The row carries `compartment: id`, so `measure` `foldCompartments` can fold it (#1150, provisional). */ foldable?: boolean }[] };
 }
 export interface Profile {
   /** The format version (an integer; a reader refuses a higher one). */

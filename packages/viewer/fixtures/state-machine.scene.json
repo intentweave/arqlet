@@ -295,6 +295,7 @@
       "x": 110,
       "y": 1067.5
      },
+     "compartment": "entry",
      "id": "entry",
      "label": "entry / openCart"
     },
@@ -305,6 +306,7 @@
       "x": 110,
       "y": 1089.5
      },
+     "compartment": "do",
      "id": "do",
      "label": "do / autosave"
     },
@@ -315,6 +317,7 @@
       "x": 110,
       "y": 1111.5
      },
+     "compartment": "exit",
      "id": "exit",
      "label": "exit / lockCart"
     }
@@ -369,6 +372,7 @@
       "x": 370,
       "y": 866
      },
+     "compartment": "entry",
      "id": "entry",
      "label": "entry / requestScore"
     }
@@ -407,6 +411,7 @@
       "x": 370,
       "y": 1002
      },
+     "compartment": "do",
      "id": "do",
      "label": "do / reserveItems"
     }
@@ -503,6 +508,7 @@
       "x": 797,
       "y": 132
      },
+     "compartment": "entry",
      "id": "entry",
      "label": "entry / startBatch"
     },
@@ -513,6 +519,7 @@
       "x": 797,
       "y": 154
      },
+     "compartment": "exit",
      "id": "exit",
      "label": "exit / closeBatch"
     }
@@ -568,6 +575,7 @@
       "x": 903,
       "y": 375
      },
+     "compartment": "entry",
      "id": "entry",
      "label": "entry / holdFunds"
     }
@@ -606,6 +614,7 @@
       "x": 1152,
       "y": 238
      },
+     "compartment": "entry",
      "id": "entry",
      "label": "entry / chargeCard"
     },
@@ -616,6 +625,7 @@
       "x": 1152,
       "y": 260
      },
+     "compartment": "exit",
      "id": "exit",
      "label": "exit / releaseHold"
     }
@@ -704,6 +714,7 @@
       "x": 903,
       "y": 623
      },
+     "compartment": "do",
      "id": "do",
      "label": "do / scanItems"
     }
@@ -758,6 +769,7 @@
       "x": 1467,
       "y": 630
      },
+     "compartment": "entry",
      "id": "entry",
      "label": "entry / handOver"
     }
@@ -829,6 +841,7 @@
       "x": 1911,
       "y": 1025
      },
+     "compartment": "entry",
      "id": "entry",
      "label": "entry / sendReceipt"
     }
@@ -960,7 +973,7 @@
    "nodeId": "rejected",
    "position": {
     "x": 787,
-    "y": 916.5
+    "y": 920.5
    },
    "side": "left"
   },
@@ -1008,7 +1021,7 @@
    "nodeId": "authorize",
    "position": {
     "x": 1036,
-    "y": 356
+    "y": 352
    },
    "side": "right"
   },
@@ -1092,7 +1105,7 @@
    "nodeId": "authorize",
    "position": {
     "x": 1036,
-    "y": 368
+    "y": 372
    },
    "side": "right"
   },
@@ -1200,7 +1213,7 @@
    "nodeId": "pack",
    "position": {
     "x": 1222,
-    "y": 604
+    "y": 600
    },
    "side": "right"
   },
@@ -1260,7 +1273,7 @@
    "nodeId": "pick",
    "position": {
     "x": 1016,
-    "y": 613
+    "y": 617
    },
    "side": "right"
   },
@@ -1320,7 +1333,7 @@
    "nodeId": "draft",
    "position": {
     "x": 236,
-    "y": 1082.5
+    "y": 1086.5
    },
    "side": "right"
   },
@@ -1332,7 +1345,7 @@
    "nodeId": "cancelled",
    "position": {
     "x": 1901,
-    "y": 1130
+    "y": 1134
    },
    "side": "left"
   },
@@ -1416,7 +1429,7 @@
    "nodeId": "draft",
    "position": {
     "x": 236,
-    "y": 1070.5
+    "y": 1066.5
    },
    "side": "right"
   },
@@ -1464,7 +1477,7 @@
    "nodeId": "fork1",
    "position": {
     "x": 324,
-    "y": 859
+    "y": 863
    },
    "side": "right"
   },
@@ -1524,7 +1537,7 @@
    "nodeId": "join1",
    "position": {
     "x": 615,
-    "y": 910.5
+    "y": 914.5
    },
    "side": "left"
   },
@@ -1643,11 +1656,11 @@
    "points": [
     {
      "x": 236,
-     "y": 1070.5
+     "y": 1066.5
     },
     {
      "x": 278,
-     "y": 1070.5
+     "y": 1066.5
     },
     {
      "x": 278,
@@ -1687,11 +1700,11 @@
    "points": [
     {
      "x": 324,
-     "y": 859
+     "y": 863
     },
     {
      "x": 342,
-     "y": 859
+     "y": 863
     },
     {
      "x": 342,
@@ -1747,11 +1760,11 @@
     },
     {
      "x": 570,
-     "y": 910.5
+     "y": 914.5
     },
     {
      "x": 615,
-     "y": 910.5
+     "y": 914.5
     }
    ],
    "source": "stock",
@@ -1828,11 +1841,11 @@
    "points": [
     {
      "x": 787,
-     "y": 916.5
+     "y": 920.5
     },
     {
      "x": 735,
-     "y": 916.5
+     "y": 920.5
     },
     {
      "x": 735,
@@ -1880,11 +1893,11 @@
    "points": [
     {
      "x": 1036,
-     "y": 356
+     "y": 352
     },
     {
      "x": 1090,
-     "y": 356
+     "y": 352
     },
     {
      "x": 1090,
@@ -1959,11 +1972,11 @@
     },
     {
      "x": 1054,
-     "y": 368
+     "y": 372
     },
     {
      "x": 1036,
-     "y": 368
+     "y": 372
     }
    ],
    "source": "pay.h",
@@ -2031,11 +2044,11 @@
    "points": [
     {
      "x": 1222,
-     "y": 604
+     "y": 600
     },
     {
      "x": 1375,
-     "y": 604
+     "y": 600
     },
     {
      "x": 1375,
@@ -2092,11 +2105,11 @@
     },
     {
      "x": 1034,
-     "y": 613
+     "y": 617
     },
     {
      "x": 1016,
-     "y": 613
+     "y": 617
     }
    ],
    "source": "ful.hs",
@@ -2162,19 +2175,19 @@
    "points": [
     {
      "x": 236,
-     "y": 1082.5
+     "y": 1086.5
     },
     {
      "x": 278,
-     "y": 1082.5
+     "y": 1086.5
     },
     {
      "x": 278,
-     "y": 1130
+     "y": 1134
     },
     {
      "x": 1901,
-     "y": 1130
+     "y": 1134
     }
    ],
    "source": "draft",

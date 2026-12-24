@@ -74,7 +74,10 @@ const DECOR = {
     const name = id => { const n = node[id], p = node[n.parentId]; return n.label || (p ? `${n.kind} node of ${p.label}` : n.kind); };
     const back = scene.routes.filter(r => r.back), regions = graph.nodes.filter(n => n.kind === 'region');
     const states = graph.nodes.filter(n => n.kind === 'state' || n.kind === 'region' || !n.label);
-    const rows = id => ['entry', 'do', 'exit'].filter(k => model.states[id]?.[k]).map(k => `${k} / ${model.states[id][k]}`);
+    // The rows as the scene has them (a folded compartment is one header row, `entry (2)`); the model's texts where the box has none.
+    const shownRows = Object.fromEntries(scene.nodes.map(n => [n.id, n.rows]));
+    const rows = id => shownRows[id] ? shownRows[id].filter(r => r.id !== 'title').map(r => r.label)
+      : ['entry', 'do', 'exit'].flatMap(k => [model.states[id]?.[k] ?? []].flat().map(a => `${k} / ${a}`));
     const transition = r => { const t = model.transitions[r.id], text = transitionLabel(t); return `${name(r.source)} to ${name(r.target)}${text ? `: ${text}` : ''}${r.back ? ' (against the flow)' : ''}`; };
     return {scene, sheet: withPreset(sheet, 'stateMachine'), nodeCount: graph.nodes.length, preset: 'stateMachine',
       summary: `Preset stateMachine: ${graph.nodes.filter(n => n.kind === 'state').length} states, ${regions.length} parallel regions (${regions.map(n => n.label).join(' and ')}), ${scene.routes.length} transitions of which ${back.length} run against the flow and are dashed (${back.map(r => `${name(r.source)} to ${name(r.target)}`).join('; ')}).`,
