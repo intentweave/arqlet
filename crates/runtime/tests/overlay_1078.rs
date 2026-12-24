@@ -61,3 +61,69 @@ fn overlay_add_of_all_edges_answers_within_a_bound() {
     let bound = Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 });
     assert!(took < bound, "overlayAdd took {took:?}");
 }
+
+/// #1092: an `overlayAdd` that the work budget declines takes about the time the budget states. The budget counts steps of
+/// about 8 ns; the nudge used to charge one step per route per call, a step of its own cost 0.4 to 0.8 us, so a code index of
+/// 3000 nodes (4501 edges) ran 28 to 50 s before it declined. The bound is loose (8 times the stated time, plus half a second
+/// for what the budget does not count: reading the snapshot, building the answer), and measured only where the code is
+/// optimised.
+fn declined_in_the_stated_time(symbols: usize) {
+    let graph = code_index(symbols);
+    let full = call(json!({"op": "import", "graph": graph, "limit": symbols}));
+    assert_eq!(full["ok"], true, "{full}");
+    let s = &full["snapshot"];
+    let hidden = call(json!({"op": "filter", "snapshot": s,
+        "hide": {"edgeKinds": ["call"], "compact": true},
+        "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]}));
+    assert_eq!(hidden["ok"], true, "{hidden}");
+    let s = &hidden["snapshot"];
+    let t = Instant::now();
+    let added = call(
+        json!({"op": "overlayAdd", "snapshot": s, "show": {"edgeKinds": ["call"]},
+        "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]}),
+    );
+    let took = t.elapsed();
+    eprintln!(
+        "overlayAdd of {symbols} symbols: {took:?}, {}",
+        added["error"]
+    );
+    if added["ok"] == true {
+        return;
+    }
+    let error = added["error"].as_str().unwrap_or_default();
+    // "work budget: 2347779 steps of 2347100 taken (router ..."
+    let numbers: Vec<u64> = error
+        .strip_prefix("work budget: ")
+        .map(|rest| {
+            rest.split(' ')
+                .filter_map(|w| w.parse::<u64>().ok())
+                .take(2)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        numbers.len() == 2,
+        "declined, but not for the work budget: {added}"
+    );
+    if !cfg!(debug_assertions) {
+        let stated = Duration::from_nanos(numbers[1].saturating_mul(8));
+        assert!(
+            took < stated * 8 + Duration::from_millis(500),
+            "overlayAdd took {took:?} for a budget of {} steps (stated {stated:?}): {error}",
+            numbers[1]
+        );
+    }
+}
+
+#[test]
+#[ignore = "wall-clock bound: run on a quiet host (`--ignored`); shared CI runners make it flaky"]
+fn overlay_add_declined_by_the_budget_takes_the_stated_time() {
+    declined_in_the_stated_time(500);
+}
+
+/// The acceptance input of #1092: 3000 nodes, 4501 edges. Slow to import, so run on request.
+#[test]
+#[ignore]
+fn overlay_add_on_a_3000_node_code_index_declines_in_the_stated_time() {
+    declined_in_the_stated_time(3000);
+}

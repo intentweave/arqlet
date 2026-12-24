@@ -1264,6 +1264,16 @@ impl Content {
         Some(counts)
     }
 
+    /// Whether the count of unknown ids is kept for `graph` (it holds it by one `Weak`): `1` or `0`.
+    pub(crate) fn unknown_weak_holds(&self, graph: &Arc<Graph>) -> usize {
+        usize::from(
+            self.unknown
+                .0
+                .as_ref()
+                .is_some_and(|(g, _, _, _)| std::ptr::eq(g.as_ptr(), Arc::as_ptr(graph))),
+        )
+    }
+
     /// #528: the count `take_unknown` took, kept again for `ids` (the patch was refused before it changed the graph).
     pub(crate) fn keep_unknown(&mut self, ids: &GraphIds, counts: Option<(usize, usize)>) {
         if let Some((nodes, edges)) = counts {

@@ -1,0 +1,34 @@
+{"round":1,"step":"write","engine":"native","mode":"one","load":99,"nodes":171451,"edges":458372,"recordMs":1467,"bytes":22895760,"rssAfterImportMiB":550}
+{"proc":true,"round":1,"step":"write","engine":"native","mode":"one","maxRssMiB":681.7,"footprintMiB":583.8}
+{"round":1,"step":"write","engine":"native","mode":"chunks","load":99.6,"nodes":171451,"edges":458372,"recordMs":1619,"bytes":22895760,"rssAfterImportMiB":553}
+{"proc":true,"round":1,"step":"write","engine":"native","mode":"chunks","maxRssMiB":694.7,"footprintMiB":594.8}
+{"check":"native: the streamed file is the buffered file"}
+{"round":1,"step":"load","engine":"native","mode":"one","load":98.5,"how":"snapshot","startMs":4435,"rejected":{},"rssBeforeMiB":50}
+{"proc":true,"round":1,"step":"load","engine":"native","mode":"one","maxRssMiB":573.2,"footprintMiB":428.2}
+{"round":1,"step":"load","engine":"native","mode":"chunks","load":100.4,"how":"snapshot","startMs":2831,"rejected":{},"rssBeforeMiB":50}
+{"proc":true,"round":1,"step":"load","engine":"native","mode":"chunks","maxRssMiB":575.4,"footprintMiB":429.0}
+{"round":1,"step":"write","engine":"wasm","mode":"one","load":96.9,"nodes":171451,"edges":458372,"recordMs":2403,"bytes":22895760,"rssAfterImportMiB":542}
+{"proc":true,"round":1,"step":"write","engine":"wasm","mode":"one","maxRssMiB":610.1,"footprintMiB":582.5}
+{"round":1,"step":"write","engine":"wasm","mode":"chunks","load":99.4,"nodes":171451,"edges":458372,"recordMs":2290,"bytes":22895760,"rssAfterImportMiB":541}
+{"proc":true,"round":1,"step":"write","engine":"wasm","mode":"chunks","maxRssMiB":626.9,"footprintMiB":594.9}
+{"check":"wasm: the streamed file is the buffered file"}
+{"round":1,"step":"load","engine":"wasm","mode":"one","load":101.3,"how":"snapshot","startMs":7903,"rejected":{},"rssBeforeMiB":106}
+{"proc":true,"round":1,"step":"load","engine":"wasm","mode":"one","maxRssMiB":398.8,"footprintMiB":361.9}
+{"round":1,"step":"load","engine":"wasm","mode":"chunks","load":100.4,"how":"snapshot","startMs":8506,"rejected":{},"rssBeforeMiB":106}
+{"proc":true,"round":1,"step":"load","engine":"wasm","mode":"chunks","maxRssMiB":319.4,"footprintMiB":338.9}
+{"round":2,"step":"write","engine":"native","mode":"one","load":103.5,"nodes":171451,"edges":458372,"recordMs":1448,"bytes":22895760,"rssAfterImportMiB":519}
+{"proc":true,"round":2,"step":"write","engine":"native","mode":"one","maxRssMiB":612.6,"footprintMiB":595.3}
+{"round":2,"step":"write","engine":"native","mode":"chunks","load":105.1,"nodes":171451,"edges":458372,"recordMs":1524,"bytes":22895760,"rssAfterImportMiB":551}
+{"proc":true,"round":2,"step":"write","engine":"native","mode":"chunks","maxRssMiB":697.5,"footprintMiB":600.9}
+{"round":2,"step":"load","engine":"native","mode":"one","load":104.7,"how":"snapshot","startMs":5104,"rejected":{},"rssBeforeMiB":50}
+{"proc":true,"round":2,"step":"load","engine":"native","mode":"one","maxRssMiB":574.3,"footprintMiB":429.3}
+{"round":2,"step":"load","engine":"native","mode":"chunks","load":104.9,"how":"snapshot","startMs":5319,"rejected":{},"rssBeforeMiB":50}
+{"proc":true,"round":2,"step":"load","engine":"native","mode":"chunks","maxRssMiB":576.0,"footprintMiB":430.4}
+{"round":2,"step":"write","engine":"wasm","mode":"one","load":106.5,"nodes":171451,"edges":458372,"recordMs":1793,"bytes":22895760,"rssAfterImportMiB":542}
+{"proc":true,"round":2,"step":"write","engine":"wasm","mode":"one","maxRssMiB":614.5,"footprintMiB":582.6}
+{"round":2,"step":"write","engine":"wasm","mode":"chunks","load":105,"nodes":171451,"edges":458372,"recordMs":1514,"bytes":22895760,"rssAfterImportMiB":541}
+{"proc":true,"round":2,"step":"write","engine":"wasm","mode":"chunks","maxRssMiB":620.6,"footprintMiB":588.5}
+{"round":2,"step":"load","engine":"wasm","mode":"one","load":105.2,"how":"snapshot","startMs":4251,"rejected":{},"rssBeforeMiB":106}
+{"proc":true,"round":2,"step":"load","engine":"wasm","mode":"one","maxRssMiB":398.9,"footprintMiB":362.1}
+{"round":2,"step":"load","engine":"wasm","mode":"chunks","load":105.9,"how":"snapshot","startMs":4024,"rejected":{},"rssBeforeMiB":106}
+{"proc":true,"round":2,"step":"load","engine":"wasm","mode":"chunks","maxRssMiB":375.8,"footprintMiB":339.1}

@@ -1,7 +1,7 @@
 // Provisional (#1007, part a): state machines (statecharts) with SysML v2 names (`state`, owned entry, do and exit actions,
 // transitions with trigger, guard and effect; initial and final nodes, fork, join, decision and merge). The engine sees an
 // ordinary graph: states are leaves or containers, regions are lane containers (`swimlanes`), pseudostates are small nodes with a
-// shape, entry/do/exit are the rows of a leaf state, a transition's text is its edge label. This module only derives the options
+// shape, entry/do/exit are the rows of a state (a composite state shows them under its title), a transition's text is its edge label. This module only derives the options
 // (sizes, rows, labels, lanes, `markBackEdges`) from the graph and a model of the texts; ADR 0061 (notation profiles) will
 // express the same data as the profile `state-machine`. Nothing is evaluated: no state is executed, no coverage is computed.
 
@@ -41,21 +41,21 @@ const CHAR_WIDTH = 6.6, LINE_HEIGHT = 18;
 const textBox = text => ({width: Math.ceil(Math.max(...text.split('\n').map(l => l.length)) * CHAR_WIDTH) + 10, height: LINE_HEIGHT * text.split('\n').length});
 
 /**
- * The rows of a state: its `entry`, `do` and `exit` actions, in that order, as `entry / action` (one row each, titled by the keyword).
- * Only the compartments: the viewer draws the first row of a box as its title, so `stateMachineOptions` prepends the state's name
+ * The rows of a state: its `entry`, `do` and `exit` actions, in that order, as `entry / action` (one row each, titled by the keyword; a compartment may list several actions, `['a', 'b']`: the rows `entry` and `entry.2`).
+ * Each row names its compartment (`compartment`, #1150), so a host can fold it with `measure` `foldCompartments`. Only the compartments: the viewer draws the first row of a box as its title, so `stateMachineOptions` prepends the state's name
  * as a `title` row.
  */
 export function stateRows(actions = {}, measure = textBox) {
-  return ['entry', 'do', 'exit'].filter(k => actions[k]).map(k => {
-    const label = `${k} / ${actions[k]}`;
-    return {id: k, label, ...measure(label)};
-  });
+  return ['entry', 'do', 'exit'].flatMap(k => [actions[k] ?? []].flat().filter(Boolean).map((action, i) => {
+    const label = `${k} / ${action}`;
+    return {id: i ? `${k}.${i + 1}` : k, label, compartment: k, ...measure(label)};
+  }));
 }
 
 /**
  * The options of a state machine for `graph` and its `model`: `{states: {id: {entry?, do?, exit?}}, transitions: {id: {trigger?, guard?, effect?}}}`.
- * Pseudostates get their size, a state with actions its rows (its name as the first row `title`, then entry, do, exit; a leaf only: the engine takes rows of leaves), a plain leaf state its
- * size from its name, a transition its label; an initial node is put in the first layer and a final one in the last (`layerHints`); `region` containers are the lanes (`swimlanes`) and `markBackEdges` marks the transitions
+ * Pseudostates get their size, a state with actions its rows (a leaf: its name as the first row `title`, then entry, do, exit; a container: entry, do, exit under its title), a plain leaf state its
+ * size from its name, a transition its label; an initial node is put in the first layer and a final one in the last (`layerHints`); `region` containers are the lanes (`swimlanes`), `labelRoom` widens a channel for the labels of its transitions and `markBackEdges` marks the transitions
  * against the flow. `measure(text)` gives `{width, height}` of a text (default: a character-width estimate; a host measures its font).
  * Returns the options object a host sends with the import; the graph is not changed.
  */
@@ -65,8 +65,9 @@ export function stateMachineOptions(graph, model = {}, {measure = textBox, direc
   for (const n of graph.nodes) {
     const p = pseudostate(n.kind, {direction});
     if (p) { nodeSizes[n.id] = p.size; if (n.kind === 'initial') layerHints[n.id] = 'first'; else if (n.kind === 'final') layerHints[n.id] = 'last'; continue; }
-    if (n.kind !== 'state' || containers.has(n.id)) continue;
+    if (n.kind !== 'state') continue;
     const rows = stateRows(model.states?.[n.id], measure), t = measure(n.label);
+    if (containers.has(n.id)) { if (rows.length) nodeRows[n.id] = rows; continue; }
     if (rows.length) nodeRows[n.id] = [{id: 'title', label: n.label, width: Math.max(80, t.width + 20), height: Math.max(40, t.height)}, ...rows];
     else nodeSizes[n.id] = {width: Math.max(80, t.width + 20), height: 40};
   }
@@ -75,5 +76,5 @@ export function stateMachineOptions(graph, model = {}, {measure = textBox, direc
     if (text) edgeLabels[e.id] = {text, ...measure(text)};
   }
   const regions = graph.nodes.some(n => n.kind === 'region');
-  return {markBackEdges: true, layerHints, ...(regions ? {swimlanes: {kinds: ['region']}} : {}), nodeSizes, nodeRows, edgeLabels};
+  return {markBackEdges: true, labelRoom: true, layerHints, ...(regions ? {swimlanes: {kinds: ['region']}} : {}), nodeSizes, nodeRows, edgeLabels};
 }

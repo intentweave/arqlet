@@ -1999,7 +1999,7 @@
       "dataset": "diagram-types",
       "provisional": true,
       "caption": "Four diagram types on the one layered engine, each with a style preset of the viewer: a call graph, a rule dependency graph with findings, a cause-effect graph with its decision table, and a state machine.",
-      "limits": "Provisional throughout. The call graph is the static form only: no lanes by a field, no fork and join bars, no rank from time (#1003). Its parameters, namespace, async flag and call counts are data the page gives; the engine reads only the sizes of their rows, nothing is measured from code, the sizes of the rows are written into the request (the engine measures no text), and calls attach to the box, not to a row. In the rule graph the findings come from the host, here two queries; binding a style to a query result and the analysis itself are not built (#1008). The cause-effect table is given by the host and nothing is evaluated; there is no negation circle and no link between a table column and the drawing (#1006). The state machine is provisional too: the engine sees an ordinary graph, and the options (sizes, rows, labels, regions as lanes) come from a viewer module that nothing evaluates, so no state is executed and no coverage is computed. Entry, do and exit are rows of a state without folding (#1150); a composite state has no rows, and a decision diamond has no diagnostics (#1161); there is no profile package yet (#1154) and no matrix or coverage view yet (#1007, part b). The presets are drawn for a dark surface, and the page keeps the text of their dark boxes light on a light section.",
+      "limits": "Provisional throughout. The call graph is the static form only: no lanes by a field, no fork and join bars, no rank from time (#1003). Its parameters, namespace, async flag and call counts are data the page gives; the engine reads only the sizes of their rows, nothing is measured from code, the sizes of the rows are written into the request (the engine measures no text), and calls attach to the box, not to a row. In the rule graph the findings come from the host, here two queries; binding a style to a query result and the analysis itself are not built (#1008). The cause-effect table is given by the host and nothing is evaluated; there is no negation circle and no link between a table column and the drawing (#1006). The state machine is provisional too: the engine sees an ordinary graph, and the options (sizes, rows, labels, regions as lanes) come from a viewer module that nothing evaluates, so no state is executed and no coverage is computed. Entry, do and exit are rows of a state that fold (#1150, provisional; a compartment of one row keeps the size of its box when folded); a composite state has no rows, and a decision diamond has no diagnostics (#1161); there is no profile package yet (#1154) and no matrix or coverage view yet (#1007, part b). The presets are drawn for a dark surface, and the page keeps the text of their dark boxes light on a light section.",
       "doc": "packages/viewer/README.md",
       "requests": [
         {
@@ -2471,20 +2471,23 @@
                 {
                   "id": "entry",
                   "label": "entry / openCart",
-                  "width": 116,
-                  "height": 18
+                  "width": 132,
+                  "height": 18,
+                  "compartment": "entry"
                 },
                 {
                   "id": "do",
                   "label": "do / autosave",
-                  "width": 96,
-                  "height": 18
+                  "width": 112,
+                  "height": 18,
+                  "compartment": "do"
                 },
                 {
                   "id": "exit",
                   "label": "exit / lockCart",
-                  "width": 109,
-                  "height": 18
+                  "width": 125,
+                  "height": 18,
+                  "compartment": "exit"
                 }
               ],
               "credit": [
@@ -2497,8 +2500,9 @@
                 {
                   "id": "entry",
                   "label": "entry / requestScore",
-                  "width": 142,
-                  "height": 18
+                  "width": 158,
+                  "height": 18,
+                  "compartment": "entry"
                 }
               ],
               "stock": [
@@ -2511,8 +2515,9 @@
                 {
                   "id": "do",
                   "label": "do / reserveItems",
-                  "width": 123,
-                  "height": 18
+                  "width": 139,
+                  "height": 18,
+                  "compartment": "do"
                 }
               ],
               "authorize": [
@@ -2525,8 +2530,9 @@
                 {
                   "id": "entry",
                   "label": "entry / holdFunds",
-                  "width": 123,
-                  "height": 18
+                  "width": 139,
+                  "height": 18,
+                  "compartment": "entry"
                 }
               ],
               "capture": [
@@ -2539,14 +2545,23 @@
                 {
                   "id": "entry",
                   "label": "entry / chargeCard",
-                  "width": 129,
+                  "width": 145,
+                  "height": 18,
+                  "compartment": "entry"
+                },
+                {
+                  "id": "entry.2",
+                  "label": "entry / recordCharge",
+                  "compartment": "entry",
+                  "width": 158,
                   "height": 18
                 },
                 {
                   "id": "exit",
                   "label": "exit / releaseHold",
-                  "width": 129,
-                  "height": 18
+                  "width": 145,
+                  "height": 18,
+                  "compartment": "exit"
                 }
               ],
               "pick": [
@@ -2559,8 +2574,9 @@
                 {
                   "id": "do",
                   "label": "do / scanItems",
-                  "width": 103,
-                  "height": 18
+                  "width": 119,
+                  "height": 18,
+                  "compartment": "do"
                 }
               ],
               "ship": [
@@ -2573,8 +2589,9 @@
                 {
                   "id": "entry",
                   "label": "entry / handOver",
-                  "width": 116,
-                  "height": 18
+                  "width": 132,
+                  "height": 18,
+                  "compartment": "entry"
                 }
               ],
               "delivered": [
@@ -2587,8 +2604,9 @@
                 {
                   "id": "entry",
                   "label": "entry / sendReceipt",
-                  "width": 136,
-                  "height": 18
+                  "width": 152,
+                  "height": 18,
+                  "compartment": "entry"
                 }
               ]
             },
@@ -2681,6 +2699,29 @@
           "snapshot": {
             "$ref": "8.snapshot"
           }
+        },
+        {
+          "op": "measure",
+          "snapshot": {
+            "$ref": "8.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "8.snapshot.revision"
+          },
+          "expectedLayoutVersion": {
+            "$ref": "8.snapshot.layoutVersion"
+          },
+          "foldCompartments": {
+            "capture": {
+              "entry": true
+            }
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "10.snapshot"
+          }
         }
       ],
       "view": {
@@ -2689,8 +2730,10 @@
           "1": "callGraph",
           "3": "ruleDependencies",
           "7": "causeEffect",
-          "9": "stateMachine"
-        }
+          "9": "stateMachine",
+          "11": "stateMachine"
+        },
+        "fold": true
       },
       "checks": [
         {
@@ -2732,6 +2775,14 @@
         {
           "at": "5.rowCount",
           "min": 1
+        },
+        {
+          "at": "10.ok",
+          "equals": true
+        },
+        {
+          "at": "11.scene.routes.length",
+          "min": 28
         }
       ],
       "beats": [
@@ -2804,6 +2855,22 @@
           "needs": [
             8,
             9
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "A compartment folds. Capture lists two entry actions; one measure request with foldCompartments folds them into one header row, entry (2), and the engine places only that box again: it gets smaller, the edges keep their ends and their direction, and nothing else moves. A port bound to a folded row would sit on the header. A click on the marker at the end of a compartment's first row (the small triangle) sends the same request for the box on show, on the snapshot that drew it; a stale revision is refused, nothing is applied silently. Unfold with a second click. Provisional (#1150): the compartments of the other states have one row each, so folding them changes the label and not the size.",
+          "show": {
+            "scene": 11
+          },
+          "needs": [
+            8,
+            9,
+            10,
+            11
           ],
           "camera": {
             "all": true

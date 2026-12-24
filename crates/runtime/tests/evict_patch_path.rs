@@ -153,7 +153,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ),
     ("patch bus default", 0xffbfefded9b84dd6, 0xbaf0f346f25bf6bd),
     ("evict spacing", 0x2a86dfec7729599b, 0x775b4a563708a352),
-    ("evict default", 0x2a86dfec7729599b, 0x12ba0c03dd14186a),
+    ("evict default", 0x2a86dfec7729599b, 0x1ffd4173ce1bd158),
 ];
 
 #[test]

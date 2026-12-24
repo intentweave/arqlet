@@ -265,6 +265,8 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
       const [op, prefetched] = ahead[id];
       await until(async () => (await count(op)) >= prefetched, `${label}: ${id}: the answer for beat 1 is prefetched`, 90000);
+      // The request being sent is not its answer: wait for the page's own signal that the answers of beat 0's prefetch are in.
+      await until(async () => evaluate(`${stage(id)}.dataset.ahead === '0'`), `${label}: ${id}: the answers of the prefetch are in`, 90000);
       // The engine may still be answering the prefetch (one request per round of demand): wait until the count of requests holds still.
       for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
       const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
@@ -352,10 +354,32 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       return {preset: s.dataset.preset, dashed: [...s.querySelectorAll('polyline[data-route-id]')].filter(l => l.getAttribute('stroke-dasharray')).length, rings: rings.length,
         regions: ['Payment', 'Fulfilment'].filter(x => t.includes(x)).length, labels: ['edit / recalculate', 'revise', 'packed / printLabel', 'cancel [not shipped]', '[approved]'].filter(x => t.includes(x)).length,
         rows: t.filter(x => /^(entry|do|exit) \\/ /.test(x)).length, history: ['H', 'H*'].filter(x => t.includes(x)).length}; })())`).then(JSON.parse);
-    check(sm.preset === 'stateMachine' && sm.rings === 1 && sm.dashed >= 2 && sm.regions === 2 && sm.labels === 5 && sm.rows === 11 && sm.history === 2, `${id}, beat 3: the state machine with its preset (${JSON.stringify(sm)})`);
+    check(sm.preset === 'stateMachine' && sm.rings === 1 && sm.dashed >= 2 && sm.regions === 2 && sm.labels === 5 && sm.rows === 12 && sm.history === 2, `${id}, beat 3: the state machine with its preset (${JSON.stringify(sm)})`);
     check(!(await drawn()).tableShown, `${id}, beat 3: no table`);
     check((await outside(id)).length === 0, `${id}, beat 3: the whole drawing is inside the stage`);
     await shot('diagram-types-state-machine');
+    // Beat 4 (#1150, provisional): the entry of Capture is folded by the engine's measure request; a click on its marker unfolds it, a second one folds it again; only that box changes.
+    await goBeat(id, 4);
+    const marker = `#${id} svg.drawing:not([hidden]) text.lw-compartment-marker[data-compartment-node=capture][data-compartment=entry]`;
+    const foldState = () => evaluate(`JSON.stringify((() => {
+      const s = document.querySelector('#${id} svg.drawing:not([hidden])'), m = s?.querySelector('text.lw-compartment-marker[data-compartment-node=capture][data-compartment=entry]'), t = s ? [...s.querySelectorAll('text')].map(x => x.textContent) : [];
+      const box = s?.querySelector('g[data-node-id=capture] rect')?.getBoundingClientRect();
+      return {folded: m?.dataset.folded, header: t.includes('entry (2)'), first: t.includes('entry / chargeCard'), second: t.includes('entry / recordCharge'), rows: t.filter(x => /^(entry|do|exit) \\/ /.test(x)).length, height: box?.height, marker: m?.getAttribute('pointer-events'), label: m?.getAttribute('aria-label'), done: document.querySelector('#${id} .stage').dataset.folded ?? ''}; })())`).then(JSON.parse);
+    await until(async () => (await foldState()).folded === 'true', `${label}: the entry of Capture is folded by the beat`, 30000); await sleep(200);
+    const folded = await foldState();
+    check(folded.header && !folded.first && !folded.second && folded.rows === 10 && folded.marker === 'all' && /^Unfold entry of Capture/.test(folded.label), `${id}, beat 4: the entry of Capture is one header row "entry (2)" and the marker can be pressed (${JSON.stringify(folded)})`);
+    await shot('diagram-types-fold');
+    await evaluate(`document.querySelector('${marker}').dispatchEvent(new MouseEvent('click', {bubbles: true}))`);
+    await until(async () => (await foldState()).done === 'capture:entry:false', `${label}: the click unfolds the entry`, 30000); await sleep(200);
+    const open = await foldState();
+    check(open.folded === 'false' && open.first && open.second && !open.header && open.rows === 12 && open.height > folded.height, `${id}, beat 4: a click unfolds it through the engine, the box is larger again (${folded.height} to ${open.height}) and has both rows`);
+    await evaluate(`document.querySelector('${marker}').dispatchEvent(new MouseEvent('click', {bubbles: true}))`);
+    await until(async () => (await foldState()).done === 'capture:entry:true', `${label}: the second click folds the entry`, 30000); await sleep(200);
+    const again = await foldState();
+    check(again.folded === 'true' && again.header && again.height === folded.height, `${id}, beat 4: the second click folds it again to the same size`);
+    check((await outside(id)).length === 0, `${id}, beat 4: the whole drawing is inside the stage`);
+    await goBeat(id, 3); await sleep(300);
+    check((await drawn())?.preset === 'stateMachine' && !(await foldState()).done, `${id}: leaving the beat shows the beat's own drawing again`);
     await goBeat(id, 1); await sleep(300);
     check(!(await drawn()).tableShown, `${id}: the table goes away with the beat`);
     check(ce.text > 0, `${id}: the text view lists the combinations`);

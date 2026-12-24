@@ -23,8 +23,8 @@ fn import(name: &str, options: Value, threads: u64) -> Snapshot {
 #[test]
 fn ports_leave_the_corners_and_nothing_gets_worse() {
     for name in ["network-vlan", "org-chart"] {
-        let off = import(name, json!({}), 1);
-        let on = import(name, json!({"keepPortsOffCorners": true}), 1);
+        let off = import(name, json!({"keepPortsOffCorners": false}), 1);
+        let on = import(name, json!({}), 1);
         let (a, b) = (
             arqlet_layout::published_metrics(&off).unwrap(),
             arqlet_layout::published_metrics(&on).unwrap(),
@@ -88,10 +88,12 @@ fn the_result_is_the_same_for_any_thread_count() {
 }
 
 #[test]
-fn off_is_the_default_and_writes_no_option() {
+fn on_is_the_default_and_off_is_written() {
     let text = |s: &Snapshot| serde_json::to_string(&s.options).unwrap();
-    assert!(!text(&import("network-vlan", json!({}), 1)).contains("keepPortsOffCorners"));
-    let on = import("network-vlan", json!({"keepPortsOffCorners": true}), 1);
+    let on = import("network-vlan", json!({}), 1);
     assert!(on.options.keep_ports_off_corners);
-    assert!(text(&on).contains("\"keepPortsOffCorners\":true"));
+    assert!(!text(&on).contains("keepPortsOffCorners"));
+    let off = import("network-vlan", json!({"keepPortsOffCorners": false}), 1);
+    assert!(!off.options.keep_ports_off_corners);
+    assert!(text(&off).contains("\"keepPortsOffCorners\":false"));
 }

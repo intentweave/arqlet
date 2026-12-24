@@ -464,21 +464,12 @@ fn uninterrupted<T>(result: Result<T, Abort>) -> Result<T, String> {
 /// (ADR 0011). Anything else is refused by name. Rows of a node the graph handed to the layout lacks are left alone.
 fn check_rows(graph: &Graph, options: &LayoutOptions) -> Result<(), String> {
     for (node, rows) in &options.node_rows {
-        let Some(n) = graph.nodes.iter().find(|n| &n.id == node) else {
+        if !graph.nodes.iter().any(|n| &n.id == node) {
             // A node the view does not show (collapsed, cut, filtered) keeps its rows for when it is shown (#926, #904); the
             // runtime refuses ids that the graph does not have (`hidden_rows`).
             continue;
-        };
-        if graph
-            .nodes
-            .iter()
-            .any(|c| c.parent_id.as_deref() == Some(node.as_str()))
-        {
-            return Err(format!(
-                "Rows belong to a leaf node, and {} has children",
-                n.id
-            ));
         }
+        // Provisional (#1161): a container's rows are drawn under its title, and its children start below them.
         let mut seen = BTreeSet::new();
         for row in rows {
             if row.id.is_empty() || !seen.insert(row.id.as_str()) {
@@ -661,6 +652,10 @@ fn compute_finished(
         }
         if options.align_ports {
             port_align::align_ports(snapshot);
+        }
+        // Provisional (#1099): the same for a step at a container's frame, of any length.
+        if options.align_frame_ports {
+            port_align::align_frame_ports(snapshot);
         }
         if options.separate_tracks {
             track_separate::separate_tracks(snapshot);
@@ -1099,6 +1094,48 @@ fn compute_counted_forced(
 /// saves crossings it can cost bends (every inner leg beyond the first rank is a long edge). The option stays in the
 /// snapshot, so a later layout goes on as configured. Twice the cost of one layout, only with the option.
 fn compute_counted_forced_fallback(
+    graph: &Graph,
+    previous: Option<&Snapshot>,
+    dirty: &BTreeSet<String>,
+    options: &LayoutOptions,
+    lines_only: bool,
+) -> Result<(Snapshot, SearchCounters), String> {
+    if !options.order_frame_ports {
+        return compute_counted_forced_side_nodes(graph, previous, dirty, options, lines_only);
+    }
+    // Provisional (`orderFramePorts`, #1099): the layout with the exchanged children is kept only when its published key is
+    // better and it has no more crossings (shared-endpoint ones included) and no more bends than the layout without; else the
+    // plain one. The second layout is the cost of the option.
+    let started = stage_timer_start();
+    let (mut with, with_stages) =
+        compute_counted_forced_side_nodes(graph, previous, dirty, options, lines_only)?;
+    let with_nanos = elapsed_nanos(started);
+    let plain_options = LayoutOptions {
+        order_frame_ports: false,
+        ..options.clone()
+    };
+    let plain_started = stage_timer_start();
+    let (mut plain, plain_stages) =
+        compute_counted_forced_side_nodes(graph, previous, dirty, &plain_options, lines_only)?;
+    let plain_nanos = elapsed_nanos(plain_started);
+    let ((with_key, with_metrics), (plain_key, plain_metrics)) =
+        (published_evaluation(&with)?, published_evaluation(&plain)?);
+    let crossings = |m: &arqlet_scene::metrics::Metrics| m.crossings + m.shared_endpoint_crossings;
+    if with_key < plain_key
+        && crossings(&with_metrics) <= crossings(&plain_metrics)
+        && with_metrics.crossings <= plain_metrics.crossings
+        && with_metrics.bends <= plain_metrics.bends
+    {
+        count_abandoned(plain_nanos);
+        with.options.order_frame_ports = true;
+        return Ok((with, with_stages));
+    }
+    count_abandoned(with_nanos);
+    plain.options.order_frame_ports = true;
+    Ok((plain, plain_stages))
+}
+
+fn compute_counted_forced_side_nodes(
     graph: &Graph,
     previous: Option<&Snapshot>,
     dirty: &BTreeSet<String>,
@@ -3300,6 +3337,38 @@ fn channel_tracks_by_edges(
         .collect()
 }
 
+/// Provisional (#1161, `labelRoom`): per channel, the extent along the flow of the widest label among the edges that run from the
+/// rank before it to the rank after it, with the clearance on both sides.
+fn channel_label_room(
+    level_list: &[&Vec<id::Id>],
+    link_edges: &BTreeMap<(id::Id, id::Id), Vec<id::Id>>,
+    options: &LayoutOptions,
+    vertical: bool,
+    margin: f64,
+) -> Vec<f64> {
+    let rank_of: id::FastMap<&str, usize> = level_list
+        .iter()
+        .enumerate()
+        .flat_map(|(k, ids)| ids.iter().map(move |id| (id.as_str(), k)))
+        .collect();
+    let mut room = vec![0.; level_list.len().saturating_sub(1)];
+    for ((a, b), edges) in link_edges {
+        let (Some(&from), Some(&to)) = (rank_of.get(a.as_str()), rank_of.get(b.as_str())) else {
+            continue;
+        };
+        if to != from + 1 {
+            continue;
+        }
+        for edge in edges {
+            if let Some(label) = options.edge_labels.get(edge.as_str()) {
+                let along = if vertical { label.height } else { label.width };
+                room[from] = f64::max(room[from], along + 2. * margin);
+            }
+        }
+    }
+    room
+}
+
 fn realize_channel_widths(
     placed: &mut BTreeMap<String, Rect>,
     level_list: &[&Vec<id::Id>],
@@ -3307,6 +3376,8 @@ fn realize_channel_widths(
     vertical: bool,
     options: &LayoutOptions,
     (area, gaps): (&str, &BTreeMap<(String, String), f64>),
+    // Provisional (#1161, `labelRoom`): the width a channel needs for the labels of its edges, per channel; empty without the option.
+    label_room: &[f64],
 ) -> f64 {
     let margin = routing_params(options).clearance;
     let track = options.track_spacing;
@@ -3335,7 +3406,9 @@ fn realize_channel_widths(
         // What the construction found missing in this channel (`channel_key`), on top of the tracks counted here.
         let reported = gaps.get(&channel_key(area, k)).copied().unwrap_or(0.);
         // With `hubRefs` a channel also holds the references' stubs and names (`hub_ref_room`).
-        let need = (tracks[k] as f64 * track + 2. * margin + reported).max(options.hub_ref_room);
+        let need = (tracks[k] as f64 * track + 2. * margin + reported)
+            .max(options.hub_ref_room)
+            .max(label_room.get(k).copied().unwrap_or(0.));
         // Experimental (`channelsByDemand`): a channel also narrows to what its tracks need, at least the margin on both
         // sides and a track (as a border rank keeps), instead of keeping the layer gap. The order and the places across the
         // flow were chosen before, on the layer gap, so the lanes stay as planned.
@@ -3462,6 +3535,7 @@ mod physical_channel_capacity_tests {
             false,
             &LayoutOptions::default(),
             ("<root>", &BTreeMap::new()),
+            &[],
         );
         let far = ["a", "c"]
             .iter()
@@ -4241,11 +4315,16 @@ fn align_banded(
 
 /// Where the children of an area start below its upper border: below the title row, which a container that only holds a
 /// membership group during the layout does not have (ADR 0022 M3b).
-fn header_of(area: Option<&str>) -> f64 {
+///
+/// Provisional (#1161): a container that has `nodeRows` shows them under its title (`arqlet_model::container_rows_height`), so its
+/// children start below them.
+fn header_of(area: Option<&str>, rows: &BTreeMap<String, Vec<arqlet_model::Row>>) -> f64 {
     if area.is_some_and(holding::is_holding) {
         24.
     } else {
-        48.
+        48. + area
+            .and_then(|a| rows.get(a))
+            .map_or(0., |r| arqlet_model::container_rows_height(r))
     }
 }
 
@@ -6673,6 +6752,7 @@ fn compute_once(
             &mut run.plans,
             options.track_spacing,
             options.inside_borders,
+            &options.node_rows,
         );
     }
     run.search.placement_nanos = run
@@ -9603,24 +9683,6 @@ fn place_after(
         // child first across the flow reaches the deepest port. A leaving leg then crosses another only where their children
         // and their far ends are in opposite orders, which no order of the ports avoids.
         if !sides.is_empty() {
-            let place: BTreeMap<&id::Id, usize> = levels
-                .values()
-                .flat_map(|ids| ids.iter().enumerate().map(|(i, id)| (id, i)))
-                .collect();
-            let child_place = |node: &id::Id| -> usize {
-                order_links
-                    .iter()
-                    .find_map(|(a, b)| {
-                        if a == node {
-                            place.get(b).copied()
-                        } else if b == node {
-                            place.get(a).copied()
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(usize::MAX)
-            };
             // The place across the parent's flow, in the parent's plan of the earlier pass, of the element an edge meets
             // outside this area: the next one on its chain there. Without that plan every edge has the same place.
             let area_name = parent.unwrap_or("<root>");
@@ -9703,6 +9765,47 @@ fn place_after(
                             .map(|i| (i as f64 + 0.5) / rank.len() as f64)
                     })
                     .unwrap_or(0.)
+            };
+            // Provisional (`orderFramePorts`, #1099): the children of a rank that have an edge across the frame take the order of
+            // the places of the ends outside, where that lowers the crossings of the area's links and of the legs in front of
+            // the frame; the ports along the frame follow the children below.
+            if options.order_frame_ports {
+                let mut wants: BTreeMap<id::Id, Vec<(bool, f64)>> = BTreeMap::new();
+                for node in levels.values().flatten() {
+                    let leaving = node.starts_with(SIDE_OUT_PREFIX);
+                    if !leaving && !node.starts_with(SIDE_IN_PREFIX) {
+                        continue;
+                    }
+                    let Some((a, b)) = order_links.iter().find(|(a, b)| a == node || b == node)
+                    else {
+                        continue;
+                    };
+                    let child = if a == node { b } else { a };
+                    // 0 is "unknown": no plan outside to follow.
+                    let far = outside(node);
+                    if far > 0. {
+                        wants.entry(child.clone()).or_default().push((leaving, far));
+                    }
+                }
+                placement_order::order_children_by_ends(&mut levels, &order_links, &wants);
+            }
+            let place: BTreeMap<&id::Id, usize> = levels
+                .values()
+                .flat_map(|ids| ids.iter().enumerate().map(|(i, id)| (id, i)))
+                .collect();
+            let child_place = |node: &id::Id| -> usize {
+                order_links
+                    .iter()
+                    .find_map(|(a, b)| {
+                        if a == node {
+                            place.get(b).copied()
+                        } else if b == node {
+                            place.get(a).copied()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(usize::MAX)
             };
             let mut ordered = levels.clone();
             for ids in ordered.values_mut() {
@@ -10010,7 +10113,7 @@ fn place_after(
                     .sum::<f64>()
         };
         let max_cross = levels.values().map(cross_total).fold(0., f64::max);
-        let header = header_of(parent);
+        let header = header_of(parent, &options.rows_in_use());
         let mut primary = snap(if vertical { header } else { 24. }, grid);
         let mut cross_extent: f64 = snap(if vertical { 48. } else { 90. }, grid);
         let mut placed = BTreeMap::new();
@@ -10619,6 +10722,17 @@ fn place_after(
                         vertical,
                         &local,
                         (parent.unwrap_or("<root>"), gaps),
+                        &if options.label_room {
+                            channel_label_room(
+                                &level_list,
+                                &link_edges,
+                                options,
+                                vertical,
+                                routing_params(options).clearance,
+                            )
+                        } else {
+                            Vec::new()
+                        },
                     )
                 }
                 None => widen_channels(
@@ -11190,8 +11304,12 @@ fn place_after(
     // parent level reads this extent, so ancestors follow.
     let size = match parent {
         Some(p) => {
+            // Provisional (#1161): a container is as wide as its rows need.
+            let rows_width = options.rows_in_use().get(p).map_or(0., |rows| {
+                rows.iter().map(|r| r.width).fold(0., f64::max) + 2. * arqlet_model::ROW_PADDING
+            });
             let content = arqlet_model::NodeSize {
-                width: size.0,
+                width: size.0.max(rows_width),
                 height: size.1,
             };
             let (sized, _) =

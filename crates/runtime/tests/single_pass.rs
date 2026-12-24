@@ -856,8 +856,13 @@ fn rounded_orthogonal_routing_is_drawn_by_single_pass_on_the_same_routes() {
     rounded["defaultRouting"] = json!("roundedOrthogonal");
     rounded["containerRouting"] = json!({"q": ["orthogonal", "roundedOrthogonal"]});
     let rounded: Graph = serde_json::from_value(rounded).unwrap();
+    // The baseline sets the routing to `orthogonal`: the port passes (`spreadPorts`, `keepPortsOffCorners`) skip a drawing
+    // with a routing style (the scene pulls it taut), so only the baseline would have its ports moved otherwise.
+    let mut baseline = serde_json::to_value(nested()).unwrap();
+    baseline["defaultRouting"] = json!("orthogonal");
+    let baseline: Graph = serde_json::from_value(baseline).unwrap();
     let plain = import(
-        &nested(),
+        &baseline,
         json!({"abstractRouting": true, "singlePass": true}),
     );
     let explicit = import(

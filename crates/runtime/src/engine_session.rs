@@ -2212,7 +2212,15 @@ impl EngineSession {
                 match &s.full_graph {
                     // ADR 0041 step e: a bounded view edits its whole graph where it stands (`patch::bounded`).
                     Some(full) => std::sync::Arc::strong_count(full) == 1,
-                    None => crate::patch::unshared(s, holds),
+                    None => {
+                        // The id tables and the count of unknown ids hold the source graph by a `Weak`; the in-place write lets
+                        // go of both first (`stage_in_place_keeping_ids`), so they do not make the session shared (#1081).
+                        let own = s.source_graph.as_ref().map_or(0, |g| {
+                            usize::from(self.graph_ids.as_ref().is_some_and(|i| i.describes(g)))
+                                + self.content.unknown_weak_holds(g)
+                        });
+                        crate::patch::unshared(s, holds, own)
+                    }
                 }
             })
     }

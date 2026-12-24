@@ -90,9 +90,20 @@ fn edges_leave_a_region_through_ports_on_the_sides_of_the_flow() {
                     _ => continue,
                 };
                 let o = &abs[outer];
+                // `keepPortsOffCorners` may leave a straight line through the side with no vertex on it: a segment crossing the
+                // side line counts, not only a vertex.
                 let side = |x: f64| {
-                    route.points.iter().any(|p| {
-                        (p.x - x).abs() < 0.5 && p.y > region.y && p.y < region.y + region.height
+                    route.points.windows(2).any(|w| {
+                        let (lo, hi) = (w[0].x.min(w[1].x), w[0].x.max(w[1].x));
+                        let y = if (w[1].x - w[0].x).abs() < 0.5 {
+                            w[0].y
+                        } else {
+                            w[0].y + (w[1].y - w[0].y) * (x - w[0].x) / (w[1].x - w[0].x)
+                        };
+                        lo - 0.5 <= x
+                            && x <= hi + 0.5
+                            && y > region.y
+                            && y < region.y + region.height
                     })
                 };
                 if o.x + o.width <= region.x {

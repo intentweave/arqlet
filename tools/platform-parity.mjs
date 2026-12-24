@@ -242,6 +242,11 @@ const mesh = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/e
 requests.push(['import over the grid bound, sparse repair', {...mesh, options: {...mesh.options, sparseRepairGrid: true}}]);
 // A bus view whose first routing leaves conflicts, so the second routing pass and its overlap resolution run (#212, #229).
 requests.push(['import with the second routing pass', JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), '60', '12', 'organic', 'lines', '60', '250'], {maxBuffer: 1 << 30}).toString())]);
+// Bus taps and bars past boxes (#220): drawn as bars, as lines, and a view whose tap search goes over its first grid bound.
+for (const [name, args] of [['bus bars past boxes', ['100', '30', 'organic', 'bar', '60', '250', '11']], ['bus lines past boxes', ['100', '30', 'organic', 'lines', '60', '250', '11']],
+  ['bus bars, tap search over the grid bound', ['200', '60', 'organic', 'bar', '120', '500', '7']]]) {
+  requests.push(['import ' + name, JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), ...args], {maxBuffer: 1 << 30}).toString())]);
+}
 // An incremental patch (#257, `incrementalPatch`): a few nodes and edges into one container of an organic view, with and
 // without buses; the local path and its checks must give the same answer natively and in WASM.
 for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus lines', 40, 6, 'lines'], ['bus bars', 40, 6, 'bar']]) {
@@ -310,12 +315,20 @@ for (const name of ['bpmn-pools', 'workflow-dag']) {
 // natively and in WASM too.
 requests.push(['import bpmn-pools, align ports off', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {alignPorts: false}}]);
+// `spreadPorts` and `keepPortsOffCorners` are on by default since 0.21 (#1160); with both off the drawing must be the same natively and in WASM too.
+requests.push(['import bpmn-pools, spread ports and corners off', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {spreadPorts: false, keepPortsOffCorners: false}}]);
 // Side nodes in the first rank of a container across the flow (#1099, `sideNodesByPeers`): the demo's object, whose groups are all
 // vertical inside a horizontal root, and a benchmark input; the drawing must be the same natively and in WASM.
 requests.push(['import object, side nodes by peers', {op: 'import', graph: graph('apps/demo/data/arqlet-object.json'), limit: 100,
   options: {sideNodesByPeers: true}}]);
 requests.push(['import bpmn-pools, side nodes by peers', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {sideNodesByPeers: true}}]);
+// Frame ports (#1099, `orderFramePorts` and `alignFramePorts`): the object and a benchmark input; the same natively and in WASM.
+requests.push(['import object, frame ports', {op: 'import', graph: graph('apps/demo/data/arqlet-object.json'), limit: 100,
+  options: {orderFramePorts: true, alignFramePorts: true}}]);
+requests.push(['import bpmn-pools, frame ports', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {orderFramePorts: true, alignFramePorts: true}}]);
 // Fixed port order (#1136, `orderByFixedPorts`): a column of sources feeds the declared ports of a box (and of an open container) in another
 // order than their ids, on the west side, and a column of targets leaves the east ports; the drawing must be the same natively and in WASM.
 for (const [side, container] of [['left', false], ['left', true], ['right', false]]) {
@@ -1377,7 +1390,9 @@ if (node) {
   // Sessions (ADR 0019 step 3) in the native Node module and in WASM: the same requests, the same answer texts. `memory` is
   // not among them: its estimate counts sizes of Rust types, which differ between 64-bit and 32-bit (WASM) targets; it is
   // compared with the native `layout-command --sessions` below instead.
-  const session = await node.openSession();
+  // `writes: 'inPlace'`: WASM and layout-command sessions write in place where the paths of #528 take a write; a default (`copy`)
+  // store session copies instead and holds another form, so its `memory` would differ (#1081); the default is checked below.
+  const session = await node.openSession({writes: 'inPlace'});
   const handle = wasmText.open();
   const organic = graph('benchmarks/datasets/organic-100.json');
   const mixed = graph('benchmarks/datasets/mixed-layouts.json');
@@ -1523,9 +1538,8 @@ if (node) {
     {op: 'layout'},
     // #1046: removals in place on a flat session (and the same graph with communities that no container needs): edges, a leaf with edges,
     // a subtree, a container and its member, the symbols of a file one by one, a payload between, refusals, a removal together with a
-    // write (the copying path's); the layout, and the content. (The default session's `memory` is compared at the end of the script, after an import that starts afresh:
-    // a `copy` session holds the form of the copying path after deferred writes, so its `memory` differs from layout-command's until then (#1081, `writes` in the answer);
-    // the comparison right after in-place writes is made with a session opened `writes: 'inPlace'`, below.)
+    // write (the copying path's); the layout, and the content. (The Node session of this script is opened `writes: 'inPlace'`, as WASM and layout-command write; a `copy`
+    // session holds the form of the copying path after deferred writes, so its `memory` differs (#1081, `writes` in the answer), checked below.)
     ...[0, 40].flatMap(communities => [
       {op: 'import', graph: (() => {
         const nodes = [];

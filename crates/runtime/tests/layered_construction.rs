@@ -15,8 +15,10 @@ fn legacy() -> LayoutOptions {
         abstract_routing: false,
         channels_by_demand: false,
         loop_space: false,
-        // The port pass is on by default since 0.21; these tests pin the drawing before it.
+        // The port passes are on by default since 0.21; these tests pin the drawing before it.
         align_ports: false,
+        spread_ports: false,
+        keep_ports_off_corners: false,
         ..LayoutOptions::default()
     }
 }

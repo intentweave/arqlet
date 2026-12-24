@@ -7,11 +7,30 @@ import {findingsOverlay} from './findings.js';
 /** The node kinds of a cause-effect graph (the `causeEffect` preset styles them): `cause`, `gate` (label `AND`, `OR` or `NOT`, shape `circle`) and `effect`. */
 export const CAUSE_EFFECT_KINDS = Object.freeze({cause: 'cause', gate: 'gate', effect: 'effect'});
 
-/** The options that put causes in the first layer and effects in the last (`layerHints`), for the nodes of `graph` of those kinds. */
-export function causeEffectOptions(graph) {
-  const layerHints = {};
+/**
+ * The options that put causes in the first layer and effects in the last (`layerHints`), for the nodes of `graph` of those kinds.
+ * With `options.orderBy` (a field name: `node[field]`, else `node.properties[field]`) the causes also stand top to bottom in the order of that
+ * field, and the effects likewise (`orderHints`: the engine's own option for an order chosen by the user; numbers by value, text by `localeCompare`,
+ * a node without the field last, ties in the input order). The engine alone does not keep the input order of a layer: it orders it by crossings.
+ */
+export function causeEffectOptions(graph, options = {}) {
+  const layerHints = {}, out = {layerHints};
   for (const n of graph.nodes) if (n.kind === 'cause') layerHints[n.id] = 'first'; else if (n.kind === 'effect') layerHints[n.id] = 'last';
-  return {layerHints};
+  if (options.orderBy === undefined) return out;
+  const field = options.orderBy, value = n => n[field] ?? n.properties?.[field], none = v => v === undefined || v === null;
+  const compare = (a, b) => {
+    const [x, y] = [value(a), value(b)];
+    if (none(x)) return none(y) ? 0 : 1;
+    if (none(y)) return -1;
+    return typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
+  };
+  const orderHints = {};
+  for (const kind of ['cause', 'effect']) {
+    const sorted = graph.nodes.filter(n => n.kind === kind).sort(compare);   // stable
+    sorted.forEach((n, i) => { orderHints[n.id] = {after: i === 0 ? null : sorted[i - 1].id}; });
+  }
+  if (Object.keys(orderHints).length) out.orderHints = orderHints;
+  return out;
 }
 
 /** The looks of the kinds a decision table and its graph use, for `findingsOverlay`'s `looks`: `gap` (dashed amber), `path` (the combination's elements, bright), `conflict` as in findings.js. */
@@ -57,6 +76,20 @@ export function constraintEdges(scene, constraints) {
 /** The graph of a combination: its `path` elements (node and route ids the host found lit) laid over the scene as the `path` kind. */
 export function combinationOverlay(scene, column, options = {}) {
   return findingsOverlay(scene, [{kind: 'path', elements: column?.path ?? []}], {...options, looks: {...CAUSE_EFFECT_LOOKS, ...(options.looks ?? {})}});
+}
+
+/**
+ * The `onHover` of `renderDecisionTable` coupled to a drawing: a hovered column lights its `path` in `scene` (`combinationOverlay`), a hovered
+ * row lights that node (`findingsOverlay`, kind `path`), and leaving calls `show(null)`. `show(overlay | null)` is the host's: it draws
+ * `overlay.scene` with `overlay.style` (the sheet; `options.base` is laid under it) or, for `null`, the plain drawing. `model` is `decisionTable`'s.
+ */
+export function hoverCoupling(scene, model, show, options = {}) {
+  return hover => {
+    const column = hover?.column === undefined ? undefined : model.columns.find(c => c.id === hover.column);
+    if (column) return show(combinationOverlay(scene, column, options));
+    if (hover?.row !== undefined) return show(combinationOverlay(scene, {path: [hover.row]}, options));
+    return show(null);
+  };
 }
 
 const CAUSE_TEXT = new Map([[true, 'T'], [false, 'F'], [null, '-'], [undefined, '-']]);

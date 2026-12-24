@@ -164,7 +164,7 @@ pub(crate) fn detachable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     {
         return false;
     }
-    unshared(snapshot, 0)
+    unshared(snapshot, 0, 0)
 }
 
 /// Provisional (#1046): whether `patch` only removes (`removeNodes`, `removeEdges`) and the snapshot is held by nothing else (see
@@ -178,7 +178,7 @@ pub(crate) fn removable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
         && patch.change_edges.is_empty()
         && patch.memberships.is_none()
         && patch.remove_memberships.is_empty()
-        && unshared(snapshot, 0)
+        && unshared(snapshot, 0, 0)
 }
 
 /// Provisional (#528): whether `patch` removes and also adds or changes nodes, and the snapshot is held by nothing else: the shape
@@ -189,12 +189,16 @@ pub(crate) fn mixable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
         && patch.change_edges.is_empty()
         && patch.memberships.is_none()
         && patch.remove_memberships.is_empty()
-        && unshared(snapshot, 0)
+        && unshared(snapshot, 0, 0)
 }
 
 /// `detachable` for a patch of the shape this path edits: whether the snapshot's source graph and structure are held by nothing but
 /// the snapshot (ADR 0041: no published revision and no older one holds them), whatever the patch.
-pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
+///
+/// `own_weak`: the `Weak` holds of the source graph that the session itself lets go of before it edits (the content's id tables and
+/// its count of unknown ids, `EngineSession::stage_in_place_keeping_ids`): a host that asks before the write (the shared store,
+/// before it takes the revision out) counts them as the session's own; the write path asks after, with `0`.
+pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize, own_weak: usize) -> bool {
     if snapshot.full_graph.is_some() {
         return false;
     }
@@ -210,8 +214,13 @@ pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
         || Arc::strong_count(&kept.index) != 1
         || Arc::weak_count(kept) != 0
         || Arc::weak_count(&kept.index) != 0
-        || Arc::weak_count(source) != 0
-        || Arc::weak_count(&kept.view) != 0
+        || Arc::weak_count(source) != own_weak
+        || Arc::weak_count(&kept.view)
+            != if Arc::ptr_eq(&kept.view, source) {
+                own_weak
+            } else {
+                0
+            }
     {
         return false;
     }

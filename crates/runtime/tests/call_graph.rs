@@ -218,3 +218,34 @@ fn an_acyclic_graph_has_no_back_edge_but_a_self_call() {
         .collect();
     assert_eq!(back, ["4"]);
 }
+
+/// #1003: the drawing and its marks are the same for any thread count, on import and on a refinement.
+#[test]
+fn the_marked_scene_is_identical_for_one_and_four_threads() {
+    for direction in ["lr", "tb"] {
+        let graph = static_calls(direction);
+        let run = |threads: u32| -> (Value, Value) {
+            let imported = call(
+                json!({"op": "import", "graph": graph, "limit": 100, "threads": threads,
+                "options": {"markBackEdges": true}}),
+            );
+            assert_eq!(imported["ok"], true, "{imported}");
+            let snapshot = imported["snapshot"].clone();
+            let refined = call(
+                json!({"op": "refine", "snapshot": snapshot, "threads": threads,
+                "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+            );
+            assert_eq!(refined["ok"], true, "{refined}");
+            let scene = |s: &Value| call(json!({"op": "scene", "snapshot": s}))["scene"].clone();
+            (scene(&snapshot), scene(&refined["snapshot"]))
+        };
+        let (one, four) = (run(1), run(4));
+        assert!(one.0["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["back"] == true));
+        assert_eq!(one.0, four.0, "import, {direction}");
+        assert_eq!(one.1, four.1, "refine, {direction}");
+    }
+}

@@ -231,7 +231,9 @@ for (const step of tour.steps) {
       }
     }
     for (const [id, rows] of Object.entries(step.requests[8].options.nodeRows)) {   // the first row of a box is its title: the name of the state, then its actions
-      assert.deepEqual(rows.map(r => r.id), ['title', ...['entry', 'do', 'exit'].filter(k => model.states[id][k])], `${id}: title, then its actions`);
+      const actions = ['entry', 'do', 'exit'].flatMap(k => [model.states[id][k] ?? []].flat().map((_, i) => [i ? `${k}.${i + 1}` : k, k]));
+      assert.deepEqual(rows.map(r => r.id), ['title', ...actions.map(a => a[0])], `${id}: title, then its actions`);
+      assert.deepEqual(rows.slice(1).map(r => r.compartment), actions.map(a => a[1]), `${id}: each action row names its compartment`);
       assert.equal(rows[0].label, sm.nodes.find(n => n.id === id).label);
       assert.deepEqual(smScene.nodes.find(n => n.id === id).rows.map(r => r.label).slice(1), rows.slice(1).map(r => r.label), `${id}: the scene has the rows`);
     }
@@ -240,6 +242,24 @@ for (const step of tour.steps) {
     for (const e of texted) assert.equal(smScene.labels.filter(l => l.id === e.id).map(l => l.text).join(), transitionLabel(model.transitions[e.id]), `${e.id}: the label is trigger [guard] / effect`);
     assert.equal(smScene.labels.filter(l => l.kind === 'edge').length, texted.length, 'no other transition has a label');
     assert.equal(sm.nodes.filter(n => n.kind === 'final').length, 1);
+    // The fold (#1150, provisional): request 10 folds the entry of Capture on the snapshot of request 8; only that box changes (smaller, its two entry rows become the header
+    // `entry (2)`), no edge loses its direction, and the page's click does the same request: the same request on a stale revision is refused.
+    {
+      const folded = first[11].scene, was = smScene.nodes.find(n => n.id === 'capture'), now = folded.nodes.find(n => n.id === 'capture');
+      assert.deepEqual(was.rows.map(r => r.id), ['title', 'entry', 'entry.2', 'exit']);
+      assert.deepEqual(now.rows.map(r => [r.id, r.label, r.folded ?? false]), [['title', 'Capture', false], ['compartment:entry', 'entry (2)', true], ['exit', 'exit / releaseHold', false]]);
+      assert.ok(now.bounds.height < was.bounds.height, `the box of Capture gets smaller (${was.bounds.height} to ${now.bounds.height})`);
+      assert.equal(folded.routes.length, smScene.routes.length);
+      for (const e of sm.edges) assert.equal(folded.routes.filter(r => r.id === e.id && r.source === e.source && r.target === e.target).length, 1, `${e.id}: still routed once, in its logical direction`);
+      assert.deepEqual(folded.nodes.map(n => n.id).sort(), smScene.nodes.map(n => n.id).sort());
+      const at = first[8].snapshot, stale = await run({op: 'measure', snapshot: at, expectedRevision: at.revision + 1, expectedLayoutVersion: at.layoutVersion, foldCompartments: {capture: {entry: true}}});
+      assert.equal(stale.ok, false, 'a stale revision is refused');
+      const unfolded = await run({op: 'measure', snapshot: first[10].snapshot, expectedRevision: first[10].snapshot.revision, expectedLayoutVersion: first[10].snapshot.layoutVersion, foldCompartments: {capture: {entry: false}}});
+      assert.equal(unfolded.ok, true, unfolded.error);
+      const back = (await run({op: 'scene', snapshot: unfolded.snapshot})).scene.nodes.find(n => n.id === 'capture');
+      assert.deepEqual(back.rows.map(r => r.id), was.rows.map(r => r.id)); assert.equal(back.bounds.height, was.bounds.height, 'unfolding restores the size');
+      assert.ok(decorate('stateMachine', ctx(11)).text.some(t => t.startsWith('State Capture in Payment: entry (2), exit / releaseHold')), 'the text view lists the folded header');
+    }
     const smDecor = decorate('stateMachine', ctx(9));
     assert.equal(smDecor.preset, 'stateMachine'); assert.equal(smDecor.scene, smScene, 'the decoration does not touch the scene');
     assert.ok(smDecor.text.some(t => t.startsWith('State Draft in Order: entry / openCart, do / autosave, exit / lockCart')), 'the text view lists the states with their actions');
@@ -275,7 +295,7 @@ for (const step of tour.steps) {
         continue;
       }
       // The state machine's pseudostates are discs and diamonds in their boxes (shapes of the graph): the hits are counted against the outline, as for the gates above.
-      if (step.id === 'diagram-types' && k === 9) {
+      if (step.id === 'diagram-types' && (k === 9 || k === 11)) {
         const shapes = new Map(graph.graphs['state-machine'].nodes.map(n => [n.id, n.shape]));
         const hits = (a, b, n) => {
           const r = n.bounds, shape = shapes.get(n.id), [cx, cy] = [r.x + r.width / 2, r.y + r.height / 2], dx = b.x - a.x, dy = b.y - a.y;
