@@ -18,27 +18,108 @@ use arqlet_model::StableSort;
 use arqlet_model::{Edge, Graph, LayoutOptions, Node, NodeShape, Snapshot};
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
-/// Byte strings by position (what a typed `Vec<String>` would hold, without a header and a block for each).
+/// The size of a block of an `Arena`.
+const BLOCK: usize = 1 << 20;
+
+/// Byte strings by position (what a typed `Vec<String>` would hold, without a header and a block for each). The bytes are held in
+/// blocks (#839): one growing list would hold its old and its new copy while it grows, and up to twice what it holds afterwards.
 #[derive(Default)]
 struct Arena {
-    bytes: Vec<u8>,
-    off: Vec<u32>,
+    blocks: Vec<Vec<u8>>,
+    /// The position of the first string of each block.
+    first: Vec<u32>,
+    /// Where each string ends in its block (it starts where the one before ends, or at 0).
+    end: Vec<u32>,
+    /// The bytes of all strings.
+    bytes: usize,
 }
 
 impl Arena {
     fn push(&mut self, s: &str) -> Option<()> {
-        if self.off.is_empty() {
-            self.off.push(0);
+        let at = u32::try_from(self.end.len()).ok()?;
+        self.bytes = self.bytes.checked_add(s.len())?;
+        u32::try_from(self.bytes).ok()?;
+        if self
+            .blocks
+            .last()
+            .is_none_or(|b| b.len().saturating_add(s.len()) > BLOCK)
+        {
+            // The first block grows as a list does (a small graph holds no whole block).
+            self.blocks.push(match self.blocks.len() {
+                0 => Vec::new(),
+                _ => Vec::with_capacity(BLOCK.max(s.len())),
+            });
+            self.first.push(at);
         }
-        self.bytes.extend_from_slice(s.as_bytes());
-        self.off.push(u32::try_from(self.bytes.len()).ok()?);
+        let block = self.blocks.last_mut()?;
+        block.extend_from_slice(s.as_bytes());
+        self.end.push(u32::try_from(block.len()).ok()?);
         Some(())
     }
 
+    fn len(&self) -> usize {
+        self.end.len()
+    }
+
     fn get(&self, i: usize) -> &str {
-        let (a, b) = (self.off[i] as usize, self.off[i + 1] as usize);
-        std::str::from_utf8(&self.bytes[a..b]).expect("pushed from a str")
+        let block = self.first.partition_point(|&f| f as usize <= i) - 1;
+        let start = if i == self.first[block] as usize {
+            0
+        } else {
+            self.end[i - 1] as usize
+        };
+        std::str::from_utf8(&self.blocks[block][start..self.end[i] as usize])
+            .expect("pushed from a str")
+    }
+}
+
+/// The parent id of each node, a text held once however many nodes name it (#839: on 180,000 nodes the parents' ids were as large
+/// as the ids themselves).
+#[derive(Default)]
+struct Parents {
+    texts: Arena,
+    /// The position in `texts` of each node's parent, `NO_PARENT` for none.
+    of: Vec<u32>,
+    /// A hash of a text to its position; two texts of one hash leave the second to be held again, which costs bytes only.
+    seen: HashMap<u64, u32>,
+}
+
+const NO_PARENT: u32 = u32::MAX;
+
+impl Parents {
+    fn push(&mut self, parent: Option<&str>) -> Option<()> {
+        let at = match parent {
+            None => NO_PARENT,
+            Some(p) => {
+                let mut hasher = DefaultHasher::new();
+                p.hash(&mut hasher);
+                let key = hasher.finish();
+                match self.seen.get(&key) {
+                    Some(&at) if self.texts.get(at as usize) == p => at,
+                    found => {
+                        let new = u32::try_from(self.texts.len())
+                            .ok()
+                            .filter(|&n| n != NO_PARENT)?;
+                        if found.is_none() {
+                            self.seen.insert(key, new);
+                        }
+                        self.texts.push(p)?;
+                        new
+                    }
+                }
+            }
+        };
+        self.of.push(at);
+        Some(())
+    }
+
+    fn get(&self, i: usize) -> Option<&str> {
+        let at = self.of[i];
+        (at != NO_PARENT).then(|| self.texts.get(at as usize))
     }
 }
 
@@ -46,9 +127,7 @@ impl Arena {
 struct State {
     b: Option<CompactBuilder>,
     ids: Arena,
-    parents: Arena,
-    /// Whether node `i` has a parent (its string is in `parents`, empty or not).
-    has_parent: Vec<bool>,
+    parents: Parents,
     nodes_done: bool,
     edges_done: bool,
     graph_seen: bool,
@@ -138,12 +217,8 @@ impl State {
         if !plain_node(n) {
             return Err(refuse("a node the flat path decides on"));
         }
-        let ok = self.ids.push(&n.id).is_some()
-            && self
-                .parents
-                .push(n.parent_id.as_deref().unwrap_or(""))
-                .is_some();
-        self.has_parent.push(n.parent_id.is_some());
+        let ok =
+            self.ids.push(&n.id).is_some() && self.parents.push(n.parent_id.as_deref()).is_some();
         if !ok {
             return Err(refuse("ids past 4 GB"));
         }
@@ -154,9 +229,11 @@ impl State {
 
     /// The nodes are all read: the table of ids, the references; the checks `validate` makes of nodes.
     fn end_nodes<E: de::Error>(&mut self) -> Result<(), E> {
-        let (ids, parents, has) = (&self.ids, &self.parents, &self.has_parent);
+        // The parents are read once, here: they go with the block.
+        let parents = std::mem::take(&mut self.parents);
+        let ids = &self.ids;
         let b = self.b.get_or_insert_with(CompactBuilder::new);
-        b.finish_nodes(|i| ids.get(i), |i| has[i].then(|| parents.get(i)))
+        b.finish_nodes(|i| ids.get(i), |i| parents.get(i))
             .map_err(|_| refuse("not compact"))?;
         if b.repeated_node().is_some() {
             return Err(refuse("a repeated node id"));
@@ -677,8 +754,51 @@ fn finish_view(
 
 #[cfg(test)]
 mod tests {
-    use super::defer_import_streamed;
+    use super::{defer_import_streamed, Arena, Parents, BLOCK};
     use serde_json::json;
+
+    /// Strings of every length across block borders, one longer than a block, and empty ones, read back as pushed.
+    #[test]
+    fn an_arena_gives_back_every_string_across_its_blocks() {
+        let long = "x".repeat(BLOCK + 7);
+        let mut texts: Vec<String> = (0..3000)
+            .map(|i| "é".repeat(i % 400) + &i.to_string())
+            .collect();
+        texts.insert(0, String::new());
+        texts.insert(700, long.clone());
+        texts.insert(701, String::new());
+        texts.push(long);
+        let mut arena = Arena::default();
+        for t in &texts {
+            arena.push(t).expect("below 4 GB");
+        }
+        assert_eq!(arena.len(), texts.len());
+        assert!(arena.blocks.len() > 3);
+        for (i, t) in texts.iter().enumerate() {
+            assert_eq!(arena.get(i), t, "string {i}");
+        }
+    }
+
+    #[test]
+    fn a_parent_text_is_held_once_and_each_node_reads_its_own() {
+        let named = [
+            None,
+            Some("a"),
+            Some(""),
+            Some("b"),
+            Some("a"),
+            None,
+            Some(""),
+        ];
+        let mut parents = Parents::default();
+        for p in named {
+            parents.push(p).expect("few");
+        }
+        assert_eq!(parents.texts.len(), 3);
+        for (i, p) in named.iter().enumerate() {
+            assert_eq!(parents.get(i), *p, "node {i}");
+        }
+    }
 
     fn text(extra: serde_json::Value, limit: usize) -> String {
         let nodes: Vec<_> = (0..30)
