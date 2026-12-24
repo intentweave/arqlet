@@ -1071,6 +1071,7 @@ fn removal_stream(communities: usize, seed: u64, steps: usize, expect_taken: boo
     let before = TAKEN.with(|t| t.get());
     let mut taken_removals = 0;
     let mut left_communal = 0;
+    let mut taken_communal = 0;
     let mut added = 0;
     for step in 0..steps {
         let (nodes, edges) = ids_now(&cur);
@@ -1123,15 +1124,14 @@ fn removal_stream(communities: usize, seed: u64, steps: usize, expect_taken: boo
         let (r, l) = (reference.revision, reference.layout_version);
         let theirs = patch_snapshot_whole(&reference, r, l, &patch);
         let taken_before = TAKEN.with(|t| t.get());
-        // Communities in the view (they are made again by a removal that touches them: the copying path's).
+        // Communities in the view (they are made again by a removal that touches a divided container: the copying path's).
         let communal = cur.structure.as_ref().is_some_and(|k| {
             k.view.nodes.len() > cur.source_graph.as_ref().map_or(0, |g| g.nodes.len())
         });
         let staged = super::stage_in_place(&mut cur, &patch);
         let did = TAKEN.with(|t| t.get()) > taken_before;
         assert_eq!(staged.is_some(), did);
-        if communal && removing {
-            assert!(!did, "step {step}: a view with communities: {patch:?}");
+        if communal && removing && !did && theirs.is_ok() {
             left_communal += 1;
         }
         match (staged, theirs) {
@@ -1151,6 +1151,7 @@ fn removal_stream(communities: usize, seed: u64, steps: usize, expect_taken: boo
                 reference = theirs;
                 if removing {
                     taken_removals += 1;
+                    taken_communal += usize::from(communal);
                 }
             }
             (None, Ok(theirs)) => {
@@ -1179,8 +1180,8 @@ fn removal_stream(communities: usize, seed: u64, steps: usize, expect_taken: boo
         );
     } else {
         assert!(
-            left_communal >= 3,
-            "removals left to the copying path: {left_communal}"
+            left_communal >= 3 && taken_communal >= 1,
+            "removals beside communities: {left_communal} left, {taken_communal} taken"
         );
     }
     assert!(taken >= taken_removals);
@@ -1202,8 +1203,9 @@ fn removals_in_place_leave_the_structure_of_a_new_one_where_no_container_is_divi
 }
 
 #[test]
-fn removals_are_left_to_the_copying_path_where_communities_are_made() {
-    // 40 packages over a threshold of 20: the top level is divided, so the view has communities.
+fn removals_that_touch_a_divided_container_are_left_to_the_copying_path() {
+    // 40 packages over a threshold of 20: the top level is divided, so the view has communities. A removal inside a package is
+    // taken in place (#528), one that touches the top level is not.
     for seed in 1..=2 {
         removal_stream(20, seed, 30, false);
     }

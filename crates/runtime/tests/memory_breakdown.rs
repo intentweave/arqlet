@@ -186,16 +186,16 @@ fn the_breakdown_adds_up_in_the_chunked_state_of_deferred_node_writes() {
         "nodes": [{"id": "warm", "kind": "file", "label": "", "parentId": "root-0"}]}}),
     );
     assert_eq!(w["ok"], true, "{w}");
-    // A write that changes an edge is one the in-place path (#528) declines; the chunks serve it, from the fifth write on.
+    // A write that moves a node is one the in-place path (#528) declines; the chunks serve it, from the fifth write on.
     for i in 0..8 {
-        let changed: Vec<Value> = (i > 0)
-            .then(|| json!({"id": format!("ce{}", i - 1), "kind": "uses"}))
+        let moved: Vec<Value> = (i > 0)
+            .then(|| json!({"id": format!("c{}", i - 1), "parentId": "root-1"}))
             .into_iter()
             .collect();
         let w = s.run_value(&json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
             "nodes": [{"id": format!("c{i}"), "kind": "file", "label": "", "parentId": "root-0"}],
             "edges": [{"id": format!("ce{i}"), "kind": "calls", "source": format!("c{i}"), "target": "root-1"}],
-            "changeEdges": changed}}));
+            "changeNodes": moved}}));
         assert_eq!(w["ok"], true, "{w}");
     }
     assert!(
