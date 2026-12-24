@@ -23,9 +23,9 @@ pub(crate) mod evict;
 pub(crate) mod expand;
 #[cfg(test)]
 mod generic_tests;
+pub(crate) mod lens_demand;
 pub(crate) mod lens_overlay;
 pub(crate) mod lens_overlay_session;
-#[cfg(feature = "query")]
 pub(crate) mod overlay;
 pub(crate) mod refresh;
 

@@ -63,9 +63,50 @@ pub(crate) fn restrict(
     graph: &Graph,
     subgraph: &Value,
 ) -> Result<(Graph, arqlet_model::OverviewSubgraph), String> {
+    restrict_with(graph, subgraph, &mut |demands| {
+        let served = crate::scope::reference_blocks(graph, &json!(0), demands);
+        match served["blocks"].as_array() {
+            Some(blocks) => Ok(blocks.clone()),
+            None => Err(Stop::from(format!(
+                "subgraph: {}",
+                served["message"]
+                    .as_str()
+                    .unwrap_or("the blocks were refused")
+            ))),
+        }
+    })
+    .map_err(|stop| match stop {
+        Stop::Refused(message) => message,
+        Stop::Demand(_) => "subgraph: the graph does not serve its own demand".into(),
+    })
+}
+
+/// Why an evaluation did not finish: a refusal, or demands only a store can answer (a partial graph, `scope::lens_demand`).
+pub(crate) enum Stop {
+    Refused(String),
+    Demand(Vec<Value>),
+}
+
+impl From<String> for Stop {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+
+/// Whether the seeds of `subgraph` are a query, which reads the whole graph.
+pub(crate) fn has_query_seed(subgraph: &Value) -> Result<bool, String> {
+    Ok(crate::scope::query_seed(&scope_of(subgraph)?).is_some())
+}
+
+/// `restrict` whose demands `serve` answers with blocks, or stops.
+pub(crate) fn restrict_with(
+    graph: &Graph,
+    subgraph: &Value,
+    serve: &mut dyn FnMut(&[Value]) -> Result<Vec<Value>, Stop>,
+) -> Result<(Graph, arqlet_model::OverviewSubgraph), Stop> {
     let scope = scope_of(subgraph)?;
     if !graph.buses.is_empty() || !graph.memberships.is_empty() {
-        return Err("subgraph: a graph with buses or memberships is not supported yet (they are not carried through a selection)".into());
+        return Err(Stop::from("subgraph: a graph with buses or memberships is not supported yet (they are not carried through a selection)".to_string()));
     }
     let seed_ids = match crate::scope::query_seed(&scope) {
         Some((query, params, column)) => Some(seed_ids(graph, &query, &params, column.as_deref())?),
@@ -84,37 +125,28 @@ pub(crate) fn restrict(
             break;
         }
         if answer["error"].as_str() != Some("demand") {
-            return Err(format!(
+            return Err(Stop::from(format!(
                 "subgraph: {}",
                 answer["message"]
                     .as_str()
                     .unwrap_or("the expression was refused")
-            ));
+            )));
         }
         let demands = answer["demand"]["blocks"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let served = crate::scope::reference_blocks(graph, &json!(0), &demands);
-        match served["blocks"].as_array() {
-            Some(new) => blocks.extend(new.iter().cloned()),
-            None => {
-                return Err(format!(
-                    "subgraph: {}",
-                    served["message"]
-                        .as_str()
-                        .unwrap_or("the blocks were refused")
-                ))
-            }
-        }
+        blocks.extend(serve(&demands)?);
     }
     if answer["ok"].as_bool() != Some(true) {
-        return Err(format!("subgraph: not resolved in {MAX_ROUNDS} rounds"));
+        return Err(Stop::from(format!(
+            "subgraph: not resolved in {MAX_ROUNDS} rounds"
+        )));
     }
-    let nodes: Vec<Node> =
-        serde_json::from_value(answer["graph"]["nodes"].clone()).map_err(|e| e.to_string())?;
-    let edges: Vec<arqlet_model::Edge> =
-        serde_json::from_value(answer["graph"]["edges"].clone()).map_err(|e| e.to_string())?;
+    let nodes: Vec<Node> = serde_json::from_value(answer["graph"]["nodes"].clone())
+        .map_err(|e| Stop::from(e.to_string()))?;
+    let edges: Vec<arqlet_model::Edge> = serde_json::from_value(answer["graph"]["edges"].clone())
+        .map_err(|e| Stop::from(e.to_string()))?;
     let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
     let bound = answer
         .get("bound")

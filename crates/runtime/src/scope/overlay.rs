@@ -18,12 +18,14 @@
 //! Nodes and edges are ordered by id, so the order a walk meets them in is a function of ids, not of the order of the blocks.
 use super::*;
 use arqlet_model::{NodeShape, SharedVec};
-use arqlet_query_json::PartialEnds;
 
 /// What `build` makes of a session and the blocks of one request.
 pub(crate) struct Overlay {
     pub graph: Graph,
-    pub ends: PartialEnds,
+    /// The ids of the open ends: nodes that are not members and that no block resolved.
+    pub open: BTreeSet<String>,
+    /// The ids a block declared the store does not have.
+    pub absent: BTreeSet<String>,
     /// The ids of the nodes that are not members, and of the edges the session's graph does not hold: their properties are not the
     /// session's content (a read of them is told in the answer).
     pub outside_nodes: BTreeSet<String>,
@@ -231,7 +233,8 @@ pub(crate) fn build<G: arqlet_model::GraphRead>(
                 ));
             }
         }
-        nodes.insert(id.clone(), node);
+        // The block's node where a block has it: a stub record has no shape.
+        nodes.insert(id.clone(), loaded.nodes.get(id).cloned().unwrap_or(node));
     }
     for (id, n) in &loaded.nodes {
         nodes.entry(id.clone()).or_insert_with(|| n.clone());
@@ -305,10 +308,8 @@ pub(crate) fn build<G: arqlet_model::GraphRead>(
     graph.edges = SharedVec::from(edges.into_values().collect::<Vec<_>>());
     Ok(Overlay {
         graph,
-        ends: PartialEnds {
-            open,
-            absent: loaded.missing.clone(),
-        },
+        open,
+        absent: loaded.missing.clone(),
         outside_nodes,
         outside_edges,
         loaded_nodes,
