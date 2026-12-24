@@ -9,7 +9,7 @@ it out as nested containers with ports and routed edges, so that a user can expl
 same engine runs natively and in the browser through WebAssembly, can answer a supported subset of Cypher, and ends in a
 renderer-independent scene that you draw with your own renderer or with Arqlet's viewer.
 
-> **Prototype: `0.20.0`.** Published on [npm](https://www.npmjs.com/package/arqlet) and
+> **Prototype: `0.21.0`.** Published on [npm](https://www.npmjs.com/package/arqlet) and
 > [crates.io](https://crates.io/crates/arqlet). The APIs, the JSON protocol and the snapshot format are provisional and may
 > change in any release; see [Status and limits](#status-and-limits). This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published packages yet. What changed in each
@@ -58,7 +58,7 @@ node apps/demo/serve.mjs       # then open http://127.0.0.1:8766/ (the tour) and
 ## Quick start
 
 Three hosts, one engine. Each snippet lays out a small graph with a container; the package names are the published ones
-and the snippets were run against the published `0.20.0` packages.
+and the snippets were run against the published `0.21.0` packages.
 
 **Browser (WebAssembly, npm package `arqlet`).** Run the engine in a worker for an interactive page (see the
 [package guide](packages/arqlet/README.md)); this runs it in the page:
@@ -94,7 +94,7 @@ const scene = await session.scene();                     // boxes, routes, ports
 **Rust (crate `arqlet`).** Every operation is one JSON request to `dispatch`:
 
 ```rust
-// Cargo.toml: arqlet = "0.20"
+// Cargo.toml: arqlet = "0.21"
 let request = r#"{"op": "elkLayout", "graph": {"id": "root",
   "children": [{"id": "a", "width": 40, "height": 30}, {"id": "b", "width": 40, "height": 30}],
   "edges": [{"id": "e1", "sources": ["a"], "targets": ["b"]}]}}"#;
@@ -297,7 +297,7 @@ Every one-shot call lays out from scratch. Use a session for edits and drill-dow
 that continue an existing view. ELK options without a counterpart are reported
 as diagnostics; this is a format adapter, not the ELK implementation.
 
-In Rust, add `arqlet = "0.20"` and pass JSON requests to
+In Rust, add `arqlet = "0.21"` and pass JSON requests to
 `arqlet::dispatch(&request)`. For newer work on `main`, depend on the repository
 revision instead. The `layout-command` binary exposes the same dispatcher on
 stdin; `--sessions` keeps graphs resident between requests.
