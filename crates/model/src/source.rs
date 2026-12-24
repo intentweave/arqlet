@@ -214,8 +214,8 @@ impl SourceGraph {
     /// A copy as a plain `Graph` (O(N)).
     pub fn to_graph(&self) -> Graph {
         let mut graph = self.rest.clone();
-        graph.nodes = self.nodes.to_vec().into();
-        graph.edges = self.edges.to_vec().into();
+        graph.nodes = self.nodes.to_shared();
+        graph.edges = self.edges.to_shared();
         graph
     }
 }
