@@ -8,7 +8,7 @@ import {glideAt, glidePairs, HOLD} from './glide.js';
 import {renderSvg} from './vendor/viewer/svg.js';
 import {metroLinksSheet} from './explorer-style.js';
 import {decorate} from './diagrams.js';
-import {renderDecisionTable} from './vendor/viewer/cause-effect.js';
+import {renderDecisionTable, hoverCoupling} from './vendor/viewer/cause-effect.js';
 import {sceneTransition} from './vendor/viewer/scene-transition.js';
 
 const GITHUB = 'https://github.com/intentweave/arqlet/blob/main/';
@@ -139,7 +139,11 @@ export function createStory({step, record, graph, engine, reduced, built, look})
         svg.dataset.preset = decor.preset;
         result.summary += ` ${decor.summary}`;
         result.text.push(...decor.text.map(t => el('p', {text: t})));
-        if (decor.table) { const host = el('div'); renderDecisionTable(host, decor.table); result.table = host.firstChild; result.table.setAttribute('aria-label', decor.tableLabel); }
+        if (decor.table) {
+          // Hovering a column of the table lights its path in this drawing (hoverCoupling); the drawing is redrawn in place, with the camera kept.
+          const plain = decor.scene, sheet = decor.sheet, host = el('div');
+          const redraw = overlay => { const box = svg.getAttribute('viewBox'); renderSvg(svg, overlay?.scene ?? plain, {document, style: overlay?.style ?? sheet}); if (box) svg.setAttribute('viewBox', box); };
+          renderDecisionTable(host, decor.table, {onHover: hoverCoupling(plain, decor.table, redraw, {base: sheet})}); result.table = host.firstChild; result.table.setAttribute('aria-label', decor.tableLabel); }
       }
       // A beat that marks a node (the `details` answer, #1058): what the engine says about it goes into the summary and the text view.
       if (show.mark !== undefined) {

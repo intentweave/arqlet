@@ -4,8 +4,8 @@ import type {Finding, FindingsOverlay, FindingsOptions} from './findings.js';
 
 /** Provisional (#1006): the node kinds the `causeEffect` preset styles. */
 export const CAUSE_EFFECT_KINDS: Readonly<{cause: 'cause'; gate: 'gate'; effect: 'effect'}>;
-/** Provisional (#1006): the `layerHints` option (causes `first`, effects `last`) for the cause and effect nodes of a graph. */
-export function causeEffectOptions(graph: {nodes: {id: string; kind: string}[]}): {layerHints: Record<string, 'first' | 'last'>};
+/** Provisional (#1006): the `layerHints` option (causes `first`, effects `last`) for the cause and effect nodes of a graph; with `orderBy` a field name, also `orderHints` that put the causes, and the effects, in the order of that field. */
+export function causeEffectOptions(graph: {nodes: {id: string; kind: string; properties?: Record<string, unknown>}[]}, options?: {orderBy?: string}): {layerHints: Record<string, 'first' | 'last'>; orderHints?: Record<string, {after: string | null}>};
 /** Provisional (#1006): looks for the kinds `gap` and `path`, for `findingsOverlay`'s `looks`. */
 export const CAUSE_EFFECT_LOOKS: Readonly<Record<'gap' | 'path', Readonly<NodeStyle & EdgeStyle>>>;
 
@@ -31,3 +31,6 @@ export function decisionTable(table: DecisionTableInput, findings?: Finding[]): 
 export interface DecisionTableHandle { highlight(lit?: {row?: string; column?: string}): void }
 /** Provisional (#1006): draws the model as a table; headers call `onHover({column})` or `{row}`, and `null` on leaving. */
 export function renderDecisionTable(host: {replaceChildren(...n: unknown[]): void}, model: DecisionTableModel, options?: {document?: unknown; onHover?: (h: {column: string} | {row: string} | null) => void}): DecisionTableHandle;
+
+/** Provisional (#1006): an `onHover` for `renderDecisionTable` that lights the hovered column's path (or the hovered row's node) in `scene` through `show(overlay)`, and calls `show(null)` on leaving. */
+export function hoverCoupling(scene: Scene, model: DecisionTableModel, show: (overlay: FindingsOverlay | null) => void, options?: FindingsOptions): (hover: {column?: string; row?: string} | null) => void;

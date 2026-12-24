@@ -5,14 +5,17 @@
 // Crossings and bends of the example are recorded in docs/specification.md (section 8).
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync, existsSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {renderSvg} from './svg.js';
 import {sceneBuffers, TRIANGLE_STRIDE} from './scene-buffers.js';
 import {headTriangles} from './arrowheads.js';
 import {STYLE_PRESETS} from './style.js';
 import {findingsOverlay} from './findings.js';
-import {causeEffectOptions, constraintEdges, combinationOverlay, decisionTable, renderDecisionTable} from './cause-effect.js';
+import {causeEffectOptions, hoverCoupling, constraintEdges, combinationOverlay, decisionTable, renderDecisionTable} from './cause-effect.js';
 
+const ROOT = new URL('../../', import.meta.url).pathname;
+const command = process.env.ARQLET_LAYOUT_COMMAND ?? ['release', 'fast', 'debug'].map(p => `${ROOT}target/${p}/layout-command`).find(existsSync);
 const read = name => JSON.parse(readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8'));
 const graph = read('cause-effect.graph.json'), scene = read('cause-effect.scene.json');
 class El { constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; } append(...c) { this.children.push(...c); } replaceChildren(...c) { this.children = c; } setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return this.attrs[k] ?? null; } removeAttribute(k) { delete this.attrs[k]; } set textContent(t) { this.text = t; } }
@@ -179,4 +182,44 @@ test('the table findings and the graph findings go through the one overlay: the 
   const o = findingsOverlay(scene, FINDINGS, {base: STYLE_PRESETS.causeEffect, looks: {gap: {stroke: '#e0a030'}}});
   assert.deepEqual(o.scene.labels.map(l => l.id), ['finding:f:A2:E2']);
   assert.deepEqual(o.unknown.sort(), ['K3', 'K4', 'K4/E2']);
+});
+
+test('hover coupling: the table\'s onHover lights the column\'s path through show(), a row lights its node, leaving shows the plain drawing', () => {
+  const m = decisionTable(TABLE, FINDINGS), host = new El('div'), shown = [];
+  const onHover = hoverCoupling(scene, m, overlay => shown.push(overlay), {base: STYLE_PRESETS.causeEffect});
+  renderDecisionTable(host, m, {document, onHover});
+  const cells = []; walk(host, e => cells.push(e));
+  const k1 = cells.find(e => e.tag === 'th' && e.attrs['data-column'] === 'K1'), row = cells.find(e => e.tag === 'th' && e.text === 'E2');
+  k1.onmouseenter(); k1.onmouseleave(); row.onfocus(); row.onblur();
+  assert.equal(shown.length, 4);
+  assert.deepEqual([...shown[0].marked].sort(), [...TABLE.columns[0].path].sort());
+  assert.equal(shown[0].scene, scene, 'the scene itself: nothing moves');
+  assert.equal(shown[1], null);
+  assert.deepEqual([...shown[2].marked], ['E2']);
+  assert.equal(shown[3], null);
+  assert.equal(shown[0].style.rules.length, STYLE_PRESETS.causeEffect.rules.length + TABLE.columns[0].path.length);
+});
+
+test('causeEffectOptions orderBy: orderHints chain the causes, and the effects, by the field (stable, missing last, input untouched)', () => {
+  const g = {nodes: [
+    {id: 'C1', kind: 'cause', properties: {no: 3}}, {id: 'C2', kind: 'cause', properties: {no: 1}}, {id: 'G', kind: 'gate'},
+    {id: 'C3', kind: 'cause', no: 1}, {id: 'C4', kind: 'cause'}, {id: 'C5', kind: 'cause', properties: {no: 2}},
+    {id: 'E1', kind: 'effect', no: 'b'}, {id: 'E2', kind: 'effect', no: 'a'}], edges: []};
+  const copy = JSON.stringify(g), o = causeEffectOptions(g, {orderBy: 'no'});
+  assert.deepEqual(o.orderHints, {C2: {after: null}, C3: {after: 'C2'}, C5: {after: 'C3'}, C1: {after: 'C5'}, C4: {after: 'C1'}, E2: {after: null}, E1: {after: 'E2'}});
+  assert.equal(JSON.stringify(g), copy);
+  assert.deepEqual(causeEffectOptions(g), {layerHints: o.layerHints}, 'without orderBy nothing else');
+});
+
+// The engine alone orders a layer by crossings and does not keep the input order (checked by hand: reversed input, same order out);
+// with the hints the causes stand top to bottom in the order of the field, in the same scene as without them.
+test('through the engine: the hinted order of the causes is what the scene shows', {skip: !command && 'no layout-command built'}, () => {
+  const call = r => JSON.parse(spawnSync(command, [], {input: JSON.stringify(r), encoding: 'utf8', maxBuffer: 1 << 30}).stdout);
+  const reversed = {...graph, nodes: graph.nodes.map(n => n.kind === 'cause' || n.kind === 'effect' ? {...n, rank: -Number(n.id.slice(1))} : n)};
+  const options = causeEffectOptions(reversed, {orderBy: 'rank'});
+  const {snapshot} = call({op: 'import', graph: reversed, limit: reversed.nodes.length, options});
+  const {scene: s} = call({op: 'scene', snapshot});
+  const column = kind => s.nodes.filter(n => n.kind === kind).sort((a, b) => a.bounds.y - b.bounds.y).map(n => n.id);
+  assert.deepEqual(column('cause'), ids('cause').reverse());
+  assert.deepEqual(column('effect'), ids('effect').reverse());
 });
