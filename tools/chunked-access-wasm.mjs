@@ -28,11 +28,17 @@ const ops = [
   ["expand", 100000],
 ];
 const variants = ["flat", "k256", "k1024", "k4096"];
+// `ORDER=reverse` runs them the other way round (to tell what a variant costs from what its place in the run costs).
+const order = [...variants.keys()];
+if (process.env.ORDER === "reverse") order.reverse();
 console.log(
   JSON.stringify({ measure: "environment", target: "wasm32", node: process.version, size, reps, load: loadavg()[0] }),
 );
 for (const [o, [name, count]] of ops.entries()) {
-  for (const [v, variant] of variants.entries()) {
+  // `ONLY=scan_nodes,scan_edges` measures those alone.
+  if (process.env.ONLY && !process.env.ONLY.split(",").includes(name)) continue;
+  for (const v of order) {
+    const variant = variants[v];
     run(v, o);
     const times = [];
     for (let r = 0; r < (o === 0 ? Math.min(reps, 3) : reps); r++) {
@@ -46,6 +52,7 @@ for (const [o, [name, count]] of ops.entries()) {
       JSON.stringify({
         size, variant, measure: name, ops: count, target: "wasm32",
         msP50: Math.round(ms * 1000) / 1000,
+        nsPerOpMin: Math.round(((times[0] * 1e6) / count) * 1000) / 1000,
         nsPerOp: Math.round(((ms * 1e6) / count) * 1000) / 1000,
         load: Math.round(loadavg()[0] * 1000) / 1000,
       }),
