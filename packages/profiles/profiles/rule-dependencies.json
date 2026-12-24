@@ -1,0 +1,15 @@
+{
+  "profile": 1,
+  "name": "rule-dependencies",
+  "title": "Rule dependencies (rules read and write the fields of business objects)",
+  "nodeKinds": {"ruleSet": {}, "rule": {}, "businessObject": {}, "field": {}},
+  "edgeKinds": {"reads": {"setsDirection": true}, "writes": {"setsDirection": true}},
+  "style": {"rules": [
+    {"selector": "container[kind=ruleSet]", "style": {"stroke": "#6f93b8", "strokeWidth": 2}},
+    {"selector": "container[kind=businessObject]", "style": {"stroke": "#8a9bb0"}},
+    {"selector": "leaf[kind=rule]", "style": {"fill": "#2d4a6b", "stroke": "#8fb4f0", "radius": "pill"}},
+    {"selector": "leaf[kind=field]", "style": {"fill": "#24364b", "stroke": "#4c6682"}},
+    {"selector": "edge[kind=reads]", "style": {"stroke": "#7aa7d9", "width": 1.4, "opacity": 0.85}},
+    {"selector": "edge[kind=writes]", "style": {"stroke": "#e6a560", "width": 2.4, "opacity": 0.95}}
+  ]}
+}
