@@ -224,7 +224,40 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
         )
         .unwrap();
     }
-    t.push_str("]}");
+    t.push(']');
+    // #1220: with PORTS set, every 20th node has a port, the first edge out of such a node is bound to it, and two buses.
+    if std::env::var_os("PORTS").is_some() {
+        let ports: Vec<String> = (0..nodes)
+            .step_by(20)
+            .map(|i| {
+                format!("{{\"id\":\"p{i}\",\"nodeId\":\"n{i}\",\"side\":\"right\",\"offset\":0.5}}")
+            })
+            .collect();
+        write!(t, ",\"ports\":[{}]", ports.join(",")).unwrap();
+        let mut bound = vec![false; nodes];
+        let mut bindings = Vec::new();
+        let mut rng = Rng(551);
+        let _ = &mut rng;
+        for part in t[t.find("\"edges\":[").unwrap()..t.find("],\"ports\"").unwrap()].split("},{") {
+            let field = |name: &str| {
+                part.split(&format!("\"{name}\":\""))
+                    .nth(1)
+                    .map(|x| x.split('"').next().unwrap().to_string())
+            };
+            let (Some(id), Some(source)) = (field("id"), field("source")) else {
+                continue;
+            };
+            let n: usize = source[1..].parse().unwrap();
+            if n % 20 == 0 && !bound[n] {
+                bound[n] = true;
+                bindings.push(format!(
+                    "{{\"edgeId\":\"{id}\",\"sourcePort\":\"p{n}\",\"targetPort\":null}}"
+                ));
+            }
+        }
+        write!(t, ",\"edgePorts\":[{}]", bindings.join(",")).unwrap();
+    }
+    t.push('}');
     let local_leaves: Vec<usize> = leaves.iter().copied().filter(|&i| !far[i]).collect();
     let is_leaf: Vec<bool> = {
         let mut v = vec![false; nodes];
@@ -477,6 +510,59 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
         });
         return;
     }
+    if mode == "moves" || mode == "moves-mixed" || mode == "now" {
+        // #1220: 10 leaves move to another container (`moves`), the same beside removed leaves and new edge ends (`moves-mixed`), and
+        // removals and changed edges with `layout: "now"` (`now`).
+        let stride = shape.local_leaves.len() / (reps * 30 + 1);
+        let leaves: Vec<usize> = (0..reps * 30)
+            .map(|k| shape.local_leaves[k * stride])
+            .collect();
+        let step = shape.local_edges.len() / (reps * 20 + 1);
+        let edges: Vec<(usize, usize, usize)> = (0..reps * 20)
+            .map(|k| shape.local_edges[k * step])
+            .collect();
+        let moves = |r: usize| -> Vec<Value> {
+            (0..10)
+                .map(|i| json!({"id": format!("n{}", leaves[r * 30 + i]), "parentId": format!("n{}", edges[r * 20 + i].1)}))
+                .collect()
+        };
+        if mode == "moves" {
+            each("defer_move_10_leaves", s, &|r| {
+                write(json!({"changeNodes": moves(r)}))
+            });
+        } else if mode == "moves-mixed" {
+            each("defer_move_remove_reend", s, &|r| {
+                let changed: Vec<Value> = (0..10)
+                    .map(|i| json!({"id": format!("e{}", edges[r * 20 + i].0), "source": format!("n{}", edges[r * 20 + 10 + i].1), "target": format!("n{}", edges[r * 20 + i].1)}))
+                    .collect();
+                write(
+                    json!({"changeNodes": moves(r), "removeNodes": ids(&leaves, r * 30 + 10, 10), "changeEdges": changed}),
+                )
+            });
+        } else {
+            each("now_remove_10_edges_10_leaves", s, &|r| {
+                let removed: Vec<Value> = (0..10)
+                    .map(|i| json!(format!("e{}", edges[r * 20 + i].0)))
+                    .collect();
+                json!({"op": "patch", "layout": "now", "scene": false,
+                    "patch": {"removeEdges": removed, "removeNodes": ids(&leaves, r * 30, 10)}})
+            });
+            each("now_change_10_edges", s, &|r| {
+                let changed: Vec<Value> = (10..20)
+                    .map(|i| json!({"id": format!("e{}", edges[r * 20 + i].0), "weight": 9}))
+                    .collect();
+                json!({"op": "patch", "layout": "now", "scene": false, "patch": {"changeEdges": changed}})
+            });
+        }
+        for request in [json!({"op": "export"}), json!({"op": "content"})] {
+            run(s, &request);
+        }
+        println!(
+            "{}",
+            json!({"measure": "digest", "answersAndState": format!("{:016x}", DIGEST.load(Relaxed))})
+        );
+        return;
+    }
     if mode == "mixed" {
         // One group: 10 edges and 10 leaves go (with their edges), 10 nodes and 10 edges come, 10 labels change (#528).
         let stride = shape.leaves.len() / (reps * 10 + 1);
@@ -580,10 +666,19 @@ fn main() {
     } else {
         run(&mut s, &warm);
     }
-    if let Some(mode) = args
-        .get(5)
-        .filter(|a| ["removals", "mixed", "local", "changes", "far"].contains(&a.as_str()))
-    {
+    if let Some(mode) = args.get(5).filter(|a| {
+        [
+            "removals",
+            "mixed",
+            "local",
+            "changes",
+            "far",
+            "moves",
+            "moves-mixed",
+            "now",
+        ]
+        .contains(&a.as_str())
+    }) {
         removals(&mut s, reps, &shape, mode);
         return;
     }

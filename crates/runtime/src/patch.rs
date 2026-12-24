@@ -422,7 +422,7 @@ fn stage_mixed_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(
             .collect(),
         nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
         nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
-        nodes_moved: Vec::new(),
+        nodes_moved: mixed.nodes_moved,
         edges_re_ended: mixed.edges_re_ended,
         edges_changed: patch.change_edges.iter().map(|c| c.id.clone()).collect(),
         delta: None,
