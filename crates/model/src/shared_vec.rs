@@ -446,7 +446,8 @@ impl<T: Shareable> SharedVec<T> {
         if stale + outgoing > len / 8 {
             return None;
         }
-        let mut items = Vec::with_capacity(len);
+        // Room for the entries of the edit at hand, so that an append does not move the headers again.
+        let mut items = Vec::with_capacity(len + len / 64 + 16);
         // SAFETY: `keep` owns the entries of the list this one was.
         unsafe { copy_headers(&mut items, self) };
         self.0 = Repr::Linked(Arc::new(Linked {

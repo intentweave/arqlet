@@ -263,21 +263,13 @@ pub(crate) fn apply(
             None => return Ok(None),
         }
     }
+    // The lists are held by the revision before: the changes above and the removals here leave the strings of the other entries
+    // shared with it (`SharedVec::replace_shared`, `remove_marked`; #580).
     if gone_count > 0 {
-        let mut i = 0;
-        g.nodes.retain(|_| {
-            i += 1;
-            !gone[i - 1]
-        });
+        g.nodes.remove_marked(&gone);
     }
     if dropped_count > 0 {
-        phases::time("apply.drop_edges", || {
-            let mut i = 0;
-            g.edges.retain(|_| {
-                i += 1;
-                !dropped[i - 1]
-            });
-        });
+        phases::time("apply.drop_edges", || g.edges.remove_marked(&dropped));
     }
     phases::time("apply.edit", || {
         // `append` (#580, ADR 0053 amendment) writes behind the end of a list that another revision holds without copying it
@@ -419,6 +411,7 @@ fn resolve_changes(
     let mut changes = Changes::default();
     let named_nodes: Set = patch.remove_nodes.iter().map(String::as_str).collect();
     let mut seen: Set = Set::default();
+    let mut written_nodes = Vec::with_capacity(patch.change_nodes.len());
     for change in &patch.change_nodes {
         let i = match idx.node.get(change.id.as_str()) {
             Some(i) if i < real_old => i,
@@ -433,7 +426,7 @@ fn resolve_changes(
         if change.kind.as_deref() == Some(COMMUNITY_KIND) {
             return Ok(None);
         }
-        let node = &mut g.nodes[i];
+        let mut node = s.nodes[i].clone();
         if let Some(kind) = &change.kind {
             node.kind = kind.clone();
         }
@@ -449,7 +442,9 @@ fn resolve_changes(
                 changes.parents.push((i, parent.clone()));
             }
         }
+        written_nodes.push((i, node));
     }
+    g.nodes.replace_shared(written_nodes);
     if !patch.change_edges.is_empty() {
         // The places of the changed edges, in one pass over the list.
         let wanted: Map<&EdgeChange> = patch
@@ -468,6 +463,7 @@ fn resolve_changes(
             }
         }
         let mut found = 0usize;
+        let mut written_edges = Vec::with_capacity(wanted.len());
         for (e, edge) in s.edges.iter().enumerate() {
             let Some(change) = wanted.get(edge.id.as_str()) else {
                 continue;
@@ -476,7 +472,7 @@ fn resolve_changes(
             if change.weight == Some(Some(0)) {
                 return Err(format!("Edge weight must be at least 1: {}", edge.id));
             }
-            let target = &mut g.edges[e];
+            let mut target = edge.clone();
             if let Some(kind) = &change.kind {
                 target.kind = kind.clone();
             }
@@ -499,7 +495,9 @@ fn resolve_changes(
             if link {
                 changes.links.push(e);
             }
+            written_edges.push((e, target));
         }
+        g.edges.replace_shared(written_edges);
         if found != wanted.len() {
             let known: Set = s.edges.iter().map(|e| e.id.as_str()).collect();
             let id = patch

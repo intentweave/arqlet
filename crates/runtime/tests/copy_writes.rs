@@ -197,3 +197,72 @@ fn random_write_streams_copy_equals_in_place() {
         }
     }
 }
+
+/// Provisional (#580, ADR 0053 amendment "changed entries"): changes by index and removals on the `copy` path, and the same writes
+/// after deferred ones (the flat form made from the chunks), share the strings of the other entries with the revisions before. A
+/// pinned revision reads the same however many such writes follow, the answers are those of the `inPlace` session (which edits
+/// lists of its own), and the thread count changes nothing.
+#[test]
+fn held_revisions_stay_while_changes_and_removals_share_their_entries() {
+    let patch = |k: usize| -> Value {
+        match k % 6 {
+            0 => {
+                json!({"changeNodes": [{"id": format!("n{}", 1 + k % 40), "label": format!("l{k}")}, {"id": "n2", "kind": "method"}]})
+            }
+            1 => {
+                json!({"changeEdges": [{"id": format!("e{}", 1 + k % 40), "kind": format!("k{k}"), "weight": 2}]})
+            }
+            2 => json!({"removeEdges": [format!("e{}", 59 - k / 6)]}),
+            3 => {
+                json!({"nodes": [{"id": format!("h{k}"), "kind": "fn", "label": "h", "parentId": "a"}],
+                        "edges": [{"id": format!("he{k}"), "kind": "calls", "source": format!("h{k}"), "target": "n3"},
+                                  {"id": format!("hl{k}"), "kind": "calls", "source": format!("h{k}"), "target": format!("h{k}")}]})
+            }
+            4 => json!({"removeNodes": [format!("h{}", k - 1)]}),
+            _ => json!({"changeEdges": [{"id": "par", "source": "n5", "target": "n6"}]}),
+        }
+    };
+    let reads = [
+        r#"{"op":"exportRows","limit":100000}"#,
+        r#"{"op":"content"}"#,
+    ];
+    let mut by_threads = Vec::new();
+    for threads in [1, 4] {
+        let store = SharedSessionStore::default();
+        let copy = store.open_with(Writes::Copy);
+        let in_place = store.open_with(Writes::InPlace);
+        let import = json!({"op": "import", "graph": graph(), "limit": 1000, "options": {"threads": threads}, "layout": "now"})
+            .to_string();
+        assert_eq!(store.run(copy, &import), store.run(in_place, &import));
+        let mut held = Vec::new();
+        let mut answers = Vec::new();
+        for k in 0..36 {
+            // Stretches of deferred writes long enough to take the chunks, then `now` writes on the lists made from them.
+            let layout = if k % 12 < 7 { "defer" } else { "now" };
+            let request = json!({"op": "patch", "patch": patch(k), "layout": layout}).to_string();
+            let (a, b) = (store.run(copy, &request), store.run(in_place, &request));
+            assert_eq!(a, b, "write {k}, threads {threads}");
+            assert!(a.contains("\"ok\":true"), "write {k}: {a}");
+            answers.push(a);
+            if k % 12 >= 7 || k % 12 == 0 {
+                for read in reads {
+                    let answer = store.run(copy, read);
+                    assert_eq!(answer, store.run(in_place, read), "read after {k}");
+                    if let Some(pinned) = store.pin_read(copy, read) {
+                        held.push((read, pinned, answer));
+                    }
+                }
+            }
+        }
+        assert!(held.len() > 10, "{} held", held.len());
+        for (read, pinned, answer) in &held {
+            assert_eq!(
+                &store.run_at(copy, pinned, read),
+                answer,
+                "a held revision changed, threads {threads}"
+            );
+        }
+        by_threads.push(answers);
+    }
+    assert_eq!(by_threads[0], by_threads[1]);
+}
