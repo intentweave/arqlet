@@ -8,7 +8,8 @@ moving a session to a new engine (`session.recycle`) and the byte limit with lea
 backend's sessions (`SessionStore`, `--session-bytes`; 2026-11-22, `benchmarks/results/memory-release-20261122.md`), so R7 is
 complete. S1 (the native Node adapter) is built, provisional and unpublished, as decided in
 [ADR 0030](0030-native-node-adapter.md) (2026-11-27, `benchmarks/results/node-adapter-20261127.md`). S2 (recovery in
-`engine-client`, #250, 2026-11-29) is built and provisional: see the addendum at S2 below. The other steps are not.
+`engine-client`, #250, 2026-11-29) is built and provisional: see the addendum at S2 below. D1 (scene differences, #226) is
+built and provisional: see its addendum at the end. Other steps: see their own notes; the rest are not built.
 
 Related: [ADR 0019](0019-engine-interface.md) (protocol, sessions, state stays where it is computed, the columnar data
 path, prepared source and lean snapshots), [ADR 0021](https://github.com/intentweave/arqlet/pull/70) (proposed: a Cypher
@@ -591,3 +592,24 @@ generic object per element before the values reach the column store of #304. Eac
   `benchmarks/results/columnar-payload-20261205.md`).
 - **No columnar `unset`**: `unset: {nodes: {ids: [...]}}` is a valid object form (the id `ids`), so a list there cannot tell
   the forms apart without a marker; `dropKeys` covers the bulk case. Binary encodings (ADR 0019 step 5) stay open.
+
+## Addendum (2026-12-24): D1, scene differences (#226, provisional)
+
+- The operation is `sceneDifference`. In a session it takes `from`, the version the client holds; without `from` it
+  answers the whole scene. The session keeps the texts of the scene it last answered this way (about the size of the
+  scene's JSON; `memory` part `sceneHeld`, `release` takes it). Without a session it takes `snapshot`, and `base` (the
+  earlier snapshot) with `from`.
+- A version is `revision`, `layoutVersion` and a digest of the scene's text. The two numbers alone do not name a scene:
+  content shown in it can change under them, and after a lost answer the client may hold an older scene with the same
+  numbers. A `from` other than the held version is refused (`reason: "otherVersion"`, before any layout is made);
+  `applySceneDifference` refuses a difference whose `from` is not what the client holds.
+- Nodes, routes, ports, labels and boundary crossings are compared by id (labels by kind and id, crossings by edge,
+  container and ordinal). A changed element is sent whole. Every other field of the scene is sent whole when it differs.
+- **No difference of the columns (`SceneColumns`).** A render-only client is a JSON client (backend-only mode: the
+  backend answers JSON), and the columns are positional: nodes, routes, parents and offsets are indices, so one added node
+  renumbers columns that did not change. A client that draws from columns makes them of the applied scene
+  (`columnsOfScene`), which gives the same columns as the whole scene (tested).
+- Not built: an edit that answers its difference directly (an edit with `scene: false`, then `sceneDifference`, takes two
+  messages), display `fields`, and a byte cap on the kept scene (it counts in the session's estimate, but a capped
+  session does not refuse the request).
+

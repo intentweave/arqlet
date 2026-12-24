@@ -91,6 +91,22 @@ is refused (`stale`), a refused patch changes no view, and after a failed store 
 on. A restarted writer calls `resume(version, {source})` with the stored version and the graph that the store's `source()`
 gave for it. Example: `examples/write-path/`. The writer keeps one engine session, with its copy of the graph, per view.
 
+## Scene differences (provisional)
+
+A client that only renders asks a session for `sceneDifference` and applies the answers:
+
+```js
+import {applySceneDifference} from '@arqlet/engine-client/scene-difference.js';
+
+let held = applySceneDifference(null, await send({op: 'sceneDifference'}));   // the whole scene
+await send({op: 'toggle', nodeId, scene: false});
+held = applySceneDifference(held, await send({op: 'sceneDifference', from: held.version}));
+draw(held.scene);
+```
+
+A request from a version the session does not hold is answered with `reason: "otherVersion"` (ask again without `from`);
+a difference from a version the client does not hold throws.
+
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.

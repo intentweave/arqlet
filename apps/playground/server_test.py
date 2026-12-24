@@ -187,6 +187,29 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
         self.assertEqual(self.session({"session":key,"request":{"op":"export"}}),(404,{"ok":False,"error":"Unknown session"}))
         self.assertEqual(self.session({"session":"guessed","request":{"op":"export"}})[0],404)
+    def test_a_scene_difference_at_the_backend(self):
+        # ADR 0023 D1 (provisional): a render-only client gets the difference from the version it holds, in a session and
+        # between two snapshots; another version is refused.
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        status,opened=self.session({"session":"open"})
+        self.assertEqual(status,200);key=opened["session"]
+        ask=lambda request:self.session({"session":key,"request":request})[1]
+        self.assertTrue(ask({"op":"import","graph":graph,"limit":100,"scene":False})["ok"])
+        whole=ask({"op":"sceneDifference"})
+        self.assertTrue(whole["ok"],whole);self.assertEqual(whole["scene"],ask({"op":"scene"})["scene"])
+        self.assertTrue(ask({"op":"toggle","nodeId":"root","scene":False})["ok"])
+        answer=ask({"op":"sceneDifference","from":whole["to"]})
+        self.assertEqual(answer["from"],whole["to"]);self.assertNotIn("scene",answer)
+        kept={n["id"] for n in ask({"op":"scene"})["scene"]["nodes"]}
+        self.assertEqual({n["id"] for n in whole["scene"]["nodes"]}-set(answer["difference"]["lists"]["nodes"]["removed"]),kept)
+        refused=ask({"op":"sceneDifference","from":whole["to"]})
+        self.assertEqual((refused["ok"],refused["reason"],refused["held"]),(False,"otherVersion",answer["to"]))
+        self.assertEqual(self.session({"session":key,"close":True})[0],200)
+        snapshot=json.loads((ROOT/"generated/snapshot.json").read_text())
+        first=self.request_json({"op":"sceneDifference","snapshot":snapshot})
+        self.assertEqual(first["scene"],self.request_json({"op":"scene","snapshot":snapshot})["scene"])
+        again=self.request_json({"op":"sceneDifference","base":snapshot,"snapshot":snapshot,"from":first["to"]})
+        self.assertEqual(again["difference"],{})
     def test_a_backend_session_adds_an_overlay_and_closes_gaps(self):
         # #708 (provisional): overlayAdd and closeGaps are operations of the backend and of its sessions.
         node=lambda i,k:{"id":i,"kind":k,"label":i}
