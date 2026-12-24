@@ -992,6 +992,8 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
   const pinned = {...closed, options: {...closed.options, pins: {central: {x: 0, y: 0}}}};
   requests.push(['bus carry toggle', on(closed, {op: 'toggle', nodeId: 'zone-a', start: {carry: true}})],
     ['bus carry reveal', on(closed, {op: 'reveal', nodeIds: ['ub1'], start: {carry: true}})],
+    // #1135: the reason why places were not kept (`notKept`), and the refusal of `exact`.
+    ['bus carry reveal exact', on(closed, {op: 'reveal', nodeIds: ['ub1'], start: {carry: 'exact'}})],
     ['bus carry pin named', on(pinned, {op: 'toggle', nodeId: 'zone-a', start: {carry: true}})]);
 }
 // #843: a focus set (`options.focusSet`): laid out close together, the rest faded; the set grows with its places kept (`kept`,
