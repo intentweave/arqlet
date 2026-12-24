@@ -159,7 +159,8 @@ export function createWriteSession(engine, {views, store} = {}) {
           return {ok: false, stale: true, error: `Stale or out-of-order group ${revision} on ${baseRevision}: the writer is at ${stored.revision}`};
         }
         if (!patch) {
-          const answer = await sessions[0].run({op: 'change', payload});
+          // No drawing: without it the engine would build the unchanged scene for the answer.
+          const answer = await sessions[0].run({op: 'change', payload, scene: false});
           if (!answer.ok) return {ok: false, refused: true, view: names[0], error: answer.error};
           contentRevision = answer.contentRevision;
           return hand(versionOf(revision, baseRevision, stored.digest, stored.views, payload));
