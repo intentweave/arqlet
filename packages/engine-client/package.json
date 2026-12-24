@@ -71,6 +71,10 @@
       "types": "./snapshot-record.d.ts",
       "default": "./snapshot-record.js"
     },
+    "./write-session.js": {
+      "types": "./write-session.d.ts",
+      "default": "./write-session.js"
+    },
     "./worker.js": "./worker.js",
     "./arqlet.wasm": "./arqlet.wasm",
     "./arqlet-engine-query.wasm": "./arqlet-engine-query.wasm"
@@ -89,6 +93,7 @@
     "columns.js",
     "source-cache.js",
     "snapshot-record.js",
+    "write-session.js",
     "engine.d.ts",
     "wasm-client.d.ts",
     "presets.d.ts",
@@ -99,6 +104,7 @@
     "columns.d.ts",
     "source-cache.d.ts",
     "snapshot-record.d.ts",
+    "write-session.d.ts",
     "worker.js",
     "arqlet.wasm",
     "arqlet-engine-query.wasm",
