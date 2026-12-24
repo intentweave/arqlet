@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::mem::ManuallyDrop;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -19,6 +20,72 @@ pub struct SharedVec<T>(Repr<T>);
 enum Repr<T> {
     Plain(Arc<Vec<T>>),
     Prefix(Prefix<T>),
+    Linked(Arc<Linked<T>>),
+}
+
+/// Marks an entry type whose values may be read through a bitwise copy of them (`Linked`).
+///
+/// # Safety
+/// The type must have no interior mutability (nothing changes a value through `&T`), so that a bitwise copy of a value reads
+/// the same as the value for as long as the value lives.
+pub unsafe trait Shareable:
+    Clone + Send + Sync + UnwindSafe + RefUnwindSafe + 'static
+{
+}
+
+/// A block of entries a `Linked` list keeps alive (the auto traits of a list of them are those of a plain list).
+trait Owner: Send + Sync + UnwindSafe + RefUnwindSafe {}
+impl<T: Send + Sync + UnwindSafe + RefUnwindSafe> Owner for T {}
+// SAFETY: plain data with owned strings and boxes, without cells or locks.
+unsafe impl Shareable for String {}
+// SAFETY: as above.
+unsafe impl Shareable for crate::Node {}
+// SAFETY: as above.
+unsafe impl Shareable for crate::Edge {}
+#[cfg(test)]
+// SAFETY: plain values.
+unsafe impl Shareable for () {}
+#[cfg(test)]
+// SAFETY: plain values.
+unsafe impl Shareable for u8 {}
+
+/// Lists with more blocks than this are copied as a whole instead (the price of a copy, spread over the writes before it).
+const MAX_BLOCKS: usize = 256;
+
+/// Provisional (#580, ADR 0053 amendment "changed entries"): a list whose entries are bitwise copies of entries that `keep`
+/// owns. Only the entry headers are contiguous here (so a reader still gets a slice); the strings behind them are not copied.
+struct Linked<T> {
+    /// The headers. Never dropped as entries, never written after the list is made.
+    items: ManuallyDrop<Vec<T>>,
+    /// What owns the entries `items` reads: immutable while this list holds them.
+    keep: Vec<Arc<dyn Owner>>,
+    /// How many entries `keep` owns that `items` no longer reads (replaced or removed ones).
+    stale: usize,
+}
+
+impl<T> Drop for Linked<T> {
+    fn drop(&mut self) {
+        // SAFETY: the entries belong to `keep`; with the length at 0 only the header storage is freed.
+        unsafe {
+            self.items.set_len(0);
+            ManuallyDrop::drop(&mut self.items);
+        }
+    }
+}
+
+/// Appends bitwise copies of `entries` to `headers`.
+///
+/// # Safety
+/// `headers` must never drop these entries, and whatever owns `entries` must live, unchanged, as long as `headers` is read.
+unsafe fn copy_headers<T>(headers: &mut Vec<T>, entries: &[T]) {
+    headers.reserve(entries.len());
+    let len = headers.len();
+    std::ptr::copy_nonoverlapping(
+        entries.as_ptr(),
+        headers.as_mut_ptr().add(len),
+        entries.len(),
+    );
+    headers.set_len(len + entries.len());
 }
 
 /// A list that reads the first `view.len()` entries of a storage that other lists read as well.
@@ -98,6 +165,7 @@ impl<T> SharedVec<T> {
             (Repr::Prefix(a), Repr::Prefix(b)) => {
                 Arc::ptr_eq(&a.buf, &b.buf) && a.view.len() == b.view.len()
             }
+            (Repr::Linked(a), Repr::Linked(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -109,6 +177,7 @@ impl<T> SharedVec<T> {
             (Repr::Prefix(a), Repr::Prefix(b)) if Arc::ptr_eq(&a.buf, &b.buf) => {
                 a.view.len().min(b.view.len())
             }
+            (Repr::Linked(a), Repr::Linked(b)) if Arc::ptr_eq(a, b) => a.items.len(),
             _ => 0,
         }
     }
@@ -154,15 +223,16 @@ impl<T> SharedVec<T> {
     {
         if let Repr::Prefix(p) = &self.0 {
             let len = p.view.len();
-            let list = Self::unshared_vec(&mut self.0, len).unwrap_or_else(|| match &self.0 {
-                Repr::Prefix(p) => p.view.to_vec(),
-                Repr::Plain(_) => unreachable!(),
-            });
+            let list = Self::unshared_vec(&mut self.0, len).unwrap_or_else(|| self.to_vec());
             self.0 = Repr::Plain(Arc::new(list));
+        }
+        if let Repr::Linked(l) = &self.0 {
+            // The entries are not this list's to change: a copy of its own.
+            self.0 = Repr::Plain(Arc::new(l.items.to_vec()));
         }
         match &mut self.0 {
             Repr::Plain(list) => list,
-            Repr::Prefix(_) => unreachable!(),
+            Repr::Prefix(_) | Repr::Linked(_) => unreachable!(),
         }
     }
 
@@ -186,15 +256,20 @@ impl<T> SharedVec<T> {
         Some(unsafe { Vec::from_raw_parts(buf.ptr.as_ptr(), len, buf.cap) })
     }
 
+    fn plain_mut(&mut self) -> &mut Vec<T>
+    where
+        T: Clone,
+    {
+        Arc::make_mut(self.plain())
+    }
+}
+impl<T: Shareable> SharedVec<T> {
     /// Provisional (#580): adds `items` to the end. A list that nobody else holds grows in place. A list another holds is not
     /// copied when it shares a storage with room behind its end that no other list has claimed: the entries are written there
     /// (O(items)), and the other lists keep reading their own first entries. Otherwise the list is copied once into a storage with
     /// room for later appends (an eighth of its length, at least the items), O(length). The result is the list the same
     /// `Extend::extend` gives.
-    pub fn append(&mut self, items: Vec<T>)
-    where
-        T: Clone,
-    {
+    pub fn append(&mut self, items: Vec<T>) {
         if items.is_empty() {
             return;
         }
@@ -203,6 +278,7 @@ impl<T> SharedVec<T> {
         }
         let n = items.len();
         match &mut self.0 {
+            Repr::Linked(_) => return self.append_linked(items),
             Repr::Plain(list) => {
                 if let Some(list) = Arc::get_mut(list) {
                     list.extend(items);
@@ -230,10 +306,7 @@ impl<T> SharedVec<T> {
                 }
             }
         }
-        let old: &[T] = match &self.0 {
-            Repr::Plain(list) => list,
-            Repr::Prefix(p) => &p.view,
-        };
+        let old: &[T] = self;
         let mut list = Vec::with_capacity(old.len() + n + (old.len() / 8).max(n));
         list.extend_from_slice(old);
         list.extend(items);
@@ -242,18 +315,157 @@ impl<T> SharedVec<T> {
         self.0 = Repr::Prefix(unsafe { Prefix::over(Arc::new(Buf::new(list)), len) });
     }
 
-    fn plain_mut(&mut self) -> &mut Vec<T>
-    where
-        T: Clone,
-    {
-        Arc::make_mut(self.plain())
+    /// The entries of `blocks` one after the other, without those at `skip` (ascending positions in that sequence), as one list
+    /// that shares what the entries own with the blocks: O(entries) header copies, nothing behind the headers is copied.
+    pub fn linked(blocks: Vec<Arc<Vec<T>>>, skip: &[usize]) -> Self {
+        let total: usize = blocks.iter().map(|b| b.len()).sum();
+        // Never dropped as entries, not by a panic below either.
+        let mut items = ManuallyDrop::new(Vec::with_capacity(total.saturating_sub(skip.len())));
+        let mut skip = skip.iter().copied().peekable();
+        let mut at = 0;
+        for block in &blocks {
+            let mut from = 0;
+            while let Some(dead) = skip.next_if(|&d| d < at + block.len()) {
+                // SAFETY: `items` lives in a `Linked` that keeps the block.
+                unsafe { copy_headers(&mut items, &block[from..dead - at]) };
+                from = dead - at + 1;
+            }
+            // SAFETY: as above.
+            unsafe { copy_headers(&mut items, &block[from..]) };
+            at += block.len();
+        }
+        let stale = total - items.len();
+        let keep = blocks.into_iter().map(|b| b as Arc<dyn Owner>).collect();
+        SharedVec(Repr::Linked(Arc::new(Linked { items, keep, stale })))
+    }
+
+    /// Puts the given entries at their positions (each in range). A list others hold is not copied behind its entry headers:
+    /// O(length) header copies and O(changes). The result is the list that writing through `DerefMut` gives.
+    pub fn replace_shared(&mut self, changes: Vec<(usize, T)>) {
+        if changes.is_empty() {
+            return;
+        }
+        let Some(list) = self.link(changes.len()) else {
+            let list = self.plain_mut();
+            for (at, value) in changes {
+                list[at] = value;
+            }
+            return;
+        };
+        let (positions, values): (Vec<usize>, Vec<T>) = changes.into_iter().unzip();
+        let values = Arc::new(values);
+        // Kept before a header reads them: a panic on a position out of range must not free what a header points to.
+        list.keep.push(values.clone());
+        for (at, value) in positions.into_iter().zip(values.iter()) {
+            // SAFETY: `value` stays in `keep`. The header overwritten is not dropped: what it read is owned by `keep`.
+            unsafe { std::ptr::write(&mut list.items[at], std::ptr::read(value)) };
+        }
+        list.stale += values.len();
+    }
+
+    /// Removes the entries marked in `gone` (by position; shorter than the list means the rest stays), keeping the order. A list
+    /// others hold is not copied behind its entry headers.
+    pub fn remove_marked(&mut self, gone: &[bool]) {
+        let removed = gone.iter().filter(|&&g| g).count();
+        if removed == 0 {
+            return;
+        }
+        let keeps = |i: usize| !gone.get(i).copied().unwrap_or(false);
+        let Some(list) = self.link(removed) else {
+            let mut i = 0;
+            self.plain_mut().retain(|_| {
+                i += 1;
+                keeps(i - 1)
+            });
+            return;
+        };
+        let len = list.items.len();
+        let p = list.items.as_mut_ptr();
+        let mut to = 0;
+        for i in 0..len {
+            if keeps(i) {
+                // SAFETY: `to <= i < len`; a header is moved, and none is dropped.
+                unsafe { std::ptr::copy(p.add(i), p.add(to), 1) };
+                to += 1;
+            }
+        }
+        // SAFETY: the first `to` headers are the kept ones; the others are forgotten (their entries are owned by `keep`).
+        unsafe { list.items.set_len(to) };
+        list.stale += removed;
+    }
+
+    fn append_linked(&mut self, items: Vec<T>) {
+        let Some(list) = self.link(0) else {
+            self.plain_mut().extend(items);
+            return;
+        };
+        let block = Arc::new(items);
+        list.keep.push(block.clone());
+        // SAFETY: the block stays in `keep`.
+        unsafe { copy_headers(&mut list.items, &block) };
+    }
+
+    /// This list as a linked list of its own to edit, sharing what the entries own with the list it was. `None` where a plain
+    /// edit is the better way: a list nobody else holds grows and changes in place, and one with too many blocks or too much that
+    /// is no longer read (`outgoing` more after this edit) is copied as a whole, which lets the old entries go.
+    fn link(&mut self, outgoing: usize) -> Option<&mut Linked<T>> {
+        if !shares::<T>() {
+            return None;
+        }
+        let len = self.len();
+        let keep: Vec<Arc<dyn Owner>>;
+        let stale;
+        match &mut self.0 {
+            Repr::Plain(list) => {
+                if Arc::get_mut(list).is_some() {
+                    return None;
+                }
+                keep = vec![list.clone()];
+                stale = 0;
+            }
+            Repr::Prefix(p) => {
+                keep = vec![p.buf.clone()];
+                stale = p.buf.committed.load(Ordering::Acquire) - len;
+            }
+            Repr::Linked(l) => {
+                if l.keep.len() >= MAX_BLOCKS || l.stale + outgoing > len / 8 {
+                    return None;
+                }
+                if Arc::get_mut(l).is_some() {
+                    let Repr::Linked(l) = &mut self.0 else {
+                        unreachable!()
+                    };
+                    return Arc::get_mut(l);
+                }
+                keep = l.keep.clone();
+                stale = l.stale;
+            }
+        }
+        if stale + outgoing > len / 8 {
+            return None;
+        }
+        // Room for the entries of the edit at hand, so that an append does not move the headers again.
+        let mut items = Vec::with_capacity(len + len / 64 + 16);
+        // SAFETY: `keep` owns the entries of the list this one was.
+        unsafe { copy_headers(&mut items, self) };
+        self.0 = Repr::Linked(Arc::new(Linked {
+            items: ManuallyDrop::new(items),
+            keep,
+            stale,
+        }));
+        match &mut self.0 {
+            Repr::Linked(l) => Arc::get_mut(l),
+            _ => unreachable!(),
+        }
     }
 }
+
 impl<T> Clone for SharedVec<T> {
     fn clone(&self) -> Self {
         SharedVec(match &self.0 {
             Repr::Plain(list) => Repr::Plain(list.clone()),
             Repr::Prefix(p) => Repr::Prefix(p.clone()),
+            Repr::Linked(l) => Repr::Linked(l.clone()),
         })
     }
 }
@@ -278,6 +490,7 @@ impl<T> std::ops::Deref for SharedVec<T> {
         match &self.0 {
             Repr::Plain(list) => list,
             Repr::Prefix(p) => &p.view,
+            Repr::Linked(l) => &l.items,
         }
     }
 }
@@ -351,7 +564,7 @@ mod tests {
 
     #[test]
     fn append_equals_extend_and_leaves_held_lists_alone() {
-        for seed in 0..20u64 {
+        for seed in 0..if cfg!(miri) { 3 } else { 20 } {
             let mut rng = Lcg(seed);
             let mut oracle: Vec<Vec<String>> = vec![vec![]];
             let mut lists: Vec<SharedVec<String>> = vec![SharedVec::default()];
@@ -433,5 +646,143 @@ mod tests {
         let held = s.clone();
         s.append(vec![]);
         assert!(s.ptr_eq(&held));
+    }
+
+    #[test]
+    fn edits_of_held_lists_equal_plain_edits_and_leave_the_others_alone() {
+        // Miri runs a short form of it (hours otherwise).
+        let (seeds, steps) = if cfg!(miri) { (4, 400) } else { (40, 1500) };
+        for seed in 0..seeds {
+            let mut rng = Lcg(seed);
+            let start: Vec<String> = (0..rng.next() % 80).map(|i| i.to_string()).collect();
+            let mut oracle = vec![start.clone()];
+            // Seeds alternate between a plain list and one linked to blocks with dead positions.
+            let mut lists: Vec<SharedVec<String>> = vec![if seed % 2 == 0 {
+                start.into()
+            } else {
+                let blocks = start.chunks(7).map(|c| Arc::new(c.to_vec())).collect();
+                let dead: Vec<usize> = (0..start.len()).filter(|i| i % 5 == 2).collect();
+                oracle[0] = start
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i % 5 != 2)
+                    .map(|(_, s)| s.clone())
+                    .collect();
+                SharedVec::linked(blocks, &dead)
+            }];
+            assert_eq!(&**lists[0], &oracle[0]);
+            // Long enough to pass the block and the stale limits.
+            for step in 0..steps {
+                let at = rng.next() as usize % lists.len();
+                let len = oracle[at].len();
+                match rng.next() % 10 {
+                    0 if lists.len() < 6 => {
+                        lists.push(lists[at].clone());
+                        oracle.push(oracle[at].clone());
+                    }
+                    1 if lists.len() > 1 => {
+                        lists.remove(at);
+                        oracle.remove(at);
+                    }
+                    2 if len > 0 => {
+                        let i = rng.next() as usize % len;
+                        lists[at][i] = format!("set{step}");
+                        oracle[at][i] = format!("set{step}");
+                    }
+                    3 | 4 if len > 0 => {
+                        let i = rng.next() as usize % len;
+                        let j = rng.next() as usize % len;
+                        let mut changes = vec![(i, format!("r{step}"))];
+                        if j != i {
+                            changes.push((j, format!("s{step}")));
+                        }
+                        for (p, v) in &changes {
+                            oracle[at][*p] = v.clone();
+                        }
+                        lists[at].replace_shared(changes);
+                    }
+                    5 if len > 0 => {
+                        let gone: Vec<bool> = (0..len).map(|_| rng.next() % 16 == 0).collect();
+                        let mut i = 0;
+                        oracle[at].retain(|_| {
+                            i += 1;
+                            !gone[i - 1]
+                        });
+                        lists[at].remove_marked(&gone);
+                    }
+                    _ => {
+                        let n = 1 + rng.next() as usize % 3;
+                        let items: Vec<String> = (0..n).map(|i| format!("n{step}-{i}")).collect();
+                        oracle[at].extend(items.clone());
+                        lists[at].append(items);
+                    }
+                }
+                for (l, o) in lists.iter().zip(&oracle) {
+                    assert_eq!(&***l, o, "seed {seed} step {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_a_held_list_shares_the_text_of_the_other_entries() {
+        let held: SharedVec<String> = (0..100).map(|i| i.to_string()).collect::<Vec<_>>().into();
+        let mut next = held.clone();
+        next.replace_shared(vec![(3, "x".into())]);
+        assert_eq!((held[3].as_str(), next[3].as_str()), ("3", "x"));
+        assert_eq!(held[4].as_ptr(), next[4].as_ptr());
+        // The list that was read from may go: the entries stay.
+        drop(held);
+        assert_eq!(next[4], "4");
+        // A write through `DerefMut` takes a copy of its own.
+        let other = next.clone();
+        next[4].push('!');
+        assert_eq!((next[4].as_str(), other[4].as_str()), ("4!", "4"));
+        assert_ne!(next[5].as_ptr(), other[5].as_ptr());
+    }
+
+    #[test]
+    fn a_change_out_of_range_panics_and_leaves_the_lists_readable() {
+        let held: SharedVec<String> = vec!["a".to_string(), "b".to_string()].into();
+        let mut next = held.clone();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            next.replace_shared(vec![(0, "x".into()), (9, "y".into())])
+        }));
+        assert!(done.is_err());
+        assert_eq!((next[0].as_str(), held[0].as_str()), ("x", "a"));
+    }
+
+    /// Entries that own a `Box` (`Node::points`) stay readable in every list, whichever list goes first (for Miri: a header must
+    /// not claim the box another header reads).
+    #[test]
+    fn nodes_with_polygon_points_are_read_from_every_list() {
+        let node = |i: usize| -> crate::Node {
+            let mut n: crate::Node = serde_json::from_value(serde_json::json!({
+                "id": format!("n{i}"), "kind": "k", "label": "l"
+            }))
+            .expect("a node");
+            n.points = Some(Box::new(vec![[i as f64, 0.5]]));
+            n
+        };
+        let held: SharedVec<crate::Node> = (0..40).map(node).collect();
+        let mut next = held.clone();
+        next.replace_shared(vec![(3, node(100)), (4, node(101))]);
+        let mut later = next.clone();
+        later.replace_shared(vec![(3, node(102))]);
+        later.remove_marked(&[true]);
+        later.append(vec![node(103)]);
+        let x = |n: &crate::Node| n.points.as_ref().expect("points")[0][0];
+        assert_eq!(
+            (x(&held[3]), x(&next[3]), x(&later[2])),
+            (3.0, 100.0, 102.0)
+        );
+        assert_eq!(
+            (x(&next[4]), x(&later[3]), x(&held[4])),
+            (101.0, 101.0, 4.0)
+        );
+        drop(held);
+        assert_eq!((x(&next[5]), x(&later[4])), (5.0, 5.0));
+        drop(next);
+        assert_eq!((x(&later[3]), x(&later[39])), (101.0, 103.0));
     }
 }
