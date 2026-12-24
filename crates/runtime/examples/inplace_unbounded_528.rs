@@ -11,7 +11,10 @@
 //! the digest of the answers and of the state after the layouts, which a build that edits in place and one that copies must give alike.
 //!
 //! With STRETCHES `mixed` (#528) the driver measures one write group that removes 10 edges and 10 leaves, adds 10 nodes and 10 edges and
-//! changes 10 labels (each the first write of a stretch, a layout after it).
+//! changes 10 labels (each the first write of a stretch, a layout after it). With `local` the group stays inside single top-level
+//! containers, so that with `communities` it touches no divided container: it removes 10 edges and 10 leaves, adds 10 nodes and 10
+//! edges, changes 10 labels, the weight of 10 edges and one membership group. With `changes` it changes 10 edges (weight and kind,
+//! new ends inside the container) and one membership group.
 //!
 //! With STRETCHES `first` the driver measures the first write in place of the session alone (the `now` write that makes the patch cache)
 //! and the bytes the session holds after import and layout (allocated less freed).
@@ -104,6 +107,9 @@ const KINDS: [&str; 5] = ["calls", "uses", "imports", "reads", "owns"];
 struct Shape {
     leaves: Vec<usize>,
     subtrees: Vec<usize>,
+    /// Leaves all of whose edges stay below their top-level container, and edges that stay below one (not at such a leaf).
+    local_leaves: Vec<usize>,
+    local_edges: Vec<(usize, usize, usize)>,
 }
 
 /// Containment tree: roots, each container with fan-out 0..12 while nodes remain; edges mostly local, a quarter far.
@@ -160,6 +166,14 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
             subtrees.push(i);
         }
     }
+    let mut root: Vec<usize> = (0..nodes).collect();
+    for i in 0..nodes {
+        if let Some(p) = parent[i] {
+            root[i] = root[p];
+        }
+    }
+    let mut far = vec![false; nodes];
+    let mut inside: Vec<(usize, usize, usize)> = Vec::new();
     let mut t = String::with_capacity(nodes * 90 + edges * 70);
     t.push_str("{\"nodes\":[");
     for (i, p) in parent.iter().enumerate() {
@@ -185,6 +199,12 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
         } else {
             (a + 1 + rng.next(8)) % nodes
         };
+        if root[a] != root[b] {
+            far[a] = true;
+            far[b] = true;
+        } else if a != b && parent[a].is_some() && parent[b].is_some() {
+            inside.push((e, a, b));
+        }
         if drop_edges.contains(&e) {
             continue;
         }
@@ -200,7 +220,25 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
         .unwrap();
     }
     t.push_str("]}");
-    (t, Shape { leaves, subtrees })
+    let local_leaves: Vec<usize> = leaves.iter().copied().filter(|&i| !far[i]).collect();
+    let is_leaf: Vec<bool> = {
+        let mut v = vec![false; nodes];
+        local_leaves.iter().for_each(|&i| v[i] = true);
+        v
+    };
+    let local_edges = inside
+        .into_iter()
+        .filter(|&(_, a, b)| !is_leaf[a] && !is_leaf[b])
+        .collect();
+    (
+        t,
+        Shape {
+            leaves,
+            subtrees,
+            local_leaves,
+            local_edges,
+        },
+    )
 }
 
 static DIGEST: AtomicU64 = AtomicU64::new(0xcbf29ce484222325);
@@ -312,7 +350,7 @@ fn stretch(s: &mut EngineSession, w: usize, reps: usize, counter: &mut usize) {
 }
 
 /// Removals (#1046): each request is the first write of a stretch (a layout follows it, measured as well), `reps` times each.
-fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mixed: bool) {
+fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
     let mut layouts: Vec<(u64, u64, u64, u64)> = vec![];
     let mut each = |name: &str, s: &mut EngineSession, make: &dyn Fn(usize) -> Value| {
         let (mut bytes, mut calls, mut instr, mut micros) = (vec![], vec![], vec![], vec![]);
@@ -368,7 +406,63 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mixed: bool) {
     };
     let write =
         |patch: Value| json!({"op": "patch", "layout": "defer", "scene": false, "patch": patch});
-    if mixed {
+    if mode == "local" || mode == "changes" {
+        let stride = shape.local_leaves.len() / (reps * 10 + 1);
+        let leaves: Vec<usize> = (0..reps * 10)
+            .map(|k| shape.local_leaves[k * stride])
+            .collect();
+        let step = shape.local_edges.len() / (reps * 20 + 1);
+        let edges: Vec<(usize, usize, usize)> = (0..reps * 20)
+            .map(|k| shape.local_edges[k * step])
+            .collect();
+        let group = |r: usize| json!({"dimensions": [{"id": "team", "groups": [{"id": "g", "members": [format!("n{r}")]}]}]});
+        if mode == "changes" {
+            each("defer_change_10_edges_memberships", s, &|r| {
+                let c: Vec<Value> = (0..10)
+                    .map(|i| {
+                        let (e, a, _) = edges[r * 20 + i];
+                        if i % 2 == 0 {
+                            json!({"id": format!("e{e}"), "weight": 3, "kind": "uses"})
+                        } else {
+                            json!({"id": format!("e{e}"), "source": format!("n{}", edges[r * 20 + i - 1].1), "target": format!("n{a}")})
+                        }
+                    })
+                    .collect();
+                write(json!({"changeEdges": c, "memberships": group(r)}))
+            });
+        } else {
+            each("defer_local_group", s, &|r| {
+                let removed: Vec<Value> = (0..10)
+                    .map(|i| json!(format!("e{}", edges[r * 20 + i].0)))
+                    .collect();
+                let changed: Vec<Value> = (10..20)
+                    .map(|i| json!({"id": format!("e{}", edges[r * 20 + i].0), "weight": 9}))
+                    .collect();
+                let nodes: Vec<Value> = (0..10)
+                    .map(|i| json!({"id": format!("a{r}_{i}"), "kind": "fn", "label": "a", "parentId": format!("n{}", edges[r * 20 + i].1)}))
+                    .collect();
+                let added: Vec<Value> = (0..10)
+                    .map(|i| json!({"id": format!("ae{r}_{i}"), "kind": "calls", "source": format!("a{r}_{i}"), "target": format!("n{}", edges[r * 20 + i].1)}))
+                    .collect();
+                let labels: Vec<Value> = (10..20)
+                    .map(|i| json!({"id": format!("n{}", edges[r * 20 + i].1), "label": format!("x{r}_{i}")}))
+                    .collect();
+                write(
+                    json!({"removeEdges": removed, "removeNodes": ids(&leaves, r * 10, 10), "nodes": nodes, "edges": added,
+                    "changeNodes": labels, "changeEdges": changed, "memberships": group(r)}),
+                )
+            });
+        }
+        for request in [json!({"op": "export"}), json!({"op": "content"})] {
+            run(s, &request);
+        }
+        println!(
+            "{}",
+            json!({"measure": "digest", "answersAndState": format!("{:016x}", DIGEST.load(Relaxed))})
+        );
+        return;
+    }
+    if mode == "mixed" {
         // One group: 10 edges and 10 leaves go (with their edges), 10 nodes and 10 edges come, 10 labels change (#528).
         let stride = shape.leaves.len() / (reps * 10 + 1);
         let spread: Vec<usize> = (0..reps * 10).map(|k| shape.leaves[k * stride]).collect();
@@ -471,8 +565,11 @@ fn main() {
     } else {
         run(&mut s, &warm);
     }
-    if args.get(5).is_some_and(|a| a == "removals" || a == "mixed") {
-        removals(&mut s, reps, &shape, args[5] == "mixed");
+    if let Some(mode) = args
+        .get(5)
+        .filter(|a| ["removals", "mixed", "local", "changes"].contains(&a.as_str()))
+    {
+        removals(&mut s, reps, &shape, mode);
         return;
     }
     if let Some(list) = args.get(5).filter(|a| *a != "first") {
