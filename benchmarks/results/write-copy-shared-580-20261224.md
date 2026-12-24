@@ -24,6 +24,18 @@ The hash over the answers is the same for both builds (`d3c9832b0f34bcce` after 
 | `diff` that removes 1,000 edges and puts them back | 8,547 | 7,026 | | |
 | import | 3,210 | 3,195 | | |
 
+A second pair of runs, `patch_add_10_now,edges,change` (instructions only):
+
+| Request | before M instr. | after M instr. |
+|---|--:|--:|
+| add 10 nodes, `now` | 905 | 910 |
+| add 10 edges, `now` | 1,052 | 1,053 |
+| change 10 labels, `now` | 1,007 | 782 |
+| change 10 labels, `defer` | 318 | 82 |
+| add 10 edges, `defer` | 107 | 107 |
+
+Appends did not copy the lists before this change and cost the same.
+
 (The bytes fall less than the instructions: a copy of the headers is as large as before minus the strings.) `layout.materialise`
 is 15 to 41 ms in the chunked cases (`PH=1`, loaded); `chunk-reads-550-20261217.md` recorded 135 ms. The benchmark's edge and node
 writes are beside the published revision, so every one of them copied both lists before.
@@ -53,3 +65,10 @@ Flat WASM scans are **not** slower than chunked ones now, in either order: the a
 `structural-sharing-d2-20261210.md` (flat node scan 2.9 ns, chunked 0.9) does not reproduce. Its cause is not established. That
 run took the median of 5 after one warm-up call; repeated here with 5 runs the medians scatter from 1.8 to 8.7 ns for the same
 flat scan, so a median of 5 on a loaded machine cannot separate the variants (engine tier-up is a likely part, not tested).
+
+## Checks
+
+- Default fingerprints (`fingerprints-20261224-copy-shared-580.jsonl`, release `bench`, 15 views, limit 100, threads 1 and 4,
+  `threadsIdentical` on all) against `fingerprints-20261223-default-0.21-ports-default-two.jsonl`: 14 "metadata only" (geometry
+  identical), `layerweave-code` "input changed" (local input).
+- `ARQLET_PARITY_PROFILE=fast node tools/platform-parity.mjs`: 383 of 383 identical between native and WASM.
