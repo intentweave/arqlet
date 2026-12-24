@@ -29,8 +29,12 @@ pub(crate) fn refuse_next_in_place_after_edit() {
 }
 
 /// Whether nothing but the snapshot holds its source graph and structure (`fast::unshared`).
-pub(crate) fn unshared(snapshot: &arqlet_model::Snapshot, cache_holds: usize) -> bool {
-    fast::unshared(snapshot, cache_holds)
+pub(crate) fn unshared(
+    snapshot: &arqlet_model::Snapshot,
+    cache_holds: usize,
+    own_weak: usize,
+) -> bool {
+    fast::unshared(snapshot, cache_holds, own_weak)
 }
 
 /// Tests: how many patches this thread has made in place on a bounded view so far (`bounded::apply`).
@@ -386,7 +390,10 @@ pub(crate) struct Gone {
 fn stage_mixed_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(Staged, Gone)> {
     let detached = fast::Detached::take(snapshot)?;
     let omitted_before = snapshot.omitted_unresolved_edges;
-    let mixed = match phases::time("stage.in_place", || detached.mixed(patch, omitted_before)) {
+    let threshold = snapshot.options.communities;
+    let mixed = match phases::time("stage.in_place", || {
+        detached.mixed(patch, threshold, omitted_before)
+    }) {
         Ok(mixed) => mixed,
         Err(detached) => {
             detached.attach(snapshot);

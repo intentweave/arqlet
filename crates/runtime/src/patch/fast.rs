@@ -164,7 +164,7 @@ pub(crate) fn detachable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     {
         return false;
     }
-    unshared(snapshot, 0)
+    unshared(snapshot, 0, 0)
 }
 
 /// Provisional (#1046): whether `patch` only removes (`removeNodes`, `removeEdges`) and the snapshot is held by nothing else (see
@@ -178,24 +178,27 @@ pub(crate) fn removable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
         && patch.change_edges.is_empty()
         && patch.memberships.is_none()
         && patch.remove_memberships.is_empty()
-        && unshared(snapshot, 0)
+        && unshared(snapshot, 0, 0)
 }
 
-/// Provisional (#528): whether `patch` removes and also adds or changes nodes, and the snapshot is held by nothing else and has no
-/// communities: the shape `Detached::mixed` edits.
+/// Provisional (#528): whether `patch` removes and also adds or changes nodes, and the snapshot is held by nothing else: the shape
+/// `Detached::mixed` edits (with `communities`, only where the view has none and the write leaves every container within them).
 pub(crate) fn mixable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     (!patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty())
         && (!patch.nodes.is_empty() || !patch.edges.is_empty() || !patch.change_nodes.is_empty())
         && patch.change_edges.is_empty()
         && patch.memberships.is_none()
         && patch.remove_memberships.is_empty()
-        && snapshot.options.communities == 0
-        && unshared(snapshot, 0)
+        && unshared(snapshot, 0, 0)
 }
 
 /// `detachable` for a patch of the shape this path edits: whether the snapshot's source graph and structure are held by nothing but
 /// the snapshot (ADR 0041: no published revision and no older one holds them), whatever the patch.
-pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
+///
+/// `own_weak`: the `Weak` holds of the source graph that the session itself lets go of before it edits (the content's id tables and
+/// its count of unknown ids, `EngineSession::stage_in_place_keeping_ids`): a host that asks before the write (the shared store,
+/// before it takes the revision out) counts them as the session's own; the write path asks after, with `0`.
+pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize, own_weak: usize) -> bool {
     if snapshot.full_graph.is_some() {
         return false;
     }
@@ -211,8 +214,13 @@ pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
         || Arc::strong_count(&kept.index) != 1
         || Arc::weak_count(kept) != 0
         || Arc::weak_count(&kept.index) != 0
-        || Arc::weak_count(source) != 0
-        || Arc::weak_count(&kept.view) != 0
+        || Arc::weak_count(source) != own_weak
+        || Arc::weak_count(&kept.view)
+            != if Arc::ptr_eq(&kept.view, source) {
+                own_weak
+            } else {
+                0
+            }
     {
         return false;
     }
@@ -997,20 +1005,30 @@ impl Detached {
         })
     }
 
-    /// Provisional (#528): a patch that removes and adds or changes, on a view without communities: the changes, the removals and
+    /// Provisional (#528): a patch that removes and adds or changes, on a view without communities (none made: with `threshold`, the
+    /// containers the write touches stay within it, as in `remove` and `apply`): the changes, the removals and
     /// the additions in the order the copying path has (`GraphPatch`), each edited where it stands. Both halves are checked before
     /// anything changes (the additions against the nodes and edges that stay), so that `Err` leaves the structure as it was and the
     /// copying path gives the reasons.
-    pub fn mixed(mut self, patch: &GraphPatch, omitted_before: usize) -> Result<Mixed, Detached> {
-        if self.view.is_some() {
+    pub fn mixed(
+        mut self,
+        patch: &GraphPatch,
+        threshold: usize,
+        omitted_before: usize,
+    ) -> Result<Mixed, Detached> {
+        let real = self.graph.nodes.len();
+        if self.view.as_ref().is_some_and(|v| v.nodes.len() != real) {
             return Err(self);
         }
         self.ensure_cache();
         let edges_old = self.graph.edges.len();
-        let Some((gone, dropped)) = self.check_removal(patch, 0) else {
+        let Some((gone, dropped)) = self.check_removal(patch, threshold) else {
             return Err(self);
         };
-        if self.check(patch, 0, Some((&gone, &dropped))).is_none() {
+        if self
+            .check(patch, threshold, Some((&gone, &dropped)))
+            .is_none()
+        {
             return Err(self);
         }
         let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
@@ -1022,7 +1040,7 @@ impl Detached {
             change_nodes: patch.change_nodes.clone(),
             ..GraphPatch::default()
         };
-        let Ok(done) = self.apply(&rest, 0, omitted_before) else {
+        let Ok(done) = self.apply(&rest, threshold, omitted_before) else {
             unreachable!("the additions were checked against the nodes and edges that stay");
         };
         Ok(Mixed {

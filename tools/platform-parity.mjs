@@ -1390,7 +1390,9 @@ if (node) {
   // Sessions (ADR 0019 step 3) in the native Node module and in WASM: the same requests, the same answer texts. `memory` is
   // not among them: its estimate counts sizes of Rust types, which differ between 64-bit and 32-bit (WASM) targets; it is
   // compared with the native `layout-command --sessions` below instead.
-  const session = await node.openSession();
+  // `writes: 'inPlace'`: WASM and layout-command sessions write in place where the paths of #528 take a write; a default (`copy`)
+  // store session copies instead and holds another form, so its `memory` would differ (#1081); the default is checked below.
+  const session = await node.openSession({writes: 'inPlace'});
   const handle = wasmText.open();
   const organic = graph('benchmarks/datasets/organic-100.json');
   const mixed = graph('benchmarks/datasets/mixed-layouts.json');
@@ -1536,9 +1538,8 @@ if (node) {
     {op: 'layout'},
     // #1046: removals in place on a flat session (and the same graph with communities that no container needs): edges, a leaf with edges,
     // a subtree, a container and its member, the symbols of a file one by one, a payload between, refusals, a removal together with a
-    // write (the copying path's); the layout, and the content. (The default session's `memory` is compared at the end of the script, after an import that starts afresh:
-    // a `copy` session holds the form of the copying path after deferred writes, so its `memory` differs from layout-command's until then (#1081, `writes` in the answer);
-    // the comparison right after in-place writes is made with a session opened `writes: 'inPlace'`, below.)
+    // write (the copying path's); the layout, and the content. (The Node session of this script is opened `writes: 'inPlace'`, as WASM and layout-command write; a `copy`
+    // session holds the form of the copying path after deferred writes, so its `memory` differs (#1081, `writes` in the answer), checked below.)
     ...[0, 40].flatMap(communities => [
       {op: 'import', graph: (() => {
         const nodes = [];

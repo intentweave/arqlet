@@ -558,11 +558,11 @@ fn removals_equal_the_copying_twin(communities: usize, takes_removals: bool) {
             && patch.get("edges").is_none()
             && patch.get("changeNodes").is_none();
         if removes && !alone {
-            // A removal with a write is taken in place (#528) on a flat session when the whole patch is accepted; a refusal and a
-            // session with communities are the copying path's.
+            // A removal with a write is taken in place (#528) on a flat session when the whole patch is accepted (and no container is divided); a
+            // refusal and a divided container are the copying path's.
             assert_eq!(
                 took,
-                communities == 0 && a["ok"] == true,
+                takes_removals && a["ok"] == true,
                 "step {step}: a removal with a write: {request}"
             );
         }
@@ -927,9 +927,20 @@ fn state_with(s: &mut EngineSession, threads: usize) -> Value {
 /// graph; the refused ones were not taken.
 #[test]
 fn mixed_groups_in_place_equal_the_copying_twin_in_a_flat_session() {
-    let mut fast = session_with(0);
-    let mut fast4 = session_with(0);
-    let mut copy = session_with(0);
+    mixed_groups_equal_the_copying_twin(0);
+}
+
+/// Acceptance (#528): the same on a session with `communities` where no container is divided (12 packages at the top, within 40):
+/// the groups are taken in place and the communities of the view (none) are the copying path's.
+#[test]
+fn mixed_groups_in_place_equal_the_copying_twin_without_divided_containers() {
+    mixed_groups_equal_the_copying_twin(40);
+}
+
+fn mixed_groups_equal_the_copying_twin(communities: usize) {
+    let mut fast = session_with(communities);
+    let mut fast4 = session_with(communities);
+    let mut copy = session_with(communities);
     let payload = json!({"op": "payload", "set": {"nodes": {"p1d0f0s0": {"owner": "ann"}, "ghost": {"owner": "cy"}}, "edges": {"e0": {"w": 1}}}});
     let expected = twin(&mut copy, &payload);
     for s in [&mut fast, &mut fast4] {
@@ -992,10 +1003,11 @@ fn mixed_groups_in_place_equal_the_copying_twin_in_a_flat_session() {
     assert_eq!(state_with(&mut fast, 1), last);
 }
 
+/// A divided container (the top level of 12 packages over a threshold of 5) is the copying path's: the same answers, none taken.
 #[test]
-fn mixed_groups_are_left_to_the_copying_path_with_communities() {
-    let mut fast = session_with(40);
-    let mut copy = session_with(40);
+fn mixed_groups_are_left_to_the_copying_path_where_communities_are_made() {
+    let mut fast = session_with(5);
+    let mut copy = session_with(5);
     for (step, request) in mixed_script().into_iter().enumerate() {
         let before = TAKEN.with(std::cell::Cell::get);
         assert_eq!(
@@ -1003,9 +1015,9 @@ fn mixed_groups_are_left_to_the_copying_path_with_communities() {
             twin(&mut copy, &request),
             "step {step}"
         );
-        // The first group only adds (taken, as with communities before); the others remove.
+        // Only the first group (it adds) may be taken, as with communities before.
         let took = TAKEN.with(std::cell::Cell::get) - before;
-        assert_eq!(took, usize::from(step == 0), "step {step}");
+        assert!(took <= usize::from(step == 0), "step {step}");
     }
     assert_eq!(state(&mut fast), state(&mut copy));
 }
@@ -1013,4 +1025,5 @@ fn mixed_groups_are_left_to_the_copying_path_with_communities() {
 #[test]
 fn mixed_groups_after_the_kept_table_equal_the_copying_twin() {
     with_kept_table(mixed_groups_in_place_equal_the_copying_twin_in_a_flat_session);
+    with_kept_table(mixed_groups_in_place_equal_the_copying_twin_without_divided_containers);
 }
