@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {createEngine} from '../engine-client/wasm-client.js';
 import {createWriteSession} from '../engine-client/write-session.js';
-import {graph, groups, views} from '../engine-client/write-session-scenario.mjs';
+import {graph, groups, opening, propertyGroups, views} from '../engine-client/write-session-scenario.mjs';
 import {loadEngine, nativeAvailable, nativeLoadError} from './index.js';
 
 const native = nativeAvailable();
@@ -47,4 +47,20 @@ test('the stored versions are the same bytes in WASM and native, and either cont
     await writer.close();
     assert.deepEqual(versions, results[0].versions.slice(4));
   }
+});
+
+test('versions with properties and their content are the same bytes in WASM and native', {skip}, async () => {
+  const results = [];
+  for (const engine of [await createEngine(readFileSync(wasmFile)), await loadEngine({engine: 'native'})]) {
+    const stored = [];
+    const writer = createWriteSession(engine, {views, store: async (version, {content}) => {
+      stored.push(JSON.stringify(version), JSON.stringify(await content()));
+    }});
+    const opened = await writer.open(graph, {revision: 0, payload: opening});
+    assert.equal(opened.ok, true, opened.error);
+    await run(writer, propertyGroups);
+    await writer.close();
+    results.push(stored);
+  }
+  assert.deepEqual(results[1], results[0]);
 });
