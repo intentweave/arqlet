@@ -4394,5 +4394,49 @@ let checkpointDiffer = 0;
   if (verdict) { checkpointDiffer++; console.error(`build checkpoint:${verdict}`); }
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} build checkpoint and resume (${batches.length} batches, split after ${split})${digest ? `  ${createHash('sha256').update(files[0]).digest('hex').slice(0, 16)}` : ''}`);
 }
+// A lens on a scope session (#1028, ADR 0055 L5, provisional): the demands of a relation grouping and of a `subgraph`, the lens after
+// the blocks, another revision and a refused shape; the same answer texts in WASM and in the native `layout-command --sessions`.
+let lensScopeDiffer = 0;
+{
+  const base = graph('examples/lens/people.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const blocksOf = demands => nativeCall({op: 'referenceBlocks', graph: base, revision: 7, demands}).blocks;
+  const handle = wasmText.open();
+  const sent = [], answers = [];
+  const ask = request => {
+    sent.push(request);
+    answers.push(wasmText.session(handle, JSON.stringify(request)));
+    return JSON.parse(answers.at(-1));
+  };
+  let verdict = '';
+  const loop = (request, done) => {
+    let blocks = [];
+    for (let round = 0; round < 20; round++) {
+      const answer = ask({...request, blocks, round});
+      if (answer.error !== 'demand') { if (!done(answer)) verdict += ` (${request.op}: ${answer.error ?? 'unexpected answer'})`; return round; }
+      blocks = [...blocks, ...blocksOf(answer.demand.blocks)];
+    }
+    verdict += ` (${request.op}: never complete)`;
+    return 0;
+  };
+  loop({op: 'openScope', open: true, revision: 7, scope: {kind: 'neighbourhood', anchors: ['p1'], hops: 0}}, a => a.ok);
+  const grouping = [{by: {relation: 'worksAt', container: 'target'}}];
+  const render = {strategy: 'layered'};
+  const relationRounds = loop({op: 'lens', lens: {grouping, render}, storeRevision: 7}, a => a.ok);
+  const subgraph = {seeds: {subtree: 'p1'}, expand: {hops: 2}};
+  const subgraphRounds = loop({op: 'lens', lens: {grouping, render, subgraph}, storeRevision: 7}, a => a.ok);
+  for (const strategy of ['pack', 'organic']) loop({op: 'lens', lens: {grouping, render: {strategy}, subgraph}, threads: 4}, a => a.ok);
+  if (!(relationRounds && subgraphRounds)) verdict += ' (no demand)';
+  if (ask({op: 'lens', lens: {grouping, render}, storeRevision: 8}).error !== 'stale') verdict += ' (another revision is not stale)';
+  if (ask({op: 'lens', lens: {grouping, render, subgraph: {seeds: {query: 'MATCH (n) RETURN n'}}}}).ok !== false) verdict += ' (a query seed is not refused)';
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...sent.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  if (binary.join('\n') !== answers.join('\n')) verdict += ' (native command and WASM answer differently)';
+  if (verdict) { lensScopeDiffer++; console.error(`lens on a scope session:${verdict}`); }
+  const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} lens on a scope session (${sent.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || simulateDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || compactPathDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || simulateDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || compactPathDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer || lensScopeDiffer ? 1 : 0);

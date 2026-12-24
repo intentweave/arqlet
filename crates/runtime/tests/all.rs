@@ -229,6 +229,8 @@ mod lens_fields;
 mod lens_parent_rows;
 #[path = "lens_parent_rows_bench.rs"]
 mod lens_parent_rows_bench;
+#[path = "lens_partial.rs"]
+mod lens_partial;
 #[path = "lens_query.rs"]
 mod lens_query;
 #[path = "lens_render.rs"]

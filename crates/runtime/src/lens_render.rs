@@ -1109,6 +1109,8 @@ fn dropped_of(
 
 /// A lens view: the layered snapshot of the derived graph, with what the answer lists besides the scene.
 pub struct LensView {
+    /// ADR 0055 L5 (provisional): what the lens of a scope session covers, said on every answer of the view; `None` otherwise.
+    pub(crate) coverage: Option<Value>,
     /// The layered drawing. A pack or organic view draws none: its `snapshot` is the import of an empty graph (it only counts
     /// the layout version) and the drawing is `overview`.
     pub(crate) snapshot: Snapshot,
@@ -1292,6 +1294,7 @@ pub(crate) fn view_of(
         None => (lay_out(&resolved)?, None),
     };
     Ok(LensView {
+        coverage: None,
         snapshot,
         overview,
         strategy,
@@ -2104,6 +2107,7 @@ pub(crate) fn switch(
     report.in_order = Some(ranks_kept(&prev.snapshot, &snapshot, &report.kept).len());
     Ok((
         LensView {
+            coverage: None,
             snapshot,
             overview: None,
             strategy: resolved.strategy,
@@ -2223,6 +2227,19 @@ pub(crate) fn answer(
 /// The answer of a view of any strategy: the layered answer with its scene, or, for a pack or organic view, the overview (the
 /// groups and references as the layered answer lists them, `render.form` `pack`, and for organic `inside: "organic"`).
 pub(crate) fn view_answer(
+    view: &LensView,
+    revision: u64,
+    report: Option<Report>,
+    with_snapshot: bool,
+) -> Result<Value, String> {
+    let mut out = drawn_answer(view, revision, report, with_snapshot)?;
+    if let Some(coverage) = &view.coverage {
+        out["completeness"] = coverage.clone();
+    }
+    Ok(out)
+}
+
+fn drawn_answer(
     view: &LensView,
     revision: u64,
     report: Option<Report>,
@@ -2447,6 +2464,7 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 );
             }
             let view = LensView {
+                coverage: None,
                 overview: None,
                 strategy: scene.unwrap_or(Strategy::Layered),
                 group_buses: is_group_buses(&snapshot),
