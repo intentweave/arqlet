@@ -4392,7 +4392,7 @@ let lensScopeDiffer = 0;
   const grouping = [{by: {relation: 'worksAt', container: 'target'}}];
   const render = {strategy: 'layered'};
   const relationRounds = loop({op: 'lens', lens: {grouping, render}, storeRevision: 7}, a => a.ok);
-  const subgraph = {seeds: ['p1'], expand: {hops: 2}};
+  const subgraph = {seeds: {subtree: 'p1'}, expand: {hops: 2}};
   const subgraphRounds = loop({op: 'lens', lens: {grouping, render, subgraph}, storeRevision: 7}, a => a.ok);
   for (const strategy of ['pack', 'organic']) loop({op: 'lens', lens: {grouping, render: {strategy}, subgraph}, threads: 4}, a => a.ok);
   if (!(relationRounds && subgraphRounds)) verdict += ' (no demand)';

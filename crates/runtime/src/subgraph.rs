@@ -84,7 +84,7 @@ pub(crate) fn restrict(
 /// Why an evaluation did not finish: a refusal, or demands only a store can answer (a partial graph, `scope::lens_demand`).
 pub(crate) enum Stop {
     Refused(String),
-    Demand(Vec<Value>),
+    Demand(Value),
 }
 
 impl From<String> for Stop {

@@ -90,7 +90,9 @@ pub(crate) fn prepare(
             return Err("A lens on a scope session takes no query seed yet (the query would read only what the session holds): give ids or a subtree".into());
         }
     }
-    if queries && (subgraph.is_some() || !is_complete(p)) {
+    // A scope that follows some edge kinds only can look complete and still lack the edges of the others (#716).
+    let some_kinds = followed_kinds(&p.scope).is_some();
+    if queries && (subgraph.is_some() || some_kinds || !is_complete(p)) {
         return Err("A lens on a scope session takes no grouping by query yet (the query would read only what the session holds): group by kind or by relation".into());
     }
     // What the lens covers when it reads the session's members alone (the cut edges of the members, as `find` says).
@@ -113,13 +115,13 @@ pub(crate) fn prepare(
         }
         c
     };
-    if subgraph.is_none() && (relations.is_empty() || is_complete(p)) {
+    if subgraph.is_none() && (relations.is_empty() || (is_complete(p) && !some_kinds)) {
         return Ok(Lensed::Ready {
             graph: None,
             coverage: scope_coverage(&BTreeSet::new()),
         });
     }
-    if followed_kinds(&p.scope).is_some() {
+    if some_kinds {
         return Err("A lens on a scope session that follows some edge kinds only takes no subgraph and no grouping by relation (the edges of the other kinds are not held): open the scope without edgeTypes".into());
     }
     let mut request = json!({});
@@ -164,7 +166,7 @@ pub(crate) fn prepare(
             if !ids.is_empty() || !children.is_empty() {
                 ids.retain(|id| !children.contains(id));
                 let asked = demand(p, v, ids, children)?;
-                return Err(Stop::Demand(vec![asked]));
+                return Err(Stop::Demand(asked));
             }
             // Revision 0: the one `restrict_with` reads the expression at.
             let served = reference_blocks(&overlay.graph, &json!(0), demands);
@@ -178,9 +180,7 @@ pub(crate) fn prepare(
                 coverage: json!({"complete": true, "storeRevision": p.store_revision}),
                 graph: Some(overlay.graph),
             }),
-            Err(Stop::Demand(answer)) => Ok(Lensed::Stopped(
-                answer.into_iter().next().unwrap_or_default(),
-            )),
+            Err(Stop::Demand(answer)) => Ok(Lensed::Stopped(answer)),
             Err(Stop::Refused(message)) => Err(message),
         };
     }

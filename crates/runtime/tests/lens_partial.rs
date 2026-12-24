@@ -26,7 +26,7 @@ fn edge(id: &str, kind: &str, s: &str, t: &str) -> Value {
 /// institutions tied to each other; an edge to a node the store lacks.
 fn graph() -> Value {
     let mut i1 = node("i1", "institution", None);
-    i1["shape"] = json!("ellipse");
+    i1["shape"] = json!("circle");
     json!({
         "nodes": [
             node("team", "team", None), node("p1", "person", Some("team")), node("p2", "person", Some("team")),
@@ -133,7 +133,7 @@ fn layered(extra: Value) -> Value {
 }
 
 fn hops(n: u64) -> Value {
-    json!({"seeds": ["p1"], "expand": {"hops": n, "direction": "out"}})
+    json!({"seeds": {"subtree": "p1"}, "expand": {"hops": n, "direction": "out"}})
 }
 
 struct Run {
@@ -249,18 +249,33 @@ fn a_relation_grouping_demands_the_group_nodes() {
 /// The members of a `subgraph` are demanded level by level until the lens is that of the full graph.
 #[test]
 fn a_subgraph_demands_its_members_over_several_rounds() {
-    for (n, rounds) in [(0, 1), (1, 2), (2, 3), (3, 4)] {
+    for n in 0..=3 {
         let lens = layered(json!({"subgraph": hops(n)}));
-        let expected = drawn(&full_answer(session_of(importable()), &lens));
-        // p1 is resident: its adjacency needs no demand, so level d is asked in round d.
+        let expected = full_answer(session_of(importable()), &lens);
+        // The seed's children are certified first (the session certifies none), then one round per level, also when the seed or
+        // a level is resident in part.
         for anchor in ["p1", "p6"] {
             for reverse in [false, true] {
                 let mut s = seed(&[anchor]);
                 let run = demand_loop(&mut s, request(&lens), reverse);
-                assert_eq!(drawn(&run.answer), expected, "hops {n} from {anchor}");
-                let want = if anchor == "p1" { rounds - 1 } else { rounds };
-                assert_eq!(run.rounds.len(), want, "hops {n}: {:?}", run.rounds);
-                assert_eq!(run.answer["completeness"]["complete"], true);
+                if n == 0 {
+                    // The seed alone has no edge of the relation: the refusal of the full graph.
+                    assert_eq!(run.answer["ok"], false, "{}", run.answer);
+                    assert_eq!(run.answer["error"], expected["error"]);
+                } else {
+                    assert_eq!(
+                        drawn(&run.answer),
+                        drawn(&expected),
+                        "hops {n} from {anchor}"
+                    );
+                    assert_eq!(run.answer["completeness"]["complete"], true);
+                }
+                assert_eq!(
+                    run.rounds.len(),
+                    n as usize + 1,
+                    "hops {n}: {:?}",
+                    run.rounds
+                );
             }
         }
     }
@@ -303,7 +318,7 @@ fn every_rendering_answers_as_on_the_full_graph() {
 /// A store that does not have a seed: the refusal of the full graph, not an endless demand.
 #[test]
 fn an_absent_seed_is_refused_as_on_the_full_graph() {
-    let lens = layered(json!({"subgraph": {"seeds": ["nobody"]}}));
+    let lens = layered(json!({"subgraph": {"seeds": {"subtree": "nobody"}}}));
     let full = full_answer(session_of(importable()), &lens);
     let mut s = seed(&["p1"]);
     let run = demand_loop(&mut s, request(&lens), false);
@@ -312,27 +327,45 @@ fn an_absent_seed_is_refused_as_on_the_full_graph() {
     assert_eq!(run.answer["error"], full["error"]);
 }
 
-/// The blocks are not merged into the session: a block the host no longer sends is asked again, and nothing else; so is a member
-/// that was evicted from the session.
+/// The blocks are not merged into the session: a block the host no longer sends is asked again, and nothing else; a member that
+/// was evicted from the session is no member of the lens.
 #[test]
 fn an_evicted_block_is_demanded_again() {
     let lens = layered(json!({}));
-    let mut s = seed(&["p1", "p2"]);
+    let mut s = seed(&["p2"]);
+    let mut blocks: Vec<Value> = Vec::new();
+    loop {
+        let a = s.run_value(&json!({"op": "expandScope", "blocks": blocks, "storeRevision": 7}));
+        if a["error"] != "demand" {
+            assert_eq!(a["ok"], true, "{a}");
+            break;
+        }
+        blocks.extend(load(&a["demand"]));
+    }
+    // i1 is a member by the expansion; i2 is only a group node.
     let run = demand_loop(&mut s, request(&lens), false);
-    assert_eq!(run.rounds, [["i1", "i2"]]);
+    assert_eq!(run.rounds, [["i2"]]);
+    assert_eq!(
+        drawn(&run.answer),
+        drawn(&full_answer(
+            session_of(induced(&["p1", "p2", "p3", "i1", "i2"])),
+            &lens
+        ))
+    );
     let again = s.run_value(&request(&lens));
     assert_eq!(again["error"], "demand", "{again}");
-    assert_eq!(again["demand"]["blocks"][0]["ids"], json!(["i1", "i2"]));
+    assert_eq!(again["demand"]["blocks"][0]["ids"], json!(["i2"]));
 
-    let evicted = s.run_value(&json!({"op": "evictScope", "ids": ["p1"]}));
+    let evicted = s.run_value(&json!({"op": "evictScope", "drop": ["p1"]}));
     assert_eq!(evicted["ok"], true, "{evicted}");
     let mut r = request(&lens);
     r["blocks"] = json!(run.blocks);
-    let after = s.run_value(&r);
-    // p2 alone: its group node i1 is among the blocks sent, so nothing more is needed and p1 is no member.
     assert_eq!(
-        drawn(&after),
-        drawn(&full_answer(session_of(induced(&["p2", "i1"])), &lens))
+        drawn(&s.run_value(&r)),
+        drawn(&full_answer(
+            session_of(induced(&["p2", "p3", "i1", "i2"])),
+            &lens
+        ))
     );
 }
 
@@ -439,6 +472,15 @@ fn shapes_that_a_partial_graph_cannot_answer_are_refused_by_name() {
     refused(
         &mut cites,
         layered(json!({"subgraph": hops(1)})),
+        &["scope session", "edge kinds"],
+    );
+    // i3 has no cites edge: the scope has no open end and still lacks the worksAt edges to i3.
+    let mut closed = scope_session(
+        json!({"kind": "neighbourhood", "anchors": ["i3"], "hops": 0, "edgeTypes": ["cites"]}),
+    );
+    refused(
+        &mut closed,
+        layered(json!({})),
         &["scope session", "edge kinds"],
     );
     // A lens that reads nothing across the cut answers as before.
