@@ -126,6 +126,32 @@ export interface LensViewEcho {
 }
 
 /**
+ * Provisional (ADR 0055 L5, #1028): the operation `lens` on a scope session. A lens that reads beyond the session's scope answers this
+ * demand; load the blocks as for `openScope` and repeat the request with all blocks so far (`blocks`) and `round: demand.round`.
+ * The blocks are read for that request only: the session's scope does not grow. A block with `children: true` also certifies the
+ * containment children of its ids.
+ */
+export interface LensDemandAnswer {
+  ok: false;
+  error: 'demand';
+  demand: {blocks: {on: 'adjacency'; ids: string[]; direction: 'both'; children?: true}[]; round: number};
+  demandSize: number;
+  completeness: {complete: false; reason: 'demand'; storeRevision: unknown};
+}
+
+/**
+ * Provisional (ADR 0055 L5): what a lens answer of a scope session covers (`completeness`). With a `subgraph` it is complete. Without
+ * one the lens reads the session's members (and the group nodes of its relation steps): `reason: 'scope'` while the scope is cut.
+ */
+export interface LensCompleteness {
+  complete: boolean;
+  storeRevision: unknown;
+  reason?: 'scope';
+  openEnds?: number;
+  boundaryNodes?: string[];
+}
+
+/**
  * Provisional (ADR 0055 L2, #726): the groups of a lens switch with `start.carry`, beside `kept`, `moved`, `added` and `removed`.
  * `kind` is the form of the new drawing: `containers` (group boxes), `lanes` (the lanes of the memberships dimension) or `bus` (bus lines).
  * No request or result type of the operation `lens` exists in the packages yet, so these two are not attached to one.
