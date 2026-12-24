@@ -312,7 +312,7 @@ fn a_refused_import_leaves_the_session_as_it_was() {
     let mut session = EngineSession::default();
     let empty: Vec<String> = reads.iter().map(|r| session.run(r)).collect();
     let refused = session.run(&broken);
-    assert!(refused.contains("Duplicate edge id"), "{refused}");
+    assert!(refused.contains("Duplicate edge: repo::u1"), "{refused}");
     let after: Vec<String> = reads.iter().map(|r| session.run(r)).collect();
     assert_eq!(empty, after);
 
