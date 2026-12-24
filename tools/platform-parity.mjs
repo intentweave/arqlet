@@ -1575,10 +1575,41 @@ if (node) {
       refusal({op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp3'], removeEdges: ['r-nobody']}}),
       {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp3f1s0'], nodes: [{id: 'rp3f1s0', kind: 'fn', label: 'back', parentId: 'rp3f1'}]}},
       {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['re312']}},
+      // #528: `changeEdges` (weight, kind, new ends) and memberships in the same in-place patch, and refusals.
+      {op: 'patch', layout: 'defer', scene: false, patch: {changeEdges: [{id: 're001', weight: 4, kind: 'uses'}, {id: 're002', source: 'rp3f1s2', target: 'rp3f1s2'}],
+        memberships: {dimensions: [{id: 'team', groups: [{id: 'g', members: ['rp3f1s2', 'r-ghost']}]}]}}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['re003'], changeEdges: [{id: 're001', weight: null}], removeMemberships: [{dimension: 'team'}]}},
+      refusal({op: 'patch', layout: 'defer', scene: false, patch: {changeEdges: [{id: 're001', target: 'r-nobody'}]}}),
+      refusal({op: 'patch', layout: 'defer', scene: false, patch: {changeEdges: [{id: 're001', kind: 'x'}], removeMemberships: [{dimension: 'team'}]}}),
       {op: 'content', nodeIds: ['rp1f1s2', 'rp3f1s3'], edgeIds: ['re-x']},
       {op: 'layout'},
       {op: 'exportRows', limit: 1000},
     ]),
+    // #528: writes beside communities (27 packages in three groups of nine, the top level divided): removals, a mixed group and changed
+    // edges inside one package (in place, the labels of the communities counted again), a link between packages (the copying path's).
+    {op: 'import', graph: (() => {
+      const nodes = [];
+      const edges = [];
+      for (let p = 0; p < 27; p++) {
+        nodes.push({id: `cp${p}`, kind: 'package', label: `cp${p}`});
+        for (let s = 0; s < 4; s++) {
+          nodes.push({id: `cp${p}s${s}`, kind: 'fn', label: `cp${p}s${s}`, parentId: `cp${p}`});
+          if (s > 0) edges.push({id: `ce${p}-${s}`, kind: 'calls', source: `cp${p}s${s - 1}`, target: `cp${p}s${s}`});
+        }
+        for (let k = 1; k <= 4; k++) edges.push({id: `cf${p}-${k}`, kind: 'calls', source: `cp${p}s0`, target: `cp${p - p % 9 + (p % 9 + k) % 9}s0`});
+      }
+      return {nodes, edges};
+    })(), limit: 1000, scene: false, options: {communities: 12, levelOfDetail: {depth: 1}, liftEdges: true}},
+    {op: 'patch', layout: 'now', scene: false, patch: {changeNodes: [{id: 'cp0s0', label: 'warm'}]}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['ce1-1']}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['cp2s3']}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['cp3s3'], nodes: [{id: 'cg', kind: 'fn', label: 'g', parentId: 'cp3'}],
+      edges: [{id: 'cg1', kind: 'calls', source: 'cg', target: 'cp3s0'}], changeNodes: [{id: 'cp3s1', label: 'renamed'}]}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {changeEdges: [{id: 'cg1', weight: 90}, {id: 'ce4-1', target: 'cp4s3'}]}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['cf0-1']}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['cg']}},
+    {op: 'layout'},
+    {op: 'exportRows', limit: 1000},
     // ADR 0057 D5 (provisional): the row kinds `membership` and `unresolvedEdge` behind `kinds`, on a small graph with memberships and
     // unresolved edges that the session keeps (`openEnds`): the export, a diff against a base of hashes, pairs as a change, a
     // group the session does not declare and an unresolved edge (both `expressible: false`), a kind that is not asked for or not built.
