@@ -107,6 +107,8 @@ importers:
 
   packages/node-win32-x64-msvc: {}
 
+  packages/profiles: {}
+
   packages/query:
     dependencies:
       '@arqlet/contracts':

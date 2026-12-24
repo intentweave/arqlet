@@ -77,12 +77,12 @@ test('every @arqlet import resolves through the page import maps to an existing 
   assert.ok(checked > 0, 'expected at least one @arqlet import to check');
 });
 
-test('relative imports point at existing files with explicit .js extensions', () => {
+test('relative imports point at existing files with explicit .js (or .json data) extensions', () => {
   for (const file of modules) {
     for (const specifier of specifiers(readFileSync(file, 'utf8'))) {
       if (!specifier.startsWith('.')) continue;
       if (file.includes(`${join('examples', 'react-flow')}`)) continue;
-      assert.match(specifier, /\.m?js$/, `${relative(repo, file)} imports ${specifier} without an extension`);
+      assert.match(specifier, /\.(m?js|json)$/, `${relative(repo, file)} imports ${specifier} without an extension`);
       const target = resolve(dirname(file), specifier);
       assert.ok(existsSync(target), `${relative(repo, file)} imports ${specifier}, which does not exist`);
     }
