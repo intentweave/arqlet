@@ -252,6 +252,7 @@ pub(crate) fn fixed_ends(
         .iter()
         .map(|p| (p.edge_id.as_str(), p))
         .collect();
+    let rows = options.rows_in_use();
     let mut out = FixedEnds::new();
     for ((a, b), edges) in link_edges {
         // The upper end first: a link the cycle break reversed is stored the other way round.
@@ -271,13 +272,24 @@ pub(crate) fn fixed_ends(
                 let Some(p) = ports.get(port.as_str()) else {
                     continue;
                 };
-                if p.row.is_some() || options.node_orientation.contains_key(&p.node_id) {
+                if options.node_orientation.contains_key(&p.node_id) {
                     continue;
                 }
-                if p.node_id == upper.as_str() && p.side == trailing {
-                    up.push(p.offset);
-                } else if p.node_id == lower.as_str() && p.side == leading {
-                    low.push(p.offset);
+                let on_upper = p.node_id == upper.as_str() && p.side == trailing;
+                let on_lower = p.node_id == lower.as_str() && p.side == leading;
+                if !on_upper && !on_lower {
+                    continue;
+                }
+                let Some(offset) = (match &p.row {
+                    None => Some(p.offset),
+                    Some(row) => row_offset(&rows, &p.node_id, row),
+                }) else {
+                    continue;
+                };
+                if on_upper {
+                    up.push(offset);
+                } else {
+                    low.push(offset);
                 }
             }
         }
@@ -287,6 +299,29 @@ pub(crate) fn fixed_ends(
         }
     }
     out
+}
+
+/// Provisional (#1192): the offset of a row port, as the middle of its row within the stacked rows with their padding (the
+/// node's height is not known yet, and only the order of the offsets counts).
+fn row_offset(
+    rows: &BTreeMap<String, Vec<arqlet_model::Row>>,
+    node: &str,
+    row: &str,
+) -> Option<f64> {
+    let rows = rows.get(node)?;
+    let id = arqlet_model::row_id_in(rows, row);
+    let height = 2. * arqlet_model::ROW_PADDING + arqlet_model::container_rows_height(rows);
+    let bounds = arqlet_model::row_bounds(
+        &arqlet_model::Rect {
+            x: 0.,
+            y: 0.,
+            width: 100.,
+            height,
+        },
+        rows,
+    );
+    let (_, r) = bounds.iter().find(|(i, _)| i == id)?;
+    Some(((r.y + r.height / 2.) / height).clamp(0., 1.))
 }
 
 /// Provisional (#1136): the nodes of a rank that are linked to a fixed port of a neighbouring rank take, among the places
