@@ -21,6 +21,7 @@ members = [
     "crates/query-json",
     "crates/query-wasm",
     "crates/testkit",
+    "crates/rule-analysis",
 ]
 
 [workspace.package]
