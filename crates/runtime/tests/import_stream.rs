@@ -294,3 +294,31 @@ fn unicode_long_and_shared_prefix_ids_answer_as_the_flat_path_does() {
         assert_eq!(a["ok"], true, "{a}");
     }
 }
+
+/// A refused import leaves no half session (#839): the session before it is as it was, and a new session holds nothing.
+#[test]
+fn a_refused_import_leaves_the_session_as_it_was() {
+    let good = request(&graph(8, 40), 60);
+    let mut broken = graph(5, 40);
+    // The last check of the streamed reading: a repeated edge id, found when both lists are read.
+    broken["edges"][7]["id"] = broken["edges"][2]["id"].clone();
+    let broken = text_of(&request(&broken, 60), false);
+    let reads = [
+        r#"{"op":"memory"}"#,
+        r#"{"op":"export"}"#,
+        r#"{"op":"find","query":"member1","limit":20}"#,
+    ];
+
+    let mut session = EngineSession::default();
+    let empty: Vec<String> = reads.iter().map(|r| session.run(r)).collect();
+    let refused = session.run(&broken);
+    assert!(refused.contains("Duplicate edge id"), "{refused}");
+    let after: Vec<String> = reads.iter().map(|r| session.run(r)).collect();
+    assert_eq!(empty, after);
+
+    session.run(&text_of(&good, false));
+    let before: Vec<String> = reads.iter().map(|r| session.run(r)).collect();
+    assert_eq!(session.run(&broken), refused);
+    let after: Vec<String> = reads.iter().map(|r| session.run(r)).collect();
+    assert_eq!(before, after);
+}
