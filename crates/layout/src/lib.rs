@@ -653,6 +653,10 @@ fn compute_finished(
         if options.align_ports {
             port_align::align_ports(snapshot);
         }
+        // Provisional (#1099): the same for a step at a container's frame, of any length.
+        if options.align_frame_ports {
+            port_align::align_frame_ports(snapshot);
+        }
         if options.separate_tracks {
             track_separate::separate_tracks(snapshot);
         }
@@ -1090,6 +1094,48 @@ fn compute_counted_forced(
 /// saves crossings it can cost bends (every inner leg beyond the first rank is a long edge). The option stays in the
 /// snapshot, so a later layout goes on as configured. Twice the cost of one layout, only with the option.
 fn compute_counted_forced_fallback(
+    graph: &Graph,
+    previous: Option<&Snapshot>,
+    dirty: &BTreeSet<String>,
+    options: &LayoutOptions,
+    lines_only: bool,
+) -> Result<(Snapshot, SearchCounters), String> {
+    if !options.order_frame_ports {
+        return compute_counted_forced_side_nodes(graph, previous, dirty, options, lines_only);
+    }
+    // Provisional (`orderFramePorts`, #1099): the layout with the exchanged children is kept only when its published key is
+    // better and it has no more crossings (shared-endpoint ones included) and no more bends than the layout without; else the
+    // plain one. The second layout is the cost of the option.
+    let started = stage_timer_start();
+    let (mut with, with_stages) =
+        compute_counted_forced_side_nodes(graph, previous, dirty, options, lines_only)?;
+    let with_nanos = elapsed_nanos(started);
+    let plain_options = LayoutOptions {
+        order_frame_ports: false,
+        ..options.clone()
+    };
+    let plain_started = stage_timer_start();
+    let (mut plain, plain_stages) =
+        compute_counted_forced_side_nodes(graph, previous, dirty, &plain_options, lines_only)?;
+    let plain_nanos = elapsed_nanos(plain_started);
+    let ((with_key, with_metrics), (plain_key, plain_metrics)) =
+        (published_evaluation(&with)?, published_evaluation(&plain)?);
+    let crossings = |m: &arqlet_scene::metrics::Metrics| m.crossings + m.shared_endpoint_crossings;
+    if with_key < plain_key
+        && crossings(&with_metrics) <= crossings(&plain_metrics)
+        && with_metrics.crossings <= plain_metrics.crossings
+        && with_metrics.bends <= plain_metrics.bends
+    {
+        count_abandoned(plain_nanos);
+        with.options.order_frame_ports = true;
+        return Ok((with, with_stages));
+    }
+    count_abandoned(with_nanos);
+    plain.options.order_frame_ports = true;
+    Ok((plain, plain_stages))
+}
+
+fn compute_counted_forced_side_nodes(
     graph: &Graph,
     previous: Option<&Snapshot>,
     dirty: &BTreeSet<String>,
@@ -9637,24 +9683,6 @@ fn place_after(
         // child first across the flow reaches the deepest port. A leaving leg then crosses another only where their children
         // and their far ends are in opposite orders, which no order of the ports avoids.
         if !sides.is_empty() {
-            let place: BTreeMap<&id::Id, usize> = levels
-                .values()
-                .flat_map(|ids| ids.iter().enumerate().map(|(i, id)| (id, i)))
-                .collect();
-            let child_place = |node: &id::Id| -> usize {
-                order_links
-                    .iter()
-                    .find_map(|(a, b)| {
-                        if a == node {
-                            place.get(b).copied()
-                        } else if b == node {
-                            place.get(a).copied()
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(usize::MAX)
-            };
             // The place across the parent's flow, in the parent's plan of the earlier pass, of the element an edge meets
             // outside this area: the next one on its chain there. Without that plan every edge has the same place.
             let area_name = parent.unwrap_or("<root>");
@@ -9737,6 +9765,47 @@ fn place_after(
                             .map(|i| (i as f64 + 0.5) / rank.len() as f64)
                     })
                     .unwrap_or(0.)
+            };
+            // Provisional (`orderFramePorts`, #1099): the children of a rank that have an edge across the frame take the order of
+            // the places of the ends outside, where that lowers the crossings of the area's links and of the legs in front of
+            // the frame; the ports along the frame follow the children below.
+            if options.order_frame_ports {
+                let mut wants: BTreeMap<id::Id, Vec<(bool, f64)>> = BTreeMap::new();
+                for node in levels.values().flatten() {
+                    let leaving = node.starts_with(SIDE_OUT_PREFIX);
+                    if !leaving && !node.starts_with(SIDE_IN_PREFIX) {
+                        continue;
+                    }
+                    let Some((a, b)) = order_links.iter().find(|(a, b)| a == node || b == node)
+                    else {
+                        continue;
+                    };
+                    let child = if a == node { b } else { a };
+                    // 0 is "unknown": no plan outside to follow.
+                    let far = outside(node);
+                    if far > 0. {
+                        wants.entry(child.clone()).or_default().push((leaving, far));
+                    }
+                }
+                placement_order::order_children_by_ends(&mut levels, &order_links, &wants);
+            }
+            let place: BTreeMap<&id::Id, usize> = levels
+                .values()
+                .flat_map(|ids| ids.iter().enumerate().map(|(i, id)| (id, i)))
+                .collect();
+            let child_place = |node: &id::Id| -> usize {
+                order_links
+                    .iter()
+                    .find_map(|(a, b)| {
+                        if a == node {
+                            place.get(b).copied()
+                        } else if b == node {
+                            place.get(a).copied()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(usize::MAX)
             };
             let mut ordered = levels.clone();
             for ids in ordered.values_mut() {

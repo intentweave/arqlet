@@ -441,6 +441,120 @@ pub(crate) fn order_by_fixed_ports(
     }
 }
 
+/// Provisional (#1099, `orderFramePorts`): the children of one rank of a container across its parent's flow that have an edge
+/// across the frame (`wants`: per child, for each such edge whether it leaves, and the place of its far end outside, in
+/// `0..1`) are exchanged in their places when that lowers the crossings of the links of the two rank pairs they touch plus the
+/// crossings of their legs in front of the frame: two edges of the same side (entering or leaving) whose children stand in the
+/// same order as their far ends (the first child of a rank takes the port farthest along the frame). Adjacent children, a few rounds, strict gain, in the order of the ranks: deterministic.
+pub(crate) fn order_children_by_ends(
+    levels: &mut Levels,
+    links: &Links,
+    wants: &BTreeMap<Id, Vec<(bool, f64)>>,
+) {
+    // A cap on the work of one rank (every try counts the links of the neighbouring ranks again).
+    const MOST_CHILDREN: usize = 64;
+    if wants.is_empty() {
+        return;
+    }
+    let is_side =
+        |id: &Id| id.starts_with(crate::SIDE_IN_PREFIX) || id.starts_with(crate::SIDE_OUT_PREFIX);
+    let rank_of: BTreeMap<Id, usize> = levels
+        .iter()
+        .flat_map(|(&r, ids)| ids.iter().map(move |id| (id.clone(), r)))
+        .collect();
+    // The links between neighbouring ranks that do not end at a side node, by upper rank.
+    let mut sections: BTreeMap<usize, Vec<(&Id, &Id)>> = BTreeMap::new();
+    for (a, b) in links {
+        if is_side(a) || is_side(b) {
+            continue;
+        }
+        if let (Some(&ra), Some(&rb)) = (rank_of.get(a), rank_of.get(b)) {
+            if rb == ra + 1 {
+                sections.entry(ra).or_default().push((a, b));
+            }
+        }
+    }
+    // The far ends by their rank among the distinct places (the counting tree wants small numbers).
+    let mut distinct: Vec<u64> = wants
+        .values()
+        .flatten()
+        .map(|&(_, far)| (far * 1e9) as u64)
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let far_rank: BTreeMap<u64, usize> =
+        distinct.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+    let last = distinct.len();
+    let cost = |levels: &Levels, r: usize| -> usize {
+        let at = |rank: usize| -> BTreeMap<&Id, usize> {
+            levels
+                .get(&rank)
+                .map(|ids| ids.iter().enumerate().map(|(i, id)| (id, i)).collect())
+                .unwrap_or_default()
+        };
+        let mut total = 0;
+        for upper in [r.wrapping_sub(1), r] {
+            let Some(list) = sections.get(&upper) else {
+                continue;
+            };
+            let (above, below) = (at(upper), at(upper + 1));
+            let mut pairs: Vec<(usize, usize)> = list
+                .iter()
+                .filter_map(|(a, b)| Some((*above.get(a)?, *below.get(b)?)))
+                .collect();
+            total += layered_plan::inversions(&mut pairs);
+        }
+        // The legs in front of the frame: edges of one side whose children are in the order of their far ends (see `last` below).
+        let here = at(r);
+        for leaving in [false, true] {
+            let mut ends: Vec<(usize, usize)> = Vec::new();
+            for (child, list) in wants {
+                if let Some(&place) = here.get(child) {
+                    for &(l, far) in list {
+                        if l == leaving {
+                            // The first child of a rank takes the deepest port, the one farthest from the rank's start
+                            // along the frame: the ports run against the children (`prepare_leg`).
+                            ends.push((place, last - far_rank[&((far * 1e9) as u64)]));
+                        }
+                    }
+                }
+            }
+            // Pairs of different children (the same place) in opposite orders.
+            total += layered_plan::inversions(&mut ends);
+        }
+        total
+    };
+    let keys: Vec<usize> = levels.keys().copied().collect();
+    for _ in 0..3 {
+        let mut changed = false;
+        for &r in &keys {
+            let ids = levels[&r].clone();
+            let slots: Vec<usize> = ids
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| wants.contains_key(*id))
+                .map(|(i, _)| i)
+                .collect();
+            if slots.len() < 2 || slots.len() > MOST_CHILDREN {
+                continue;
+            }
+            for w in slots.windows(2) {
+                let (i, j) = (w[0], w[1]);
+                let before = cost(levels, r);
+                levels.get_mut(&r).map(|ids| ids.swap(i, j));
+                if cost(levels, r) < before {
+                    changed = true;
+                } else {
+                    levels.get_mut(&r).map(|ids| ids.swap(i, j));
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// Puts the nodes of every group in the order of the group, in the places of the rank they already occupy: the other nodes of
 /// the rank (dummies of long edges) stay where they are. A group's node that is in another rank than the group's first
 /// present one is left alone.
