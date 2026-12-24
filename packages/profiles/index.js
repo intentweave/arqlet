@@ -94,12 +94,14 @@ export function applyProfile(graph, profile, {overrides = {}, model = {}, measur
       const [w, h] = k.bar && direction === 'tb' ? [k.size[1], k.size[0]] : k.size;
       nodeSizes[n.id] = {width: w, height: h};
       if (k.layer) layerHints[n.id] = k.layer;
-    } else if (k.text && !containers.has(n.id)) {
+    } else if (k.text) {
       const {minWidth = 0, minHeight = 0, pad = 0, compartments = []} = k.text, t = measure(n.label);
       const rows = compartments.filter(c => model[texts.nodes]?.[n.id]?.[c.id]).map(c => {
         const label = `${c.prefix ?? ''}${model[texts.nodes][n.id][c.id]}`;
         return {id: c.id, label, ...measure(label)};
       });
+      // A container of this kind takes its compartments as rows under its title; its size comes from its members.
+      if (containers.has(n.id)) { if (rows.length) nodeRows[n.id] = rows; return k.shape && !n.shape ? {...n, shape: k.shape} : n; }
       const width = Math.max(minWidth, t.width + pad);
       if (rows.length) nodeRows[n.id] = [{id: 'title', label: n.label, width, height: Math.max(minHeight, t.height)}, ...rows];
       else nodeSizes[n.id] = {width, height: minHeight};

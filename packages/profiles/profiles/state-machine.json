@@ -19,7 +19,7 @@
   "edgeKinds": {
     "transition": {"label": [{"field": "trigger"}, {"field": "guard", "before": "[", "after": "]"}, {"field": "effect", "before": "/ "}]}
   },
-  "layout": {"options": {"markBackEdges": true}},
+  "layout": {"options": {"markBackEdges": true, "labelRoom": true}},
   "style": {"rules": [
     {"selector": "container[kind=state]", "style": {"stroke": "#6f93b8", "strokeWidth": 1.5, "radius": 14}},
     {"selector": "leaf[kind=state]", "style": {"fill": "#24364b", "stroke": "#8fb4f0", "radius": 12}},
