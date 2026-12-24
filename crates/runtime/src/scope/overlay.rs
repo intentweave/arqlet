@@ -20,6 +20,8 @@ use super::*;
 use arqlet_model::{NodeShape, SharedVec};
 
 /// What `build` makes of a session and the blocks of one request.
+// The fields the query reads are unused without its feature (a lens reads the graph and its ends).
+#[cfg_attr(not(feature = "query"), allow(dead_code))]
 pub(crate) struct Overlay {
     pub graph: Graph,
     /// The ids of the open ends: nodes that are not members and that no block resolved.
