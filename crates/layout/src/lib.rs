@@ -3023,6 +3023,8 @@ fn plan_port_offsets(
     plans: &layered_plan::LayeredPlans,
     track: f64,
     chain_ends: bool,
+    // Provisional (#1192): the declared offsets of the ports by (edge, source end), where `orderByFixedPorts` reads them.
+    declared: &BTreeMap<(String, bool), f64>,
 ) -> BTreeMap<(String, bool), f64> {
     let area_index = area.and_then(|a| index.index_of(a));
     // The child of the area that holds the node at `at` (the node itself when it is one).
@@ -3138,7 +3140,14 @@ fn plan_port_offsets(
     for ((node, _), mut list) in sides {
         let Some(r) = placed.get(&node) else { continue };
         let length = if vertical { r.width } else { r.height };
-        list.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Edges that reach the same element leave in the order of the declared ports at the other end.
+        let peer =
+            |e: &(f64, String, bool)| declared.get(&(e.1.clone(), !e.2)).copied().unwrap_or(0.5);
+        list.stable_sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| peer(a).total_cmp(&peer(b)))
+                .then(a.1.cmp(&b.1))
+        });
         // The ports of a side lie a track apart, centred on the side, so that the edges of one chain enter its dummies
         // (whose lanes are a track apart) on the lanes they leave by.
         let n = list.len() as f64;
@@ -9672,6 +9681,26 @@ fn place_after(
                 );
             }
         }
+        if options.order_by_fixed_ports && !borders.is_empty() {
+            // Provisional (#1192): the border nodes of the edges that end at this container itself link to nothing inside, so
+            // their order is the ids'; they take the order of the container's declared ports instead.
+            if let Some(own) = parent {
+                let declared = placement_order::declared_offsets(graph, options);
+                let offset_of: BTreeMap<id::Id, f64> = borders
+                    .iter()
+                    .filter_map(|(edge, border)| {
+                        let e = graph.edges.iter().find(|e| &e.id == edge)?;
+                        let at_source = e.source == own;
+                        if !at_source && e.target.as_deref() != Some(own) {
+                            return None;
+                        }
+                        let o = declared.get(&(edge.clone(), at_source))?;
+                        Some((id::Id::from(border.as_str()), *o))
+                    })
+                    .collect();
+                placement_order::order_borders_by_offset(&mut levels, &offset_of);
+            }
+        }
         if !options.given_order.is_empty() {
             placement_order::follow_given(&mut levels, &options.given_order);
         }
@@ -10297,6 +10326,7 @@ fn place_after(
                         plans,
                         options.min_port_spacing.max(options.track_spacing),
                         options.single_pass,
+                        &placement_order::declared_offsets(graph, options),
                     );
                     let mut lanes: BTreeMap<(id::Id, id::Id), f64> = children
                         .iter()
