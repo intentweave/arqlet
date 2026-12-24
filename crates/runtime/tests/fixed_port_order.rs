@@ -283,3 +283,16 @@ fn a_fan_out_into_an_open_container_does_not_cross_at_the_source() {
     assert!(on.0 <= off.0 && on.1 == 0, "{off:?} {on:?}");
     assert_eq!((on.0, on.3, on.4, on.5), (0, 0, 0, 3), "{off:?} {on:?}");
 }
+
+/// The issue's case: five sources, each into three ports of an open container: 45 shared-endpoint crossings by default. The
+/// order of the ports at each source now follows the container's ports; 10 remain, in the order of the vertical tracks of
+/// one channel (a router building block, not the rank order or the port order; #1192).
+#[test]
+fn fans_out_into_an_open_container_cross_less_at_their_sources() {
+    let g = graph(5, 3, "left", true);
+    let off = quality(&g, json!({}));
+    let on = quality(&g, on());
+    assert_eq!(off.0, 45);
+    assert!(on.0 <= 10 && on.1 == 0 && on.2 <= off.2, "{off:?} {on:?}");
+    assert_eq!((on.3, on.4, on.5), (0, 0, 15));
+}

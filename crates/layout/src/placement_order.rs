@@ -301,6 +301,57 @@ pub(crate) fn fixed_ends(
     out
 }
 
+/// Provisional (#1192): with `orderByFixedPorts`, the declared offset (or the middle of the row) of the port each edge end is
+/// bound to, by (edge, source end), for the ports that are not on a turned node. Empty without the option.
+pub(crate) fn declared_offsets(
+    graph: &arqlet_model::Graph,
+    options: &arqlet_model::LayoutOptions,
+) -> BTreeMap<(String, bool), f64> {
+    let mut out = BTreeMap::new();
+    if !options.order_by_fixed_ports {
+        return out;
+    }
+    let rows = options.rows_in_use();
+    let by_id: BTreeMap<&str, &arqlet_model::Port> =
+        graph.ports.iter().map(|p| (p.id.as_str(), p)).collect();
+    for bound in &graph.edge_ports {
+        for (port, is_source) in [(&bound.source_port, true), (&bound.target_port, false)] {
+            let Some(p) = port.as_deref().and_then(|id| by_id.get(id)) else {
+                continue;
+            };
+            if options.node_orientation.contains_key(&p.node_id) {
+                continue;
+            }
+            let offset = match &p.row {
+                None => Some(p.offset),
+                Some(row) => row_offset(&rows, &p.node_id, row),
+            };
+            if let Some(o) = offset {
+                out.insert((bound.edge_id.clone(), is_source), o);
+            }
+        }
+    }
+    out
+}
+
+/// Provisional (#1192): within each rank, the nodes that have a declared offset take, among the places they occupy, the order of
+/// their offsets.
+pub(crate) fn order_borders_by_offset(levels: &mut Levels, offset_of: &BTreeMap<Id, f64>) {
+    if offset_of.len() < 2 {
+        return;
+    }
+    for ids in levels.values_mut() {
+        let slots: Vec<usize> = (0..ids.len())
+            .filter(|&i| offset_of.contains_key(&ids[i]))
+            .collect();
+        let mut chosen: Vec<Id> = slots.iter().map(|&i| ids[i].clone()).collect();
+        chosen.stable_sort_by(|a, b| offset_of[a].total_cmp(&offset_of[b]));
+        for (&slot, id) in slots.iter().zip(chosen) {
+            ids[slot] = id;
+        }
+    }
+}
+
 /// Provisional (#1192): the offset of a row port, as the middle of its row within the stacked rows with their padding (the
 /// node's height is not known yet, and only the order of the offsets counts).
 fn row_offset(
