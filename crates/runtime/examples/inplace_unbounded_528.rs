@@ -15,6 +15,7 @@
 //! containers, so that with `communities` it touches no divided container: it removes 10 edges and 10 leaves, adds 10 nodes and 10
 //! edges, changes 10 labels, the weight of 10 edges and one membership group. With `changes` it changes 10 edges (weight and kind,
 //! new ends inside the container) and one membership group.
+//! With `far` it removes 10 edges between top-level containers: with `communities` a divided container is touched.
 //!
 //! With STRETCHES `first` the driver measures the first write in place of the session alone (the `now` write that makes the patch cache)
 //! and the bytes the session holds after import and layout (allocated less freed).
@@ -110,6 +111,8 @@ struct Shape {
     /// Leaves all of whose edges stay below their top-level container, and edges that stay below one (not at such a leaf).
     local_leaves: Vec<usize>,
     local_edges: Vec<(usize, usize, usize)>,
+    /// Edges between two top-level containers.
+    far_edges: Vec<usize>,
 }
 
 /// Containment tree: roots, each container with fan-out 0..12 while nodes remain; edges mostly local, a quarter far.
@@ -174,6 +177,7 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
     }
     let mut far = vec![false; nodes];
     let mut inside: Vec<(usize, usize, usize)> = Vec::new();
+    let mut far_edges = Vec::new();
     let mut t = String::with_capacity(nodes * 90 + edges * 70);
     t.push_str("{\"nodes\":[");
     for (i, p) in parent.iter().enumerate() {
@@ -202,6 +206,7 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
         if root[a] != root[b] {
             far[a] = true;
             far[b] = true;
+            far_edges.push(e);
         } else if a != b && parent[a].is_some() && parent[b].is_some() {
             inside.push((e, a, b));
         }
@@ -237,6 +242,7 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
             subtrees,
             local_leaves,
             local_edges,
+            far_edges,
         },
     )
 }
@@ -462,6 +468,15 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
         );
         return;
     }
+    if mode == "far" {
+        each("defer_remove_10_far_edges", s, &|r| {
+            let ids: Vec<Value> = (0..10)
+                .map(|i| json!(format!("e{}", shape.far_edges[r * 10 + i])))
+                .collect();
+            write(json!({"removeEdges": ids}))
+        });
+        return;
+    }
     if mode == "mixed" {
         // One group: 10 edges and 10 leaves go (with their edges), 10 nodes and 10 edges come, 10 labels change (#528).
         let stride = shape.leaves.len() / (reps * 10 + 1);
@@ -567,7 +582,7 @@ fn main() {
     }
     if let Some(mode) = args
         .get(5)
-        .filter(|a| ["removals", "mixed", "local", "changes"].contains(&a.as_str()))
+        .filter(|a| ["removals", "mixed", "local", "changes", "far"].contains(&a.as_str()))
     {
         removals(&mut s, reps, &shape, mode);
         return;

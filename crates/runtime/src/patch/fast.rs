@@ -1050,6 +1050,9 @@ impl Detached {
         omitted_before: usize,
     ) -> Result<Mixed, Detached> {
         let real = self.graph.nodes.len();
+        if !self.clear_of_communities(patch) {
+            return Err(self);
+        }
         self.ensure_cache();
         let edges_old = self.graph.edges.len();
         let Some((gone, dropped)) = self.check_removal(patch, threshold) else {
@@ -1273,6 +1276,71 @@ impl Detached {
         }
     }
 
+    /// Before the counts are made (a pass over every node and edge, again for each write after one the copying path took, whose
+    /// structure has none): whether the removed and changed edges, the removed nodes and the additions stay out of the containers
+    /// that communities are made of. Only a screen, so that a write the checks would decline costs a pass over the edge ids and
+    /// no more: the checks decide. Always true without communities or with the counts made.
+    fn clear_of_communities(&self, patch: &GraphPatch) -> bool {
+        let Some(view) = &self.view else {
+            return true;
+        };
+        let real = self.graph.nodes.len();
+        if view.nodes.len() == real || self.cache.as_ref().is_some_and(PatchCache::counts_made) {
+            return true;
+        }
+        let up = |u: usize| source_parent(&self.parent, real, self.parent[u]);
+        let divided: HashSet<Option<usize>> = (real..view.nodes.len()).map(up).collect();
+        let find = |id: &str| {
+            self.node_table
+                .get(id, |p| view.nodes[p].id.as_str())
+                .filter(|&p| p < real)
+        };
+        // Whether the link of two nodes is in a divided container (a node with itself or one above it is in none).
+        let linked = |a: usize, b: usize| {
+            let mut chain = vec![a];
+            while let Some(p) = up(*chain.last().expect("a chain")) {
+                chain.push(p);
+            }
+            let mut at = Some(b);
+            while let Some(u) = at.filter(|u| !chain.contains(u)) {
+                at = up(u);
+            }
+            at != Some(a) && at != Some(b) && divided.contains(&at)
+        };
+        let gone: HashSet<usize> = patch
+            .remove_nodes
+            .iter()
+            .filter_map(|id| find(id))
+            .collect();
+        if gone.iter().any(|&i| divided.contains(&up(i)))
+            || patch.nodes.iter().any(|n| match n.parent_id.as_deref() {
+                None => divided.contains(&None),
+                Some(p) => find(p).is_some_and(|p| divided.contains(&Some(p))),
+            })
+            || patch.edges.iter().any(|e| {
+                matches!(
+                    (find(&e.source), e.target.as_deref().and_then(find)),
+                    (Some(a), Some(b)) if linked(a, b)
+                )
+            })
+        {
+            return false;
+        }
+        let named: HashSet<&str> = patch
+            .remove_edges
+            .iter()
+            .map(String::as_str)
+            .chain(patch.change_edges.iter().map(|c| c.id.as_str()))
+            .collect();
+        if named.is_empty() && gone.is_empty() {
+            return true;
+        }
+        !self.graph.edges.iter().zip(&self.ends).any(|(e, &ends)| {
+            matches!(ends, (Some(a), Some(b))
+                if (gone.contains(&a) || gone.contains(&b) || named.contains(e.id.as_str())) && linked(a, b))
+        })
+    }
+
     /// What the communities say of the nodes below them, again, after a removal or changed edges: one pass over the nodes (no
     /// community comes or goes on this path), and the labels that differ. Nothing without communities.
     fn relabel(&mut self) {
@@ -1300,6 +1368,9 @@ impl Detached {
     pub fn remove(mut self, patch: &GraphPatch, threshold: usize) -> Result<Removed, Detached> {
         // A view of its own (a copy of the nodes, as the copying path makes it for `communities` above 0, then the communities) is
         // edited with the source; the communities stay where the removal touches no container they are made of.
+        if !super::phases::time("remove.screen", || self.clear_of_communities(patch)) {
+            return Err(self);
+        }
         super::phases::time("remove.cache", || self.ensure_cache());
         let edges_old = self.graph.edges.len();
         let Some(plan) =
