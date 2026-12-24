@@ -338,6 +338,10 @@ Each step is useful on its own, behind an option or a new operation, and measure
   precomputes, applies each change group as a patch and stores scene and lean snapshot by the version's digest. *Exit:*
   for a sequence of change groups, the stored result equals laying out each version from its predecessor's snapshot
   (byte for byte), and its cost per group is recorded against a full layout of the same version.
+  *Built (2026-12-24, #252, provisional):* host side only, `createWriteSession` in `@arqlet/engine-client`; no engine operation.
+  "Stored by the version's digest" is one store call per revision with all views and `sourceDigest`. A lean version needs the
+  source graph in the engine's order to resume a writer (the digest is of the graph's text), so the store is offered it
+  (`source()`); views beyond their `limit` store whole snapshots. Cost: `benchmarks/results/write-session-20261224.md`.
 - **D1 — scene changes** (item 5.7): an operation that answers with the difference between two scenes (by element id,
   with the layout versions before and after), and its application in `engine-client` for a render-only client. *Exit:*
   applying the difference to the earlier scene gives the later one byte for byte; a difference for another version is
