@@ -477,6 +477,29 @@ fn stage_removal_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option
     ))
 }
 
+/// Whether `patch` could break a rule of triangles and polygons (no children; `points` for a polygon only). Only the whole
+/// graph's `validate` judges those, so the paths that edit a graph in place or from the structure leave such a patch to the
+/// whole-graph path. `node`: a node of the graph before the patch.
+pub(crate) fn meets_shape_rules<'a>(
+    patch: &GraphPatch,
+    node: impl Fn(&str) -> Option<&'a arqlet_model::Node>,
+) -> bool {
+    let cornered = |s: NodeShape| matches!(s, NodeShape::Triangle | NodeShape::Polygon);
+    let holds_none = |id: &str| {
+        patch.nodes.iter().any(|n| n.id == id && cornered(n.shape))
+            || node(id).is_some_and(|n| cornered(n.shape))
+    };
+    patch.nodes.iter().any(|n| {
+        n.shape == NodeShape::Polygon
+            || n.points.is_some()
+            || n.parent_id.as_deref().is_some_and(holds_none)
+    }) || patch.change_nodes.iter().any(|c| {
+        c.shape
+            .is_some_and(|s| cornered(s) || node(&c.id).is_some_and(|n| n.points.is_some()))
+            || matches!(&c.parent_id, Some(Some(p)) if holds_none(p))
+    })
+}
+
 /// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the
 /// incremental one against.
 #[cfg(test)]

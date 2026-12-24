@@ -633,6 +633,17 @@ impl Detached {
         self.cache = Some(cache);
     }
 
+    /// Whether the patch is the whole-graph path's for the shapes it meets (`super::meets_shape_rules`).
+    fn meets_shape_rules(&self, patch: &GraphPatch) -> bool {
+        let graph = &self.graph;
+        super::meets_shape_rules(patch, |id| {
+            self.node_table
+                .get(id, |p| graph.nodes[p].id.as_str())
+                .filter(|&p| p < graph.nodes.len())
+                .map(|p| &graph.nodes[p])
+        })
+    }
+
     /// The checks of a patch, with nothing changed: where the new nodes go, the edges' ends, the counts they raise.
     ///
     /// `removal` (#528): the places of the nodes and edges (ascending) that the same patch removes before it adds, for a patch with
@@ -648,6 +659,9 @@ impl Detached {
         let added = patch.nodes.len();
         let graph = &self.graph;
         let cache = self.cache.as_ref()?;
+        if self.meets_shape_rules(patch) {
+            return None;
+        }
         let ids = |p: usize| match &self.view {
             Some(view) => view.nodes[p].id.as_str(),
             None => graph.nodes[p].id.as_str(),

@@ -1584,3 +1584,35 @@ fn random_streams_beside_communities_equal_the_copying_twin() {
     let taken = TAKEN.with(std::cell::Cell::get) - before;
     assert!(taken > 100, "the in-place path ran: {taken}");
 }
+
+/// Side fix (#1220): the rules of triangles and polygons are refused on every path, whether the session keeps a structure or not
+/// (the incremental and in-place paths did not check them).
+#[test]
+fn a_cornered_shape_holds_no_children_on_any_path() {
+    // A flat session, one with communities and a bounded view (its writes edit the whole graph).
+    for (communities, limit) in [(0, 10000), (40, 10000), (0, 100)] {
+        let mut s = EngineSession::new();
+        let a = s.run_value(&json!({"op": "import", "graph": graph(), "limit": limit, "scene": false,
+            "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}}));
+        assert_eq!(a["ok"], true, "{a}");
+        let a = s.run_value(&defer(
+            json!({"changeNodes": [{"id": "p11d0f0s0", "shape": "triangle"}]}),
+        ));
+        assert_eq!(a["ok"], true, "{a}");
+        state(&mut s);
+        for refused in [
+            json!({"changeNodes": [{"id": "p11d0f0s1", "parentId": "p11d0f0s0"}]}),
+            json!({"nodes": [{"id": "kid", "kind": "fn", "label": "kid", "parentId": "p11d0f0s0"}]}),
+            json!({"changeNodes": [{"id": "p11d0f0", "shape": "triangle"}]}),
+            json!({"nodes": [{"id": "flat", "kind": "fn", "label": "f", "shape": "polygon"}]}),
+        ] {
+            for layout in ["defer", "now"] {
+                let a = s.run_value(
+                    &json!({"op": "patch", "layout": layout, "scene": false, "patch": refused}),
+                );
+                assert_eq!(a["ok"], false, "{layout} {refused}: {a}");
+                state(&mut s);
+            }
+        }
+    }
+}

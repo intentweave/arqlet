@@ -490,6 +490,12 @@ pub(crate) fn plan<'p>(
     if graph.ports().iter().any(|p| !p.forwards.is_empty()) {
         return None;
     }
+    // The rules of triangles and polygons: the whole-graph path judges them.
+    if super::meets_shape_rules(patch, |id| {
+        ids.node_position(&graph, id).map(|p| graph.node(p))
+    }) {
+        return None;
+    }
     let touches_memberships = patch.memberships.is_some() || !patch.remove_memberships.is_empty();
     if disabled()
         || (exclusive && snapshot.full_graph.is_none())

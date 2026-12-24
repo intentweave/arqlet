@@ -134,6 +134,14 @@ pub(crate) fn apply(
     let idx: &GraphIndex = &base.index;
     let real_old = s.nodes.len();
     let edges_old = s.edges.len();
+    if super::meets_shape_rules(patch, |id| {
+        idx.node
+            .get(id)
+            .filter(|&i| i < real_old)
+            .map(|i| &s.nodes[i])
+    }) {
+        return Ok(None);
+    }
 
     // The nodes named, by index (only the source's own nodes: a community is not one).
     let mut named = Vec::new();
