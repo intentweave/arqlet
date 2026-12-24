@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn append_equals_extend_and_leaves_held_lists_alone() {
-        for seed in 0..20u64 {
+        for seed in 0..if cfg!(miri) { 3 } else { 20 } {
             let mut rng = Lcg(seed);
             let mut oracle: Vec<Vec<String>> = vec![vec![]];
             let mut lists: Vec<SharedVec<String>> = vec![SharedVec::default()];
@@ -650,7 +650,9 @@ mod tests {
 
     #[test]
     fn edits_of_held_lists_equal_plain_edits_and_leave_the_others_alone() {
-        for seed in 0..40u64 {
+        // Miri runs a short form of it (hours otherwise).
+        let (seeds, steps) = if cfg!(miri) { (4, 400) } else { (40, 1500) };
+        for seed in 0..seeds {
             let mut rng = Lcg(seed);
             let start: Vec<String> = (0..rng.next() % 80).map(|i| i.to_string()).collect();
             let mut oracle = vec![start.clone()];
@@ -670,7 +672,7 @@ mod tests {
             }];
             assert_eq!(&**lists[0], &oracle[0]);
             // Long enough to pass the block and the stale limits.
-            for step in 0..1500 {
+            for step in 0..steps {
                 let at = rng.next() as usize % lists.len();
                 let len = oracle[at].len();
                 match rng.next() % 10 {
@@ -748,5 +750,39 @@ mod tests {
         }));
         assert!(done.is_err());
         assert_eq!((next[0].as_str(), held[0].as_str()), ("x", "a"));
+    }
+
+    /// Entries that own a `Box` (`Node::points`) stay readable in every list, whichever list goes first (for Miri: a header must
+    /// not claim the box another header reads).
+    #[test]
+    fn nodes_with_polygon_points_are_read_from_every_list() {
+        let node = |i: usize| -> crate::Node {
+            let mut n: crate::Node = serde_json::from_value(serde_json::json!({
+                "id": format!("n{i}"), "kind": "k", "label": "l"
+            }))
+            .expect("a node");
+            n.points = Some(Box::new(vec![[i as f64, 0.5]]));
+            n
+        };
+        let held: SharedVec<crate::Node> = (0..40).map(node).collect();
+        let mut next = held.clone();
+        next.replace_shared(vec![(3, node(100)), (4, node(101))]);
+        let mut later = next.clone();
+        later.replace_shared(vec![(3, node(102))]);
+        later.remove_marked(&[true]);
+        later.append(vec![node(103)]);
+        let x = |n: &crate::Node| n.points.as_ref().expect("points")[0][0];
+        assert_eq!(
+            (x(&held[3]), x(&next[3]), x(&later[2])),
+            (3.0, 100.0, 102.0)
+        );
+        assert_eq!(
+            (x(&next[4]), x(&later[3]), x(&held[4])),
+            (101.0, 101.0, 4.0)
+        );
+        drop(held);
+        assert_eq!((x(&next[5]), x(&later[4])), (5.0, 5.0));
+        drop(next);
+        assert_eq!((x(&later[3]), x(&later[39])), (101.0, 103.0));
     }
 }
