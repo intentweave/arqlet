@@ -11,8 +11,8 @@
 //! (`Detached::remove`) edits the lists and the lookups where they stand, order-preserving, where it touches no container that
 //! communities are made of (a deferred write without a layout, so no undo log). Provisional (#528): a removal with a write, `changeEdges` and memberships
 //! (`Detached::mixed`, a deferred write too). Provisional (#1220): `mixed` also takes moves (`changeNodes` with `parentId`) and
-//! new edge ends beside removed nodes. Anything else (ports, edge ports and buses, which `base_of` keeps out of
-//! the kept structure altogether, a container that would be divided, a graph another holder shares) and every doubt (an id that exists, a parent
+//! new edge ends beside removed nodes, and graphs with ports, edge ports and buses (`keeps_what_hangs`, `prune_hanging`). Anything
+//! else (a container that would be divided, a graph another holder shares) and every doubt (an id that exists, a parent
 //! that is missing) returns the structure untouched before anything is changed, and the caller takes the borrowing path, which
 //! answers the same and gives the reasons. Tests compare both on random streams of writes.
 use arqlet_layout::communities::COMMUNITY_KIND;
@@ -249,7 +249,7 @@ pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize, own_weak: usize)
     else {
         return false;
     };
-    if super::incremental::base_of(snapshot).is_none()
+    if super::incremental::editable_base(snapshot).is_none()
         || kept.base.is_some()
         || !kept.partial.is_empty()
         || !Arc::ptr_eq(kept.source.flat(), source)
@@ -828,6 +828,9 @@ impl Detached {
         threshold: usize,
         omitted_before: usize,
     ) -> Result<Done, Detached> {
+        if !self.keeps_what_hangs(patch) {
+            return Err(self);
+        }
         self.ensure_cache();
         let Some(plan) = self.check(patch, threshold, None, false) else {
             return Err(self);
@@ -1078,7 +1081,7 @@ impl Detached {
         omitted_before: usize,
     ) -> Result<Mixed, Detached> {
         let real = self.graph.nodes.len();
-        if !self.clear_of_communities(patch) {
+        if !self.keeps_what_hangs(patch) || !self.clear_of_communities(patch) {
             return Err(self);
         }
         self.ensure_cache();
@@ -1150,6 +1153,7 @@ impl Detached {
         // Written at the places before the removal.
         self.edit_planned(edits, moves.moved);
         let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
+        self.prune_hanging(&removed, &edges_dropped, patch);
         self.relabel();
         let done = self.apply_plan(patch, plan, omitted_before);
         Ok(Mixed {
@@ -1162,6 +1166,81 @@ impl Detached {
             nodes_moved,
             edges_before: edges_old,
         })
+    }
+
+    /// Provisional (#1220): whether the write leaves what hangs on ports and buses for this path: forwards name nodes below their
+    /// port's node (a removal or a move could break that, and the copying path says so), and new ends move port bindings and bus
+    /// members (`keep_what_hangs_on_changed_ends`, the copying path's).
+    fn keeps_what_hangs(&self, patch: &GraphPatch) -> bool {
+        let graph = &self.graph;
+        let re_ends = patch
+            .change_edges
+            .iter()
+            .any(|c| c.source.is_some() || c.target.is_some());
+        if re_ends && (!graph.edge_ports.is_empty() || !graph.buses.is_empty()) {
+            return false;
+        }
+        // An edge added under the id of a removed one takes its binding over, which `validate` judges against its ends.
+        if !graph.edge_ports.is_empty()
+            && (!patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty())
+        {
+            let added: HashSet<&str> = patch.edges.iter().map(|e| e.id.as_str()).collect();
+            if !added.is_empty()
+                && graph
+                    .edge_ports
+                    .iter()
+                    .any(|b| added.contains(b.edge_id.as_str()))
+            {
+                return false;
+            }
+        }
+        let moves_or_removes = !patch.remove_nodes.is_empty()
+            || patch.change_nodes.iter().any(|c| c.parent_id.is_some());
+        !(moves_or_removes && graph.ports.iter().any(|p| !p.forwards.is_empty()))
+    }
+
+    /// The ports, port bindings and bus members of what a removal took, as `GraphPatch` has it (the copying path): the ports of a
+    /// removed node go (also when the patch adds a node of that id again); bindings and bus members of a dropped edge stay when the
+    /// patch adds an edge of its id again, and so do the taps of a node; a bus left without edges and taps goes.
+    fn prune_hanging(
+        &mut self,
+        removed: &std::collections::BTreeSet<String>,
+        edges_dropped: &[String],
+        patch: &GraphPatch,
+    ) {
+        let graph = &self.graph;
+        if graph.ports.is_empty() && graph.edge_ports.is_empty() && graph.buses.is_empty() {
+            return;
+        }
+        let edges: HashSet<&str> = patch
+            .edges
+            .iter()
+            .filter(|e| e.target.is_some())
+            .map(|e| e.id.as_str())
+            .collect();
+        let dropped: HashSet<&str> = edges_dropped
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !edges.contains(id))
+            .collect();
+        let nodes: HashSet<&str> = patch.nodes.iter().map(|n| n.id.as_str()).collect();
+        let gone = |id: &str| removed.contains(id) && !nodes.contains(id);
+        for graph in std::iter::once(&mut self.graph).chain(self.view.as_mut()) {
+            graph.ports.retain(|p| !removed.contains(&p.node_id));
+            if graph.edge_ports.is_empty() && graph.buses.is_empty() {
+                continue;
+            }
+            graph
+                .edge_ports
+                .retain(|b| !dropped.contains(b.edge_id.as_str()));
+            for bus in &mut graph.buses {
+                bus.edges.retain(|e| !dropped.contains(e.as_str()));
+                bus.taps.retain(|t| !gone(t.node.as_str()));
+            }
+            graph
+                .buses
+                .retain(|b| !b.edges.is_empty() || !b.taps.is_empty());
+        }
     }
 
     /// Whether the patch is the whole-graph path's for the shapes it meets (`super::meets_shape_rules`).
@@ -1615,7 +1694,9 @@ impl Detached {
     pub fn remove(mut self, patch: &GraphPatch, threshold: usize) -> Result<Removed, Detached> {
         // A view of its own (a copy of the nodes, as the copying path makes it for `communities` above 0, then the communities) is
         // edited with the source; the communities stay where the removal touches no container they are made of.
-        if !super::phases::time("remove.screen", || self.clear_of_communities(patch)) {
+        if !self.keeps_what_hangs(patch)
+            || !super::phases::time("remove.screen", || self.clear_of_communities(patch))
+        {
             return Err(self);
         }
         super::phases::time("remove.cache", || self.ensure_cache());
@@ -1628,6 +1709,7 @@ impl Detached {
         let (gone, dropped) = plan;
         super::phases::lap("remove.lap");
         let (removed, edges_dropped) = self.remove_planned(&gone, &dropped);
+        self.prune_hanging(&removed, &edges_dropped, patch);
         self.relabel();
         // A patch that succeeds makes new allocations for the graph, as the other path does.
         drop(std::mem::take(&mut self.shell));

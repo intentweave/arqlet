@@ -193,6 +193,8 @@ pub fn patch_snapshot_in_place(
         || patch.is_empty()
         || patch.omitted_only()
         || property_only_applies(snapshot, patch)
+        // A patch laid out at once builds on the structure only where the copying path does (no ports, no buses).
+        || !builds_on_structure(snapshot)
         || !fast::detachable(snapshot, patch)
     {
         return patch_with(
@@ -516,6 +518,11 @@ pub(crate) fn patch_snapshot_whole(
         patch,
         false,
     )
+}
+
+/// Whether a deferred write in place could keep the structure of this snapshot (ports and buses included, #1220).
+pub(crate) fn editable(snapshot: &Snapshot) -> bool {
+    incremental::editable_base(snapshot).is_some()
 }
 
 /// Whether a patch on this snapshot updates the structure it keeps (#260), so that a session holds it through the patch.

@@ -7112,7 +7112,6 @@ impl EngineSession {
             }
             return self.summary(with_scene).map(Some);
         }
-        self.release_structure_unless_patchable(true);
         // #528: a deferred write to an unbounded session with communities (the chunks do not apply to it) that nothing else holds
         // edits the source graph and the structure where they stand.
         let taken = if defer && self.in_place_deferred_applies() {
@@ -7120,6 +7119,10 @@ impl EngineSession {
         } else {
             None
         };
+        if taken.is_none() {
+            // The copying paths derive their own structure where they do not build on this one.
+            self.release_structure_unless_patchable(true);
+        }
         // ADR 0053, slice 4: a deferred write to an unbounded session edits the whole graph in chunks (the first one makes them).
         let counted = self.flat_deferred;
         let entered = taken.is_none() && defer && self.enter_chunks(&patch);
@@ -8060,7 +8063,12 @@ impl EngineSession {
             cascade.content_nodes = taken.content_nodes;
             cascade.content_edges = taken.content_edges;
         }
-        if has_patch {
+        // A structure a deferred write could edit in place (#1220) is kept until it is tried (`patch_deferred`).
+        if has_patch
+            && !(defer
+                && self.in_place_deferred_applies()
+                && self.snapshot.as_ref().is_some_and(crate::patch::editable))
+        {
             self.release_structure_unless_patchable(true);
         }
         // A patch that defers its layout changes the source graph, the structure and the revision only: those are put back

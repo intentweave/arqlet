@@ -91,6 +91,17 @@ struct Changes {
 /// the source's containers and communities (`groups`, grouping priority, a compacting filter).
 pub(crate) fn base_of(snapshot: &Snapshot) -> Option<Arc<ViewStructure>> {
     let source = snapshot.source_graph.as_ref()?;
+    // `apply` does not prune what hangs on ports and buses.
+    if !source.ports.is_empty() || !source.edge_ports.is_empty() || !source.buses.is_empty() {
+        return None;
+    }
+    editable_base(snapshot)
+}
+
+/// `base_of` for a graph with ports, edge ports or buses too (#1220): the structure does not index them, so a write in place
+/// (`fast`) can keep it and edit the lists beside it.
+pub(crate) fn editable_base(snapshot: &Snapshot) -> Option<Arc<ViewStructure>> {
+    let source = snapshot.source_graph.as_ref()?;
     let kept = snapshot.structure.as_ref()?;
     let options = &snapshot.options;
     if !Arc::ptr_eq(kept.source.flat(), source)
@@ -114,9 +125,6 @@ pub(crate) fn base_of(snapshot: &Snapshot) -> Option<Arc<ViewStructure>> {
         || base.index.ends.len() != view.edges.len()
         || (options.communities == 0 && view.nodes.len() != real)
         || view.nodes[real..].iter().any(|n| n.kind != COMMUNITY_KIND)
-        || !source.ports.is_empty()
-        || !source.edge_ports.is_empty()
-        || !source.buses.is_empty()
     {
         return None;
     }
