@@ -1,0 +1,1 @@
+- **Call graphs: the marked scene is identical for any thread count (#1003, provisional).** A test shows that a call graph with `markBackEdges` gives the same scene for one and four threads, and a rule-dependency fixture with marked back edges is added to the viewer fixtures.

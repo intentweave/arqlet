@@ -128,3 +128,38 @@ test('the preset styles the kinds and the default stays as it was', () => {
   const count = svg => { let n = 0; walk(svg, () => n++); return n; };
   assert.equal(count(draw(scene, sheet)), count(draw(scene, undefined)));
 });
+
+// #1008, back edges: with `markBackEdges` exactly the `writes` edges (`wr:*`) are marked, because the fields sit left of the rules,
+// so the writes run against the flow. The preset therefore has no `edge[back]` rule: it colours by the kind of the edge.
+test('with markBackEdges exactly the writes edges are marked back, and the preset has no edge[back] rule', () => {
+  const marked = read('rule-dependencies.marked.scene.json');
+  const kind = new Map(graph.edges.map(e => [e.id, e.kind]));
+  const back = marked.routes.filter(r => r.back).map(r => r.id).sort();
+  assert.deepEqual(back, graph.edges.filter(e => e.kind === 'writes').map(e => e.id).sort());
+  assert.ok(back.every(id => id.startsWith('wr:') && kind.get(id) === 'writes'));
+  assert.ok(marked.routes.filter(r => !r.back).every(r => kind.get(r.id) === 'reads'));
+  assert.ok(!sheet.rules.some(r => r.selector.includes('[back')), 'no back rule in the preset');
+});
+
+const labelsOverlap = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+const noOverlaps = labels => { for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) assert.ok(!labelsOverlap(labels[i].bounds, labels[j].bounds), `${labels[i].id} overlaps ${labels[j].id}`); };
+
+test('finding labels do not overlap each other: on the example scene', () => {
+  const o = findingsOverlay(scene, FINDINGS);
+  const found = o.scene.labels.filter(l => l.id.startsWith('finding:'));
+  assert.equal(found.length, 2, 'the two writes routes of the conflict');
+  noOverlaps(found);
+  noOverlaps(findingsOverlay(scene, FINDINGS, {labelKinds: ['conflict', 'cycle', 'unchecked']}).scene.labels);
+});
+
+test('two routes with the same middle get labels one height apart, and a label meeting another label of the scene moves too', () => {
+  const route = id => ({id, kind: 'writes', source: 'a', target: 'b', invalid: false, weight: 1, points: [{x: 0, y: 100}, {x: 200, y: 100}]});
+  const small = {bounds: {x: 0, y: 0, width: 200, height: 200}, nodes: [], routes: [route('r1'), route('r2'), route('r3')],
+    labels: [{id: 'existing', kind: 'edge', text: 'x', bounds: {x: 90, y: 85, width: 20, height: 18}}]};
+  const o = findingsOverlay(small, [{kind: 'conflict', elements: ['r1', 'r2', 'r3'], text: 'same place'}]);
+  const found = o.scene.labels.filter(l => l.id.startsWith('finding:'));
+  assert.equal(found.length, 3);
+  noOverlaps(o.scene.labels);
+  assert.deepEqual(found.map(l => l.bounds.y), [109, 127, 145], 'the first moves below the scene label (85 to 103), then one height each');
+  assert.equal(found[0].bounds.x, found[1].bounds.x, 'only down, never sideways');
+});

@@ -19,6 +19,8 @@ const ORDER = ['unchecked', 'cycle', 'conflict'];
 const LABELLED = ['conflict'];
 const LABEL_HEIGHT = 18, CHAR_WIDTH = 6.6, LABEL_PADDING = 10;
 
+const meets = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
 // The point half way along a polyline.
 function middle(points) {
   let total = 0;
@@ -35,7 +37,7 @@ function middle(points) {
 /**
  * Lays `findings` (`{kind, elements: [id, …], text?}`; elements are node ids and route ids) over a scene. Returns
  * `{scene, style, marked, unknown}`: `scene` is `scene` with the markers added to `labels` (the finding's `text` at the middle of
- * each named route, for the kinds in `options.labelKinds`, by default `conflict`), `style` is `options.base` (a sheet, default
+ * each named route, moved down by its height until it meets no other label, for the kinds in `options.labelKinds`, by default `conflict`), `style` is `options.base` (a sheet, default
  * none) with one rule per named element appended (so it is for `renderSvg`, `sceneBuffers` and the other renderers alike),
  * `marked` the ids of the nodes and routes marked, `unknown` the named ids that are in no node, route or bundle's `members` (hidden
  * or collapsed elements are not in the scene). An id of an edge inside a bundle marks the bundle's route. Throws on an id the
@@ -61,7 +63,10 @@ export function findingsOverlay(scene, findings, options = {}) {
       const route = routes.get(id);
       if (look && route && labelKinds.includes(f.kind) && f.text && !labels.some(l => l.id === `finding:${id}`)) {
         const at = middle(route.points), width = Math.round(String(f.text).length * CHAR_WIDTH + LABEL_PADDING);
-        labels.push({id: `finding:${id}`, kind: 'edge', text: String(f.text), bounds: {x: Math.round(at.x - width / 2), y: Math.round(at.y - LABEL_HEIGHT / 2), width, height: LABEL_HEIGHT}});
+        const bounds = {x: Math.round(at.x - width / 2), y: Math.round(at.y - LABEL_HEIGHT / 2), width, height: LABEL_HEIGHT};
+        // One height down at a time until the label meets no other label (the scene's own included).
+        while ([...(scene.labels ?? []), ...labels].some(l => meets(l.bounds, bounds))) bounds.y += LABEL_HEIGHT;
+        labels.push({id: `finding:${id}`, kind: 'edge', text: String(f.text), bounds});
       }
     }
   }
