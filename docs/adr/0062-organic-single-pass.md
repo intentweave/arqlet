@@ -52,3 +52,88 @@ Routing speed (#722, the grid router); a planned channel graph (ADR 0020 C2); th
 2. Is stress inside rectangles worth building before the bends of D on dense input (+3 % to +26 % over the default on three of five inputs) are brought under the default's by other means?
 3. The corpus the constants of `auto` were fitted on is also the corpus of this measurement; which held-out views make the gate?
 4. Does the metro-line case (repair gives 0 bends at small size) need its own check in the gate corpus, or is it covered by the 68 views?
+
+## 7. Addendum (2026-12-23): progressive organic picture
+
+Status: approved by the owner as the plan (2026-12-23); provisional; nothing is built. Every request, option and field name below is a sketch (`organicProgressive`, `organicStress`, `better`).
+
+### 7.1 Why not a rule
+
+`organicMethod: auto` has to guess before the layout which path draws the area better. Three records show that a rule fails: [organic-auto-default-20261223.md](../../benchmarks/results/organic-auto-default-20261223.md) (4 of 44 held-out views fail; the default draws near-planar lattices with 0 to 19 crossings, `auto` with 157 to 1,128), [organic-auto-planar-20261223.md](../../benchmarks/results/organic-auto-planar-20261223.md) (plain planarity keeps planar lattices on the stress: 44 of 44), and [organic-auto-nearplanar-20261223.md](../../benchmarks/results/organic-auto-nearplanar-20261223.md) (one extra non-planar link flips the branch: `lat-25x25+1` 12 against 838 crossings; 12 of 27 views fail). A rule "planar after removing at most k links" needs a fitted k and a planarity test that is quadratic (the embedding was not run above 400 children on a planar area), and it would be fitted on the corpus it is judged on. Section 6 question 3 already named that risk.
+
+So the choice is not made in advance. Both pictures are computed; the host sees the cheap one first and the better one when it is ready.
+
+### 7.2 What happens
+
+1. **Import answers at once with the constructive picture** (option D of ADR 0056: valid, 0 overlaps, 0 line-node hits; `organicMethod: constructive` for every organic area that D can place). The answer is an ordinary import answer: snapshot, revision R, layout version V, scene as asked. It carries `organicPicture: "constructive"` and `organicStressPending: true` in its diagnostics when at least one organic area has a stress alternative (areas under the thresholds of D, pinned or warm-started areas have none; see 7.5).
+2. **The stress path runs afterwards as its own request through `dispatch`**, on the snapshot of that answer: `{op: "refine", snapshot, organicStress: true, expectedRevision: R, expectedLayoutVersion: V}` (a new value of the existing `refine` is the smaller change; a separate operation `organicStress` is the alternative if `refine`'s candidate archive does not fit; open, 7.8). The engine lays out the organic areas with the default stress path (`organicMethod: none`), on the same graph and view, and compares per area and for the whole view.
+3. **The answer is a candidate, not an edit.** It returns `{ok, revision: R, layoutVersion: V or V+1, applied, better, picture, report}`. `better` is decided by the gates in this order, lexicographically (CLAUDE.md "Benchmarks", `DEFAULT_OBJECTIVES`): the stress picture must be valid (0 geometry issues, 0 overlaps, 0 line-node hits, every edge complete in logical direction); then fewer hits and overlaps; then fewer crossings; then fewer bends. Bends are never traded for length or area; equal on all four keeps the constructive picture (no replacement for nothing). `applied: true` only if `better`; then the layout version advances (V+1) and the graph revision stays R, as `structuredRefine` does. `report` names both pictures' figures (issues, hits, crossings, bends), so the host can show why.
+4. **The decision is per organic area when the areas are independent** (nested organic areas are decided bottom up, a parent area only after its children, as the layered pipeline composes areas). The first slice may decide for the whole view only and say so (open, 7.8).
+
+### 7.3 What the host sees
+
+- **Which answer.** Always the constructive picture first, at the import's revision R and layout version V. After the second request: either the same picture (`applied: false`, `better: false`, V unchanged) or the stress picture (`applied: true`, V+1, same R). The host never has to ask which path was chosen: `organicPicture` is in the diagnostics of every scene answer after that.
+- **Which revision.** The graph revision R does not change (the graph is the same). The layout version carries the replacement, as for refinement. A request that names `expectedRevision` or `expectedLayoutVersion` that no longer matches is refused (`stale`), not applied and not merged.
+- **How the replacement is signalled.** By the answer of the second request (`applied`), by the publication of the session (the same publication path as progressive refinement: `onPublication`, view controller `refined` state with `final` and `shown`), and by `organicStressPending` turning false. A host that never sends the second request stays correct on the constructive picture (valid, 0 overlaps, 0 hits).
+- **Threads.** `threads` 1 and 4 give identical answers for both requests (areas are `parallel_map` jobs merged in fixed order).
+
+### 7.4 The three deployment modes (CLAUDE.md "Deployment modes")
+
+The second request is one more operation through `dispatch`, so it needs no new graph semantics and goes through `execute()` of `apps/playground/app.js` like `refine`, on the refinement lane of the mode (the `placement` table):
+
+| mode | import (constructive) | stress request |
+|---|---|---|
+| split | backend `snapshot` import | backend, own process (the `refine` lane is `backend` in split) |
+| browser-only | interactive worker (WASM) | background worker (WASM), so an edit is never blocked |
+| backend-only | backend | backend, own process |
+
+Backend: one process per request with timeout and concurrency limit, or the session process of ADR 0019 (`layout-command --sessions`) with its time limit per message; a restart loses the sessions, so the host keeps the constructive picture and may ask again. Browser: the background worker, the same lifecycle as refinement (`cancelRefinement`, stale results discarded by revision and layout-version checks in `revisions.js`). An edit that arrives while the stress request runs advances the revision or layout version; the late answer is then stale and discarded; the edit continues from the picture that is current (7.6).
+
+Core crates stay synchronous: the two layouts are two requests, there is no thread or async code in the engine, and no result depends on scheduling.
+
+### 7.5 Pins and warm start
+
+Pins, warm start (`organicWarmStart`, `import` with `start`) and `patch` continuations take the default path today (ADR 0056 section 4, #723), and keep doing so: the constructive picture of D has no held-box mode, so there is no first picture to replace. For these imports the progressive option is a no-op (`organicStressPending: false`, no second request). Whether D grows a held-box mode is the same question as step 4 of section 4 (held groups keep rectangle and place) and is not decided here.
+
+### 7.6 Incremental patches continue from the current picture
+
+A `patch`, `toggle` or `filter` is applied to the snapshot that the host holds, with `expectedRevision` and `expectedLayoutVersion`. If the stress picture has been applied, the snapshot is the stress picture and the edit continues by the default path (warm start, #723, which holds boxes of the stress drawing). If not, the snapshot is the constructive picture and the edit continues from it as it does today after `organicMethod: constructive` (the area is laid out again by the same method, or by the default if the patch leaves D's thresholds; open, 7.8). A stress request issued before the edit and answered after it is stale and discarded; the host may send it again on the new snapshot. The engine never switches a picture under an edit.
+
+### 7.7 Acceptance first (requests and answers through `dispatch`, before code)
+
+Written as tests in `crates/runtime/tests/` (a module of `all.rs`), run in debug once and in the `fast` profile; the same requests run in `tools/platform-parity.mjs` (native against WASM), in `server_test.py` (backend) and in the engine-client tests (browser worker). The expected answers come from the stored records and from the same request with `organicMethod: none`, not from the implementation.
+
+1. Import with `organicProgressive: true` on a dense view of the held-out corpus (`dense-n250-d4`): answer equals the import with `organicMethod: constructive` (same geometry hash), 0 issues, 0 overlaps, 0 hits, `organicPicture: "constructive"`, `organicStressPending: true`, revision R, layout version V.
+2. Follow-up `refine` with `organicStress: true` and `expectedRevision: R`, `expectedLayoutVersion: V` on that view: `applied: false`, `better: false` (the default there is invalid: 4,486 or more hits), the snapshot unchanged, V unchanged.
+3. Same on `lat-10x10+1` (and the other near-planar views that failed in the record): `applied: true`, `better: true`, V+1, R unchanged; the scene equals the import with `organicMethod: none` (same geometry hash), crossings equal to the default's (32 on `lat-10x10+1`); the report gives constructive 184 against stress 32.
+4. On the two views where both are valid and the constructive one wins (`lat-10x10+20`, `lat-8x14+20`: the default has 171 and 185 hits): `applied: false`.
+5. A planar lattice (`lat-15x15+0`): the second request returns the default's drawing (0 crossings); `better` follows the gates, and the final picture is the default's.
+6. Stale: the second request with `expectedRevision: R-1` or `expectedLayoutVersion: V-1` is refused (`stale`) and applies nothing; an edit between the two requests makes the late stress answer stale.
+7. Threads 1 and 4: both requests give identical answers (hash of scene and report).
+8. Native equals WASM (`platform-parity.mjs`), including `better` and the report.
+9. Option omitted when off: an import without `organicProgressive` is byte-identical to today's and the default fingerprints of CLAUDE.md "Layout options" are unchanged.
+10. Pinned and warm-start imports: `organicStressPending: false`; a stress request is refused or returns `applied: false` with the reason; the answer is the default path as today.
+11. Idempotent and re-askable: the second request on the already replaced snapshot returns `applied: false`.
+12. An area with a stress path that is not valid (hits) never replaces a valid constructive picture, whatever its crossings.
+
+### 7.8 Measurements that accept it
+
+On both corpora, release build, machine and revision recorded, instructions retired as the firm figure (`/usr/bin/time -l`, summed over the two requests of a view), one run per cell as in the records, with their tools: `benchmarks/results/organic-auto-default-20261223/` (`gen.mjs`, `run.mjs`, `table.py`; 44 views) and `benchmarks/results/organic-auto-nearplanar-20261223/` (27 views), the driver extended to send the second request and to take the final picture. The gates:
+
+- **Final picture, per view, lexicographic (validity, hits and overlaps, crossings, bends): never worse than the default where the default is valid, and never worse than the constructive picture.** That is 0 failures on both corpora (the default records show 4 and 12 failures for `auto`).
+- The near-planar lattices that failed (`lat-*+1`, `+5`, `+20` on 15x15 and 20x20, `disc-r10+5`, `lat-25x25+1`, `lat-30x30+1`): the final picture has the default's crossings.
+- The views where the default is invalid (22 in the first corpus; `lat-10x10+20`, `lat-8x14+20`): the final picture is valid and equals `auto`'s on them (the constructive one stays).
+- The dense views: the first picture (before the second request) has `auto`'s figures (for example 0 hits, 0 overlaps on the eight imports) and stays.
+- The first answer of an import is no slower than `organicMethod: constructive` (instructions retired, same views).
+- Fingerprints of the default unchanged (15 views at threads 1 and 4, `fingerprint_compare.py`); threads 1 and 4 identical; native against WASM (`platform-parity.mjs`).
+
+**Cost.** Where both paths run, the two layouts' instructions add up: the constructive layout (the first answer) plus the default layout (the second). From the records: the default is 878.5e9 and `auto` 350.8e9 over the 44 views, 45.0e9 against 32.1e9 over the 27, so running both costs about the default's plus `auto`'s share on the views where the stress is run: roughly 1.3 to 1.4 times the default for the whole corpus, with the two requests in different workers or processes so the first answer waits for the constructive layout only. Views below D's thresholds run one layout. This is an estimate from stored records, to be replaced by the measurement above; no figure here is a result. A host that does not need the better picture saves the second layout by not sending the request.
+
+### 7.9 Open questions
+
+1. `refine` with `organicStress: true` or a separate operation; the name of the diagnostics and of the option.
+2. Whole view or per area decision in the first slice.
+3. A patch after the constructive picture: laid out again by D, or by the default when it leaves D's thresholds.
+4. Whether the stress request should skip areas where the constructive picture is already 0 crossings (a cheap bound), saving instructions on views where the stress cannot win.
+5. Whether the default of `organicProgressive` is ever on; decided by the owner on the measurement of 7.8, as in section 4 step 5.
+6. Whether `organicMethod: auto` stays as a one-answer option for hosts that cannot send a second request, with its known failures documented.

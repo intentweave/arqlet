@@ -473,7 +473,7 @@ export const STYLE_PRESETS = Object.freeze({
   },
   // Provisional (#1006): a cause-effect graph (nodes of kind `cause`, `gate` with the shape `circle` and the label AND, OR or NOT,
   // and `effect`; edges of kind `flow` and `negated`; `constraint` routes come from cause-effect.js): causes blue pills, gates small
-  // amber circles, effects green; a negated edge is red with a circle at its gate end (the arrowhead colour), a constraint a thin
+  // amber circles, effects green; a negated edge is red with a circle head at its gate end (`arrowHead: 'circle'`), a constraint a thin
   // dashed line without an arrowhead.
   causeEffect: {
     rules: [
@@ -481,7 +481,7 @@ export const STYLE_PRESETS = Object.freeze({
       {selector: 'leaf[kind=effect]', style: {fill: '#25503f', stroke: '#7ee1bc', radius: 'pill'}},
       {selector: 'leaf[kind=gate]', style: {fill: '#4a3a1c', stroke: '#e6a560', strokeWidth: 2, text: '#ffe3b8'}},
       {selector: 'edge[kind=flow]', style: {stroke: '#8aa2bb', width: 1.6}},
-      {selector: 'edge[kind=negated]', style: {stroke: '#e5484d', arrow: '#e5484d', width: 2.4, dash: '2 3'}},
+      {selector: 'edge[kind=negated]', style: {stroke: '#e5484d', arrow: '#e5484d', arrowHead: 'circle', width: 2.4, dash: '2 3'}},
       {selector: 'edge[kind=constraint]', style: {stroke: '#c99af0', arrow: 'none', width: 1.4, dash: '5 4', opacity: 0.95}},
     ],
   },
