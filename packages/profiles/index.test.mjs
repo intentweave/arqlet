@@ -70,7 +70,7 @@ test('overrides win, per key and deeply, and the shipped profile is not changed'
 
 test('golden picture: the scene of the profile\'s request, as text', () => {
   assert.deepEqual(applyProfile(graph, profile, {model}).request.options, stored, 'the scene fixture was laid out with these options');
-  const text = sceneToText(scene, {scale: 14}), path = new URL('golden/state-machine.txt', import.meta.url);
+  const text = sceneToText(scene, {scale: 12}), path = new URL('golden/state-machine.txt', import.meta.url);
   if (process.env.UPDATE_GOLDEN === '1' || !existsSync(path)) writeFileSync(path, text);
   assert.equal(text, readFileSync(path, 'utf8'));
   for (const label of ['Order', 'Processing', 'Capture', 'Draft', 'Ship']) assert.ok(text.includes(label), label);
