@@ -50,6 +50,8 @@ mod deep_tree;
 mod dispatch_framed;
 #[path = "fixed_port_order.rs"]
 mod fixed_port_order;
+#[path = "frame_ports.rs"]
+mod frame_ports;
 #[path = "graph_view_query.rs"]
 mod graph_view_query;
 #[path = "import_order.rs"]

@@ -79,6 +79,12 @@ portJogs?: number,
  */
 cornerPorts?: number,
 /**
+ * Crossings of a container's frame by a route with one end inside it, where the route steps sideways (a segment parallel to
+ * the frame, longer than `FRAME_JOG_TOLERANCE`, between two segments across it) within `FRAME_JOG_REACH` of the frame, on
+ * either side: the frame port and the next port are not on one line (#1099).
+ */
+frameJogs?: number,
+/**
  * Segments of a route whose angle is not a multiple of 45 degrees (#1088): neither horizontal, vertical nor diagonal, within
  * `SLANT_TOLERANCE` units. Set only for a drawing with an octilinear area (`slanted_segments`); the shared measurement
  * leaves it 0, since other drawings are not meant to be octilinear.

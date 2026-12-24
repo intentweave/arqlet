@@ -324,6 +324,11 @@ requests.push(['import object, side nodes by peers', {op: 'import', graph: graph
   options: {sideNodesByPeers: true}}]);
 requests.push(['import bpmn-pools, side nodes by peers', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
   options: {sideNodesByPeers: true}}]);
+// Frame ports (#1099, `orderFramePorts` and `alignFramePorts`): the object and a benchmark input; the same natively and in WASM.
+requests.push(['import object, frame ports', {op: 'import', graph: graph('apps/demo/data/arqlet-object.json'), limit: 100,
+  options: {orderFramePorts: true, alignFramePorts: true}}]);
+requests.push(['import bpmn-pools, frame ports', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {orderFramePorts: true, alignFramePorts: true}}]);
 // Fixed port order (#1136, `orderByFixedPorts`): a column of sources feeds the declared ports of a box (and of an open container) in another
 // order than their ids, on the west side, and a column of targets leaves the east ports; the drawing must be the same natively and in WASM.
 for (const [side, container] of [['left', false], ['left', true], ['right', false]]) {

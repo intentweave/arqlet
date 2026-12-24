@@ -23,6 +23,10 @@ pub const RUN_GAP: f64 = 8.;
 pub const RUN_LENGTH: f64 = 40.;
 /// A step between the last two parallel segments of a route shorter than this is a jog in front of its port (#1072).
 pub const JOG_LENGTH: f64 = 12.;
+/// A step of a route that crosses a container's frame, parallel to the frame, within this distance of it and longer than
+/// `FRAME_JOG_TOLERANCE`, is a jog at the frame (#1099).
+pub const FRAME_JOG_REACH: f64 = 60.;
+pub const FRAME_JOG_TOLERANCE: f64 = 2.;
 /// The corner radius of a drawn route (`realize::CORNER_RADIUS`), repeated here: the metrics do not depend on the scene's
 /// realization. A port closer than `CORNER_MARGIN` (the radius plus one `PORT_GAP`) to a corner of its side is a corner port
 /// when the side has room for all its ports away from the corners (#1094).
@@ -175,6 +179,11 @@ pub struct Metrics {
     /// from the corners (#1094). Ends naming the same explicit port or bundle count once.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub corner_ports: usize,
+    /// Crossings of a container's frame by a route with one end inside it, where the route steps sideways (a segment parallel to
+    /// the frame, longer than `FRAME_JOG_TOLERANCE`, between two segments across it) within `FRAME_JOG_REACH` of the frame, on
+    /// either side: the frame port and the next port are not on one line (#1099).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub frame_jogs: usize,
     /// Segments of a route whose angle is not a multiple of 45 degrees (#1088): neither horizontal, vertical nor diagonal, within
     /// `SLANT_TOLERANCE` units. Set only for a drawing with an octilinear area (`slanted_segments`); the shared measurement
     /// leaves it 0, since other drawings are not meant to be octilinear.
@@ -417,6 +426,7 @@ fn measure_variants_inner<const EXHAUSTIVE: bool, const COUNT: bool, const LEGAC
     m.near_parallel_runs = near_parallel_runs(drawing, &routes);
     m.port_jogs = routes.iter().map(port_jogs).sum();
     m.corner_ports = corner_ports(&routes, &rects);
+    m.frame_jogs = frame_jogs(&routes, &containers, &parents);
 
     let bend_counts: Vec<f64> = routes.iter().map(|r| r.bends as f64).collect();
     let lengths: Vec<f64> = routes.iter().map(|r| r.length).collect();
@@ -1339,6 +1349,74 @@ fn near_parallel_runs(drawing: &Drawing, routes: &[Route]) -> usize {
     count
 }
 
+/// Jogs at the frame (#1099, `Metrics::frame_jogs`): for every container with exactly one end of the route inside it (below it, not
+/// the container itself), every segment of the route that crosses the frame at a right angle, with a step on either side of it.
+fn frame_jogs(
+    routes: &[Route],
+    containers: &[&(&DrawNode, Rect)],
+    parents: &BTreeMap<&str, Option<&str>>,
+) -> usize {
+    let mut count = 0;
+    for route in routes {
+        let (s, t) = (route.edge.source.as_str(), route.edge.target.as_str());
+        for (c, r) in containers {
+            let id = c.id.as_str();
+            if is_ancestor(parents, id, s) == is_ancestor(parents, id, t) || s == id || t == id {
+                continue;
+            }
+            let n = route.segs.len();
+            for (k, (a, b)) in route.segs.iter().enumerate() {
+                // The side lines of the frame, and for each the axis of the segment that crosses it.
+                let (horizontal, vertical) = ((b.y - a.y).abs() < EPS, (b.x - a.x).abs() < EPS);
+                let crossing = |line: f64, from: f64, to: f64| {
+                    (from - line) * (to - line) < 0.
+                        || ((from - line).abs() < EPS) != ((to - line).abs() < EPS)
+                };
+                // Distance of the frame's line to a step segment `j`, when it is a step between `k` and `j + 1` or `j - 1`.
+                let lines: Vec<(f64, f64)> =
+                    if horizontal && !vertical && a.y > r.y0 - EPS && a.y < r.y1 + EPS {
+                        [r.x0, r.x1]
+                            .iter()
+                            .filter(|&&x| crossing(x, a.x, b.x))
+                            .map(|&x| (x, 0.))
+                            .collect()
+                    } else if vertical && !horizontal && a.x > r.x0 - EPS && a.x < r.x1 + EPS {
+                        [r.y0, r.y1]
+                            .iter()
+                            .filter(|&&y| crossing(y, a.y, b.y))
+                            .map(|&y| (y, 1.))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                for (line, axis) in lines {
+                    let along = |p: &Point| if axis == 0. { p.x } else { p.y };
+                    let across = |p: &Point| if axis == 0. { p.y } else { p.x };
+                    let step = |j: Option<usize>, beyond: Option<usize>| {
+                        let (Some(j), Some(beyond)) = (j, beyond) else {
+                            return false;
+                        };
+                        let (p, q) = &route.segs[j];
+                        let (u, v) = &route.segs[beyond];
+                        // A step: constant along the crossing axis, a real move across, with both its neighbours on that axis.
+                        (along(p) - along(q)).abs() < EPS
+                            && (across(p) - across(q)).abs() > FRAME_JOG_TOLERANCE
+                            && (across(u) - across(v)).abs() < EPS
+                            && (along(u) - along(v)).abs() > EPS
+                            && (along(p) - line).abs() <= FRAME_JOG_REACH
+                    };
+                    let before = k.checked_sub(1);
+                    let after = (k + 1 < n).then_some(k + 1);
+                    let jog =
+                        step(before, k.checked_sub(2)) || step(after, (k + 2 < n).then_some(k + 2));
+                    count += jog as usize;
+                }
+            }
+        }
+    }
+    count
+}
+
 /// Segments of the routes of a drawing whose angle is not a multiple of 45 degrees (#1088, `Metrics::slanted_segments`).
 pub fn slanted_segments(drawing: &Drawing) -> usize {
     let slanted = |a: &Point, b: &Point| {
@@ -1794,6 +1872,53 @@ mod tests {
             self.nodes = named(ids);
             self
         }
+    }
+
+    #[test]
+    fn steps_at_a_container_frame_are_counted() {
+        // A container `g` (x 100..300, y 0..200) with two leaves; both routes come from `o` at the left and cross its left frame.
+        // `e1` steps 10 units sideways 20 inside the frame, `e2` runs straight; `e3` steps far inside (beyond the reach) and
+        // `e4` steps outside the frame, within the reach.
+        let mut g = node_sized("g", 100., 0., 200.);
+        g.container = true;
+        let leaf = |id: &str, y: f64| {
+            let mut n = node_sized(id, 200., y, 20.);
+            n.parent_id = Some("g".into());
+            n
+        };
+        let m = measure(&drawing(
+            vec![
+                node_sized("o", 0., 0., 20.),
+                g,
+                leaf("a", 40.),
+                leaf("b", 100.),
+                leaf("c", 140.),
+                leaf("d", 170.),
+            ],
+            vec![
+                edge(
+                    "e1",
+                    "o",
+                    "a",
+                    vec![p(20., 5.), p(120., 5.), p(120., 50.), p(200., 50.)],
+                ),
+                edge("e2", "o", "b", vec![p(20., 10.), p(200., 110.)]),
+                edge(
+                    "e3",
+                    "o",
+                    "c",
+                    vec![p(20., 15.), p(190., 15.), p(190., 150.), p(200., 150.)],
+                ),
+                edge(
+                    "e4",
+                    "o",
+                    "d",
+                    vec![p(20., 18.), p(80., 18.), p(80., 180.), p(200., 180.)],
+                ),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(m.frame_jogs, 2, "e1 inside, e4 outside");
     }
 
     #[test]
