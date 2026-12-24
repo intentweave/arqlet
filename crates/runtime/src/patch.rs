@@ -29,8 +29,12 @@ pub(crate) fn refuse_next_in_place_after_edit() {
 }
 
 /// Whether nothing but the snapshot holds its source graph and structure (`fast::unshared`).
-pub(crate) fn unshared(snapshot: &arqlet_model::Snapshot, cache_holds: usize) -> bool {
-    fast::unshared(snapshot, cache_holds)
+pub(crate) fn unshared(
+    snapshot: &arqlet_model::Snapshot,
+    cache_holds: usize,
+    own_weak: usize,
+) -> bool {
+    fast::unshared(snapshot, cache_holds, own_weak)
 }
 
 /// Tests: how many patches this thread has made in place on a bounded view so far (`bounded::apply`).

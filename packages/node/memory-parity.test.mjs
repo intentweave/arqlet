@@ -66,3 +66,36 @@ test('memory after deferred writes: the default (copy) session says it holds the
   assert.deepEqual(mine.nodes, other.nodes);
   assert.deepEqual(mine.pendingPatches, other.pendingPatches);
 });
+
+// #528: reads (`details`, `intent`, `payload`, `content`) before a deferred write. The reads leave the content's id tables and its
+// count of unknown ids holding the source graph by a `Weak`; the module's store asked whether the writer was unshared before the
+// write let go of them, so it copied where layout-command wrote in place.
+const readsThenWrites = [
+  {op: 'import', graph: {
+    nodes: ['ra', 'rb', 'rc'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
+    edges: [{id: 're1', kind: 'calls', source: 'ra', target: 'rb'}, {id: 're2', kind: 'calls', source: 'rb', target: 'rc'}],
+  }, limit: 100, scene: false, options: {levelOfDetail: {depth: 1}}},
+  {op: 'patch', layout: 'now', scene: false, patch: {nodes: [{id: 'rwarm', kind: 'fn', label: 'warm', parentId: 'ra'}]}},
+  {op: 'details', nodeId: 'ra'},
+  {op: 'intent', set: {nodes: {ra: {role: 'entry'}}}},
+  {op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: 'rn0', kind: 'fn', label: 'n0', parentId: 'rb'}]}},
+  {op: 'payload', set: {nodes: {rb: {owner: 'bob'}}}},
+  {op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: 'rn1', kind: 'fn', label: 'n1', parentId: 'ra'}]}},
+  {op: 'content', nodeId: 'rb'},
+  {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rn0']}},
+];
+
+test('memory after reads between deferred writes: an inPlace session writes in place as layout-command does', {skip}, async () => {
+  const run = await loadEngine({engine: 'native'});
+  const session = await run.openSession({writes: 'inPlace'});
+  let mine;
+  try {
+    for (const request of readsThenWrites) await session.run(request);
+    mine = await session.run({op: 'memory'});
+  } finally {
+    await session.close();
+  }
+  const lines = [{session: 'open'}, ...readsThenWrites.map(request => ({session: 1, request})), {session: 1, request: {op: 'memory'}}];
+  const out = execFileSync(command, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30});
+  assert.deepEqual(portable(mine), JSON.parse(out.toString().trim().split('\n').at(-1)));
+});
