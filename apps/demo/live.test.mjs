@@ -6,7 +6,7 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {pathToFileURL} from 'node:url';
-import {parseFlowchart, writeFlowchart} from './flowchart.js';
+import {parseFlowchart, writeFlowchart} from '../../packages/mermaid/flowchart.js';
 import {diffGraphs, createLiveView, effectiveGraph, measureText} from './live.js';
 import {EXAMPLES, CYPHER_EXAMPLE} from './examples.js';
 import {loadEngine} from '../../packages/engine-client/engine.js';

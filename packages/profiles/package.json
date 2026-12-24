@@ -2,7 +2,7 @@
   "name": "@arqlet/profiles",
   "version": "0.20.0",
   "private": true,
-  "description": "Notation profiles (ADR 0061): data that turns a graph of a known kind into the import request and the style sheet for it. Profiles: `state-machine`, `call-graph`, `rule-dependencies`, `cause-effect`. No engine code, no dependencies. Provisional, unpublished.",
+  "description": "Notation profiles (ADR 0061): data that turns a graph of a known kind into the import request and the style sheet for it. Profiles: `state-machine`, `call-graph`, `rule-dependencies`, `cause-effect`, `flowchart`. No engine code, no dependencies. Provisional, unpublished.",
   "license": "(MIT OR Apache-2.0)",
   "author": "Benjamin Becker",
   "type": "module",
@@ -13,7 +13,8 @@
     "./state-machine.json": "./profiles/state-machine.json",
     "./call-graph.json": "./profiles/call-graph.json",
     "./rule-dependencies.json": "./profiles/rule-dependencies.json",
-    "./cause-effect.json": "./profiles/cause-effect.json"
+    "./cause-effect.json": "./profiles/cause-effect.json",
+    "./flowchart.json": "./profiles/flowchart.json"
   },
   "files": ["index.js", "index.d.ts", "profile.js", "profile.d.ts", "supported.js", "profiles", "README.md"],
   "scripts": {"test": "node --test"}

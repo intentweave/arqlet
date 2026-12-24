@@ -260,6 +260,8 @@ jobs:
       - run: pnpm --filter @arqlet/playground run typecheck
       # Notation profiles (ADR 0061): the format, the shipped profiles against the viewer's presets and derivations, golden picture.
       - run: node --test packages/profiles/index.test.mjs packages/profiles/profile.test.mjs
+      # The Mermaid format adapter (#1183), through the profiles and the engine.
+      - run: node --test packages/mermaid/index.test.mjs packages/mermaid/flowchart.test.mjs
       # The hand-written declarations of the published npm packages.
       - run: pnpm --filter arqlet run typecheck
       - run: pnpm --filter arqlet-react-flow-example run build
