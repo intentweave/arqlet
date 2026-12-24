@@ -319,7 +319,8 @@ impl<T: Shareable> SharedVec<T> {
     /// that shares what the entries own with the blocks: O(entries) header copies, nothing behind the headers is copied.
     pub fn linked(blocks: Vec<Arc<Vec<T>>>, skip: &[usize]) -> Self {
         let total: usize = blocks.iter().map(|b| b.len()).sum();
-        let mut items = Vec::with_capacity(total - skip.len());
+        // Never dropped as entries, not by a panic below either.
+        let mut items = ManuallyDrop::new(Vec::with_capacity(total.saturating_sub(skip.len())));
         let mut skip = skip.iter().copied().peekable();
         let mut at = 0;
         for block in &blocks {
@@ -335,11 +336,7 @@ impl<T: Shareable> SharedVec<T> {
         }
         let stale = total - items.len();
         let keep = blocks.into_iter().map(|b| b as Arc<dyn Owner>).collect();
-        SharedVec(Repr::Linked(Arc::new(Linked {
-            items: ManuallyDrop::new(items),
-            keep,
-            stale,
-        })))
+        SharedVec(Repr::Linked(Arc::new(Linked { items, keep, stale })))
     }
 
     /// Puts the given entries at their positions (each in range). A list others hold is not copied behind its entry headers:
@@ -357,12 +354,13 @@ impl<T: Shareable> SharedVec<T> {
         };
         let (positions, values): (Vec<usize>, Vec<T>) = changes.into_iter().unzip();
         let values = Arc::new(values);
+        // Kept before a header reads them: a panic on a position out of range must not free what a header points to.
+        list.keep.push(values.clone());
         for (at, value) in positions.into_iter().zip(values.iter()) {
             // SAFETY: `value` stays in `keep`. The header overwritten is not dropped: what it read is owned by `keep`.
             unsafe { std::ptr::write(&mut list.items[at], std::ptr::read(value)) };
         }
         list.stale += values.len();
-        list.keep.push(values);
     }
 
     /// Removes the entries marked in `gone` (by position; shorter than the list means the rest stays), keeping the order. A list
@@ -402,9 +400,9 @@ impl<T: Shareable> SharedVec<T> {
             return;
         };
         let block = Arc::new(items);
+        list.keep.push(block.clone());
         // SAFETY: the block stays in `keep`.
         unsafe { copy_headers(&mut list.items, &block) };
-        list.keep.push(block);
     }
 
     /// This list as a linked list of its own to edit, sharing what the entries own with the list it was. `None` where a plain
@@ -739,5 +737,16 @@ mod tests {
         next[4].push('!');
         assert_eq!((next[4].as_str(), other[4].as_str()), ("4!", "4"));
         assert_ne!(next[5].as_ptr(), other[5].as_ptr());
+    }
+
+    #[test]
+    fn a_change_out_of_range_panics_and_leaves_the_lists_readable() {
+        let held: SharedVec<String> = vec!["a".to_string(), "b".to_string()].into();
+        let mut next = held.clone();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            next.replace_shared(vec![(0, "x".into()), (9, "y".into())])
+        }));
+        assert!(done.is_err());
+        assert_eq!((next[0].as_str(), held[0].as_str()), ("x", "a"));
     }
 }
