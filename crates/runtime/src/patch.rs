@@ -386,7 +386,8 @@ pub(crate) struct Gone {
     pub edges: Vec<usize>,
 }
 
-/// Provisional (#528): `stage_in_place` for a patch that removes and adds or changes (`fast::Detached::mixed`).
+/// Provisional (#528): `stage_in_place` for a patch that removes and adds or changes, or changes edges or memberships
+/// (`fast::Detached::mixed`).
 fn stage_mixed_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(Staged, Gone)> {
     let detached = fast::Detached::take(snapshot)?;
     let omitted_before = snapshot.omitted_unresolved_edges;
@@ -422,8 +423,8 @@ fn stage_mixed_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(
         nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
         nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
         nodes_moved: Vec::new(),
-        edges_re_ended: Vec::new(),
-        edges_changed: Vec::new(),
+        edges_re_ended: mixed.edges_re_ended,
+        edges_changed: patch.change_edges.iter().map(|c| c.id.clone()).collect(),
         delta: None,
     };
     Some((
