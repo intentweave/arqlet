@@ -260,8 +260,8 @@ jobs:
       - run: node --test --test-concurrency=1 tests/e2e/*.test.mjs
       - run: pnpm --filter @arqlet/contracts run typecheck
       - run: pnpm --filter @arqlet/playground run typecheck
-      # Notation profiles (ADR 0061): the profile `state-machine` against the viewer's hand-written derivation, golden picture.
-      - run: node --test packages/profiles/index.test.mjs
+      # Notation profiles (ADR 0061): the format, the shipped profiles against the viewer's presets and derivations, golden picture.
+      - run: node --test packages/profiles/index.test.mjs packages/profiles/profile.test.mjs
       # The hand-written declarations of the published npm packages.
       - run: pnpm --filter arqlet run typecheck
       - run: pnpm --filter arqlet-react-flow-example run build
