@@ -1038,6 +1038,10 @@ fn file_import(file: &str) {
     let bytes = std::fs::read(file).unwrap();
     let limit: usize = std::env::var("LIMIT").map_or(1000, |l| l.parse().unwrap());
     let mut head = json!({"op": "import", "bytes": true, "limit": limit, "scene": false, "layout": "defer", "graphForm": "compact"});
+    // #839: `FLAT=1` imports the file into a flat session (no `graphForm`).
+    if std::env::var_os("FLAT").is_some() {
+        head.as_object_mut().unwrap().remove("graphForm");
+    }
     if std::env::var_os("IMPORT_FLAT_PATH").is_some() {
         head["options"] = json!({});
     }
