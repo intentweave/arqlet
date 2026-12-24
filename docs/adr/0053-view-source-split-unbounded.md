@@ -179,3 +179,17 @@ What this does not cover, and what is next, in the order of measured cost:
 4. **The layout itself** (61 to 64 ms in the harness, the same in place) is the larger part of a `now` write now; it is the subject of the issues on the local layout, not of this ADR.
 
 **Acceptance (slice 7, this amendment).** `copy` equals `inPlace` for random write streams (`copy_writes.rs`, with cycles, self-loops, parallel edges, moves, removals, both layout modes, with and without communities); the harness answers are byte-identical before and after (`HASH=1`); instructions before and after in `benchmarks/results/now-writes-chunks-20261215.md`; the default fingerprints are unchanged.
+
+## Amendment 2026-12-24: changed entries share their strings (#580, #550)
+
+Provisional. The two flat lists were still copied string by string when the flat form was made again (`materialise_chunks`), and on the `copy` path for every change by index and every removal: about 2.3 million allocations for 180,000 nodes and 400,000 edges. Layout keeps reading `&[Node]` and `&[Edge]`, so the entry headers have to be contiguous. What need not be copied is what they own.
+
+**Options.**
+
+- *Shared string types* (`Arc<str>` in `Node` and `Edge`): a clone of a list becomes reference counts. It changes the public fields of a published model crate and most of the code that reads them, and the counts are still touched per string. Rejected.
+- *Layout over chunks*: rejected above.
+- *A list of header copies* (chosen): `SharedVec` gets a third form, `Linked`. The headers are a contiguous array of bitwise copies; a list of blocks (`Arc`s) keeps the values they were copied from alive and unchanged. The chunks of a `SourceGraph` are such blocks, so making the flat form copies headers only. A change by index or a removal on a list another revision holds copies the headers and adds a block with the new values. Nothing refers to an earlier list, only to blocks, so revisions do not form a chain. Measured: `benchmarks/results/write-copy-shared-580-20261224.md`.
+
+**Rules.** Blocks are never written. Only types without interior mutability may be linked (`unsafe trait Shareable`: `Node`, `Edge`, `String`). `Deref` gives `&Vec<T>` as before; any other write (`DerefMut`, `into_vec`) takes a full copy of its own, which is what a shared list did before. The explicit `replace_shared`, `remove_marked` and `append` keep the sharing. A list is copied as a whole when it has 256 blocks or when more than an eighth of its length is owned by blocks and no longer read, so the retained garbage is bounded.
+
+**Cost.** A linked list keeps the blocks it grew from, so beside its own headers there is up to one older header array per list even after the earlier revision is gone (at 180,000 nodes and 400,000 edges the peak footprint of the measured stream rose by 75 MB, 10 %). The session's byte count does not include those arrays.

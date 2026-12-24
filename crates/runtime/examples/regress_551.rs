@@ -45,6 +45,32 @@ use serde_json::{json, Value};
 use std::fmt::Write;
 use std::time::Instant;
 
+/// Bytes asked of the allocator since the start (a `realloc` counts its new size): what a call copies and builds.
+struct Counting;
+static ALLOCATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn count(bytes: usize) {
+    ALLOCATED.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+}
+// SAFETY: every call is passed to the system allocator unchanged.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        count(l.size());
+        std::alloc::System.alloc(l)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        std::alloc::System.dealloc(p, l)
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new: usize) -> *mut u8 {
+        count(new);
+        std::alloc::System.realloc(p, l, new)
+    }
+}
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+fn allocated() -> u64 {
+    ALLOCATED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(target_os = "macos")]
 fn instructions() -> Option<u64> {
     extern "C" {
@@ -251,10 +277,14 @@ fn measure_after(name: &str, reps: usize, mut f: impl FnMut(usize, &mut dyn FnMu
     let _ = arqlet_runtime::patch::phases::take();
     let mut ins = Vec::new();
     let mut cpu = Vec::new();
+    let mut bytes = Vec::new();
     for r in 0..reps {
-        let mut began: Option<(Option<u64>, Option<f64>)> = None;
-        f(r, &mut || began = Some((instructions(), thread_cpu_ms())));
-        let (a, c) = began.expect("start() called");
+        let mut began: Option<(Option<u64>, Option<f64>, u64)> = None;
+        f(r, &mut || {
+            began = Some((instructions(), thread_cpu_ms(), allocated()))
+        });
+        let (a, c, m) = began.expect("start() called");
+        bytes.push((allocated() - m) / 1_000_000);
         if let (Some(c), Some(d)) = (c, thread_cpu_ms()) {
             cpu.push(d - c);
         }
@@ -276,9 +306,10 @@ fn measure_after(name: &str, reps: usize, mut f: impl FnMut(usize, &mut dyn FnMu
     }
     ins.sort();
     cpu.sort_by(|x, y| x.partial_cmp(y).unwrap());
+    bytes.sort();
     println!(
         "{}",
-        json!({"op": name, "reps": reps, "p50MInstr": ins.get(ins.len() / 2),
+        json!({"op": name, "reps": reps, "p50MInstr": ins.get(ins.len() / 2), "p50AllocMB": bytes.get(bytes.len() / 2),
             "p50ThreadCpuMs": cpu.get(cpu.len() / 2).map(|c| (c * 10.).round() / 10.), "load": load()})
     );
 }

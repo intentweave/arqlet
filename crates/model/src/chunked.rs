@@ -385,6 +385,15 @@ impl<T: Clone, const K: usize> ChunkedVec<T, K> {
         out
     }
 
+    /// The live entries as one list that shares what they own with the chunks (`SharedVec::linked`): a copy of the entry headers,
+    /// not of the strings behind them.
+    pub fn to_shared(&self) -> crate::SharedVec<T>
+    where
+        T: crate::Shareable,
+    {
+        crate::SharedVec::linked(self.spine.as_ref().clone(), &self.dead_positions())
+    }
+
     /// Drops the tombstones: the live entries move down and are numbered from 0 (the chunks before the first dead position stay
     /// as they are, shared). O(entries behind the first dead position). Returns the dead positions it removed, ascending.
     pub fn compact(&mut self) -> Vec<usize> {
