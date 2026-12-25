@@ -42,10 +42,10 @@ use arqlet_model::{Edge, Graph, GraphPatch, GraphRead, GraphRef, Node, Snapshot}
 use serde_json::{json, Value};
 
 /// The index entry of a node or an edge (id tables, `GraphIndex`).
-const INDEX: u64 = 32;
-const BOX_FIXED: u64 = 80;
-const ROUTE_FIXED: u64 = 64;
-const POINT: u64 = 16;
+pub(crate) const INDEX: u64 = 32;
+pub(crate) const BOX_FIXED: u64 = 80;
+pub(crate) const ROUTE_FIXED: u64 = 64;
+pub(crate) const POINT: u64 = 16;
 const PORT_FIXED: u64 = 64;
 const EDGE_PORT_FIXED: u64 = 48;
 const BUS_FIXED: u64 = 64;
@@ -60,7 +60,7 @@ fn opt(s: &Option<String>) -> u64 {
 }
 
 /// The ports, edge ports, buses and memberships of a graph (the lists a chunked graph keeps beside its nodes and edges).
-fn rest_model(g: &Graph) -> u64 {
+pub(crate) fn rest_model(g: &Graph) -> u64 {
     let ports: u64 = g
         .ports
         .iter()

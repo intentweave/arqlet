@@ -43,6 +43,7 @@ pub(crate) mod join;
 mod lens_parents;
 mod lens_query;
 mod lens_render;
+mod lens_share;
 mod lens_state;
 pub(crate) mod lookup;
 pub mod memory;
