@@ -200,6 +200,11 @@ pub struct Row {
     /// from a request: the ids of the rows it stands for. A port bound to one of them sits on the header.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stands_for: Vec<String>,
+    /// Provisional (#1153): the node the row's member refers to (its type, when that is a box of its own): `liftRow` draws an
+    /// edge from the row to it. The layout does not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub target: Option<String>,
 }
 
 /// Provisional (#1150): the id of the header row of a folded compartment.
@@ -2068,6 +2073,7 @@ pub fn fold_rows(rows: &[Row], folded: &BTreeSet<String>) -> Vec<Row> {
                         height: row.height,
                         compartment: Some(name.to_string()),
                         stands_for: vec![row.id.clone()],
+                        target: None,
                     });
                 }
             }
@@ -4207,6 +4213,11 @@ pub struct LayoutOptions {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub continue_local_patch: bool,
+    /// Provisional (#1153): an internal flag of `liftRow` and `dropRow`, never set by a request or serialized: the in-place
+    /// patch may continue a drawing whose graph declares ports (the lifted edge starts at a row's port).
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub patch_with_ports: bool,
     /// Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
     /// hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
     /// to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -5044,6 +5055,7 @@ impl Default for LayoutOptions {
             continue_patch: false,
             continue_toggle: false,
             continue_local_patch: false,
+            patch_with_ports: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
             directed_repair: false,

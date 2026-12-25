@@ -230,6 +230,9 @@ fn refusal(op: &str) -> Option<&'static str> {
         "add" => {
             "adds a node to a view's own snapshot, which would leave the source's graph: add nodes with a patch to the source"
         }
+        "liftRow" | "dropRow" => {
+            "adds or removes an edge in a view's own snapshot, which would leave the source's graph: run it on the source"
+        }
         "import" | "load" | "keep" | "recall" => {
             "is not for a view: a view is opened on a source, and its state is its edits"
         }
