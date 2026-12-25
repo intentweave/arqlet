@@ -1269,7 +1269,15 @@ impl EngineSession {
             Some((k, bytes)) if k == key => bytes,
             _ => self.model_session(),
         };
-        session + self.batch.as_ref().map_or(0, |b| b.bytes) + self.overlay.bytes()
+        session + self.model_beside()
+    }
+
+    /// The part of the model beside the snapshot and the content: the open batch, the overlay and (#1233) the scene kept for
+    /// `sceneDifference`.
+    fn model_beside(&self) -> u64 {
+        self.batch.as_ref().map_or(0, |b| b.bytes)
+            + self.overlay.bytes()
+            + self.scene_held.as_ref().map_or(0, |h| h.model_bytes())
     }
 
     fn cap_backup(&mut self, op: &str) -> Backup {
@@ -1373,7 +1381,7 @@ impl EngineSession {
             return answer;
         }
         let session = self.model_session();
-        let after = session + self.batch.as_ref().map_or(0, |b| b.bytes) + self.overlay.bytes();
+        let after = session + self.model_beside();
         // A session that is over its cap already (by a request that is not held to it) may shrink: only a request that makes
         // it larger than it was, and than the cap, is refused.
         if after > cap && after > held {
@@ -5292,6 +5300,19 @@ impl EngineSession {
             let mut later = v.clone();
             later["expectedLayoutVersion"] = Value::Null;
             return match self.answer(&later) {
+                // Provisional (#1233): a kept scene the cap refuses is a refusal like any other: the layout is undone. (The
+                // first layout of a deferred import has nothing to undo and stays, as after any refused request, #350.)
+                Ok(mut refusal)
+                    if v["op"] == "sceneDifference" && refusal["error"] == "tooLarge" =>
+                {
+                    if let Some((snapshot, pending)) = undo {
+                        self.snapshot.set(snapshot);
+                        self.pending = Some(pending);
+                        self.columns = None;
+                        refusal["held"] = json!(self.model_total());
+                    }
+                    Ok(refusal)
+                }
                 Ok(mut answer) => {
                     // An answer that is not a state (`find`, `keep`, …) says that a layout was made and what the state is
                     // now, for a host that tracks it; a state answer (`toggle`) carries the state itself.
@@ -5703,6 +5724,15 @@ impl EngineSession {
                 let scene = self.scene_value()?;
                 let base = v.get("from").and(self.scene_held.as_ref());
                 let (answer, held) = crate::scene_difference::answer(base, scene);
+                // #1233: the kept scene is held to the byte cap; refused, the one held before stays.
+                if let Some(cap) = self.max_bytes {
+                    let total = self.model_total();
+                    let before = self.scene_held.as_ref().map_or(0, |h| h.model_bytes());
+                    let bytes = total - before + held.model_bytes();
+                    if bytes > cap && bytes > total {
+                        return Ok(crate::cap::refusal(bytes, cap, total));
+                    }
+                }
                 self.scene_held = Some(held);
                 // It reads the graph only, but the session now holds more.
                 self.weight_rest.set(None);

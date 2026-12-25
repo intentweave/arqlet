@@ -25,11 +25,17 @@ export interface SceneDifference {
   unset?: string[];
 }
 
-/** The answer of `sceneDifference`: the whole scene, or the difference from the version the request named (`from`). */
+/**
+ * The answer of `sceneDifference`: the whole scene (asked without `from`), the difference from the version the request named
+ * (`from`), or the whole scene in its place when the difference would be at least as large (`reason`). In a session with
+ * `maxBytes`, `tooLarge` when the scene it would keep does not fit; nothing changes then.
+ */
 export type SceneDifferenceAnswer =
   | {ok: true; to: SceneVersion; scene: Scene}
+  | {ok: true; from: SceneVersion; to: SceneVersion; scene: Scene; reason: 'differenceNotSmaller'}
   | {ok: true; from: SceneVersion; to: SceneVersion; difference: SceneDifference}
-  | {ok: false; error: string; reason?: 'otherVersion'; held?: SceneVersion};
+  | {ok: false; error: string; reason?: 'otherVersion'; held?: SceneVersion}
+  | {ok: false; error: 'tooLarge'; bytes: number; cap: number; held: number};
 
 /** A scene a render-only client holds, with its version. */
 export interface HeldScene {

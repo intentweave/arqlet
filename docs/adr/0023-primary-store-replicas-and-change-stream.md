@@ -614,6 +614,16 @@ generic object per element before the values reach the column store of #304. Eac
   renumbers columns that did not change. A client that draws from columns makes them of the applied scene
   (`columnsOfScene`), which gives the same columns as the whole scene (tested).
 - Not built: an edit that answers its difference directly (an edit with `scene: false`, then `sceneDifference`, takes two
-  messages), display `fields`, and a byte cap on the kept scene (it counts in the session's estimate, but a capped
-  session does not refuse the request).
+  messages) and display `fields`.
+- **The whole scene when the difference is not shorter (#1233, 2026-12-25).** When the text of the difference would be at
+  least as long as the scene's, the answer is `{from, to, scene, reason: "differenceNotSmaller"}`. The choice is by length
+  alone, so it is the same on every platform. The scene's length is the sum of the texts made for the version anyway; the
+  difference is written into a counter that keeps nothing and stops at that length. `from` stays in the answer so that
+  `applySceneDifference` refuses a late answer as it does a late difference; the next request names `to`, as always.
+- **The kept scene counts in the byte cap (#1233).** In `crate::cap`'s model: 48 bytes, key and text per element of the
+  compared lists, name and text per other field. A request whose kept scene would take a capped session over `maxBytes`,
+  and make it larger than it was, is refused as `{error: "tooLarge", bytes, cap, held}`; the scene held before stays, and
+  a layout deferred until this request is not made. Refusing was chosen over answering without keeping: every other request
+  that would grow the session past its cap answers `tooLarge` (ADR 0045 6.1), and an answer that keeps nothing would only
+  fail later, as `otherVersion` on the next request. The host can ask `scene`, release `sceneHeld` or raise the cap.
 

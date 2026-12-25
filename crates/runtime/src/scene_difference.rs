@@ -4,6 +4,8 @@
 //! A version names a scene: `revision`, `layoutVersion` and a digest of the scene's text, since a scene can change while
 //! both numbers stay. An answer is either the whole scene (`{to, scene}`) or the difference from the version the client
 //! holds (`{from, to, difference}`); a `from` that is not the base's version is refused (`reason: "otherVersion"`).
+//! When the difference's text would be at least as long as the scene's, the whole scene is sent in its place and says so
+//! (`{from, to, scene, reason: "differenceNotSmaller"}`, #1233): a choice by lengths alone, the same on every platform.
 //!
 //! The lists in [`KEYS`] are compared element by element: `removed` (keys), `added` and `changed` (whole elements) and, when
 //! the new order is not "the old one without the removed, then the added", `order`: `[start, count]` copies a run of the old
@@ -31,7 +33,15 @@ pub(crate) struct Held {
     version: Value,
     lists: BTreeMap<String, Vec<Element>>,
     rest: BTreeMap<String, String>,
+    /// The length of the scene's text.
+    scene_bytes: u64,
+    /// The size of what is kept, in the portable model of `crate::cap`: the keys, names and texts, and [`ELEMENT`] per
+    /// element of a keyed list.
+    model_bytes: u64,
 }
+
+/// The fixed part of a kept element in the model (its two strings' headers).
+const ELEMENT: u64 = 48;
 
 impl Held {
     fn of(scene: &Value) -> Held {
@@ -44,18 +54,27 @@ impl Held {
                 digest = (digest ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
+        // The length of the scene's text, from the texts made here anyway (the names are plain words).
+        let (mut scene_bytes, mut model_bytes) = (1u64, 0u64);
         for (name, value) in scene.as_object().into_iter().flatten() {
             feed(name);
+            // `"name":value` and the comma or the closing brace after it.
+            scene_bytes += name.len() as u64 + 4;
             match elements(name, value) {
                 Some(list) => {
-                    for (_, text) in &list {
+                    scene_bytes += 1 + u64::from(list.is_empty());
+                    for (key, text) in &list {
                         feed(text);
+                        scene_bytes += text.len() as u64 + 1;
+                        model_bytes += ELEMENT + (key.len() + text.len()) as u64;
                     }
                     lists.insert(name.clone(), list);
                 }
                 None => {
                     let text = value.to_string();
                     feed(&text);
+                    scene_bytes += text.len() as u64;
+                    model_bytes += (name.len() + text.len()) as u64;
                     rest.insert(name.clone(), text);
                 }
             }
@@ -65,7 +84,13 @@ impl Held {
                 "digest": format!("{digest:016x}")}),
             lists,
             rest,
+            scene_bytes,
+            model_bytes,
         }
+    }
+
+    pub(crate) fn model_bytes(&self) -> u64 {
+        self.model_bytes
     }
 
     /// The refusal of a request whose `from` is not this scene.
@@ -211,13 +236,41 @@ fn difference(before: &Held, after: &Held, scene: &Value) -> Value {
     difference.into()
 }
 
-/// The answer for `scene`: the difference from `base`, or without one the whole scene; and what to keep of `scene`.
+/// Room for a text: an error once it is used up.
+struct Room(u64);
+
+impl std::io::Write for Room {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len() as u64)
+            .ok_or(std::io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the text of `value` is shorter than `bytes`. Nothing is kept of it and it stops as soon as it is not.
+fn shorter(value: &Value, bytes: u64) -> bool {
+    serde_json::to_writer(Room(bytes.saturating_sub(1)), value).is_ok()
+}
+
+/// The answer for `scene`: the difference from `base` when that is the shorter text, else the whole scene; and what to keep of
+/// `scene`.
 pub(crate) fn answer(base: Option<&Held>, scene: Value) -> (Value, Held) {
     let held = Held::of(&scene);
     let answer = match base {
         Some(base) => {
-            json!({"ok": true, "from": base.version, "to": held.version,
-                "difference": difference(base, &held, &scene)})
+            let difference = difference(base, &held, &scene);
+            if shorter(&difference, held.scene_bytes) {
+                json!({"ok": true, "from": base.version, "to": held.version, "difference": difference})
+            } else {
+                json!({"ok": true, "from": base.version, "to": held.version, "scene": scene,
+                    "reason": "differenceNotSmaller"})
+            }
         }
         None => json!({"ok": true, "to": held.version, "scene": scene}),
     };
@@ -259,14 +312,32 @@ mod tests {
         let after =
             json!({"nodes": [{"id": "c"}, {"id": "d"}, {"id": "a", "x": 1}], "revision": 2});
         let (_, held) = answer(None, before);
-        let (got, held) = answer(Some(&held), after);
+        let next = Held::of(&after);
         assert_eq!(
-            got["difference"],
+            difference(&held, &next, &after),
             json!({"lists": {"nodes": {"removed": ["b"], "added": [{"id": "d"}], "changed": [{"id": "a", "x": 1}],
                 "order": [[2, 1], 1, [0, 1]]}}, "set": {"revision": 2}})
         );
         let twice = json!({"nodes": [{"id": "a"}, {"id": "a"}], "revision": 2});
-        let (got, _) = answer(Some(&held), twice.clone());
-        assert_eq!(got["difference"], json!({"set": {"nodes": twice["nodes"]}}));
+        assert_eq!(
+            difference(&next, &Held::of(&twice), &twice),
+            json!({"set": {"nodes": twice["nodes"]}})
+        );
+    }
+
+    #[test]
+    fn the_whole_scene_is_sent_when_the_difference_is_not_shorter() {
+        let scene =
+            json!({"nodes": [{"id": "a"}], "routes": [], "revision": 1, "a": {"b": [1.5, "\n"]}});
+        let held = Held::of(&scene);
+        assert_eq!(held.scene_bytes, scene.to_string().len() as u64);
+        let text = scene.to_string().len() as u64;
+        assert!(!shorter(&scene, text));
+        assert!(shorter(&scene, text + 1));
+        let after = json!({"nodes": [{"id": "b"}], "routes": [], "revision": 2});
+        let (got, _) = answer(Some(&held), after.clone());
+        assert_eq!(got["reason"], "differenceNotSmaller");
+        assert_eq!(got["scene"], after);
+        assert_eq!(got["from"], held.version);
     }
 }

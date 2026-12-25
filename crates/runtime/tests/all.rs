@@ -453,6 +453,8 @@ mod row_pages;
 mod row_pages_bench;
 #[path = "rows.rs"]
 mod rows;
+#[path = "scene_difference_cap.rs"]
+mod scene_difference_cap;
 #[path = "scene_route_ends.rs"]
 mod scene_route_ends;
 #[path = "scope.rs"]
