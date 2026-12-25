@@ -4476,6 +4476,15 @@ let sceneDifferenceDiffer = 0;
     if (JSON.stringify(held.scene) !== JSON.stringify(ask({op: 'scene'}).scene)) verdict += ` (${edit.op}: not the later scene)`;
   }
   if (ask({op: 'sceneDifference', from: first}).reason !== 'otherVersion') verdict += ' (another version is not refused)';
+  // #1233: the whole scene where the difference would not be shorter (the toggle of the root on this graph), and a byte cap
+  // that the kept scene does not fit (`tooLarge`, the version held before stays).
+  ask({op: 'toggle', nodeId: 'root', scene: false});
+  const whole = ask({op: 'sceneDifference', from: held.version});
+  if (whole.reason !== 'differenceNotSmaller' || !whole.scene) verdict += ' (no whole scene where the difference is not shorter)';
+  held = applySceneDifference(held, whole);
+  ask({op: 'release', parts: ['sceneHeld'], scene: false});
+  ask({op: 'sessionLimit', maxBytes: ask({op: 'sessionLimit'}).bytes + 10});
+  if (ask({op: 'sceneDifference'}).error !== 'tooLarge') verdict += ' (a kept scene over the cap is not refused)';
   wasmText.close(handle);
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})

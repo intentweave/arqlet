@@ -30,15 +30,17 @@ function applyList(name, list, change) {
 
 /**
  * What the client holds after `answer`: `{scene, version}`. A whole answer (`scene`) replaces whatever was held; a
- * difference is applied to `held` (not changed itself; unchanged elements are shared). Throws on a refused answer and on a
- * difference from another version than the one held: a stale difference is never applied.
+ * difference is applied to `held` (not changed itself; unchanged elements are shared). Throws on a refused answer and on an
+ * answer to another version than the one held (a difference, or the whole scene sent in its place, which names `from`):
+ * a stale answer is never applied.
  */
 export function applySceneDifference(held, answer) {
   if (answer?.ok !== true) throw Error(answer?.error ?? 'Not an answer of sceneDifference.');
-  if (answer.scene) return {scene: answer.scene, version: answer.to};
+  if (answer.scene && !answer.from) return {scene: answer.scene, version: answer.to};
   if (!sameVersion(held?.version, answer.from)) {
     throw Error(`The difference is from another version of the scene (${show(answer.from)}) than the one held (${show(held?.version)}); ask for the whole scene.`);
   }
+  if (answer.scene) return {scene: answer.scene, version: answer.to};
   const {lists = {}, set = {}, unset = []} = answer.difference;
   const next = {...held.scene, ...set};
   for (const name of unset) delete next[name];

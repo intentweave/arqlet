@@ -198,10 +198,15 @@ class BackendTest(unittest.TestCase):
         whole=ask({"op":"sceneDifference"})
         self.assertTrue(whole["ok"],whole);self.assertEqual(whole["scene"],ask({"op":"scene"})["scene"])
         self.assertTrue(ask({"op":"toggle","nodeId":"root","scene":False})["ok"])
-        answer=ask({"op":"sceneDifference","from":whole["to"]})
-        self.assertEqual(answer["from"],whole["to"]);self.assertNotIn("scene",answer)
-        kept={n["id"] for n in ask({"op":"scene"})["scene"]["nodes"]}
-        self.assertEqual({n["id"] for n in whole["scene"]["nodes"]}-set(answer["difference"]["lists"]["nodes"]["removed"]),kept)
+        # #1233: a collapse leaves nothing to keep, so the difference is no shorter and the whole scene comes, saying so.
+        collapsed=ask({"op":"sceneDifference","from":whole["to"]})
+        self.assertEqual((collapsed["from"],collapsed["reason"]),(whole["to"],"differenceNotSmaller"))
+        self.assertEqual(collapsed["scene"],ask({"op":"scene"})["scene"])
+        self.assertTrue(ask({"op":"patch","scene":False,"patch":{"changeNodes":[{"id":"root","label":"Renamed"}]}})["ok"])
+        answer=ask({"op":"sceneDifference","from":collapsed["to"]})
+        self.assertEqual(answer["from"],collapsed["to"]);self.assertNotIn("scene",answer)
+        self.assertEqual([n["label"] for n in answer["difference"]["lists"]["nodes"]["changed"]],["Renamed"])
+        whole=collapsed
         refused=ask({"op":"sceneDifference","from":whole["to"]})
         self.assertEqual((refused["ok"],refused["reason"],refused["held"]),(False,"otherVersion",answer["to"]))
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
