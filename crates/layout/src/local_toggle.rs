@@ -2433,6 +2433,28 @@ pub fn append_in_place(
     patch_in_place_with(graph, previous, options, Some(added))
 }
 
+/// Provisional (#749): whether an append of `graph` to `previous` is worth trying, read from two counts: new routes times old
+/// routes. A doomed append costs more than the layout it falls back to: the router draws every new route around the old ones and
+/// the boxes that got a port have their routes built again. The bound lies between two measured sizes
+/// (`benchmarks/results/lens-carry-20261215.md`): 100 persons gives 544 and applies, 300 gives 3168 and declines.
+/// `append_in_place` asks it too; a host asks it before it lays the new boxes out for that call (#1025).
+pub fn append_work_check(graph: &Graph, previous: &Snapshot) -> Result<(), String> {
+    let had: BTreeSet<&str> = previous.graph.edges.iter().map(|e| e.id.as_str()).collect();
+    let fresh = graph
+        .edges
+        .iter()
+        .filter(|e| !had.contains(e.id.as_str()))
+        .count();
+    let work = fresh.saturating_mul(previous.routes.len());
+    if work > APPEND_WORK_LIMIT {
+        return Err(format!(
+            "{fresh} new routes among {} (estimated router work {work} over {APPEND_WORK_LIMIT})",
+            previous.routes.len()
+        ));
+    }
+    Ok(())
+}
+
 /// The row of the new top-level boxes (`append_in_place`): `roots` (id, width, height) beyond the last rank of the area, along
 /// the flow of `orientation`, stacked across it from the start of the old extent. `gap` is the room left for the tracks of the
 /// routes into the row, `across_gap` the room between the boxes of the row.
@@ -2490,22 +2512,7 @@ fn patch_in_place_with(
 ) -> Result<Snapshot, String> {
     in_place_options_apply(graph, previous, options)?;
     if added.is_some() {
-        // A doomed append costs more than the layout it falls back to: the router draws every new route around the old ones and the
-        // boxes that got a port have their routes built again, so the work grows with new routes times old routes. Provisional
-        // bound between two measured sizes (`benchmarks/results/lens-carry-20261215.md`): 100 persons gives 544 and applies, 300 gives 3168 and declines.
-        let had: BTreeSet<&str> = previous.graph.edges.iter().map(|e| e.id.as_str()).collect();
-        let fresh = graph
-            .edges
-            .iter()
-            .filter(|e| !had.contains(e.id.as_str()))
-            .count();
-        let work = fresh.saturating_mul(previous.routes.len());
-        if work > APPEND_WORK_LIMIT {
-            return Err(format!(
-                "{fresh} new routes among {} (estimated router work {work} over {APPEND_WORK_LIMIT})",
-                previous.routes.len()
-            ));
-        }
+        append_work_check(graph, previous)?;
     }
     let known: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
     // The plan of an area that still has children (a container that lost all of them is a box now).
