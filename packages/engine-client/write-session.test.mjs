@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {createEngine} from './wasm-client.js';
 import {createWriteSession} from './write-session.js';
-import {chain, expecting, expectVersion, graph, groups, views} from './write-session-scenario.mjs';
+import {chain, expecting, expectVersion, graph, groups, merged, opening, propertyGroups, views} from './write-session-scenario.mjs';
 
 const shipped = new URL('./arqlet.wasm', import.meta.url);
 const wasm = existsSync(shipped) ? shipped : new URL('../../target/wasm32-unknown-unknown/release/arqlet_wasm.wasm', import.meta.url);
@@ -146,4 +146,128 @@ test('resume with another graph or other views is refused', {skip}, async () => 
   assert.match(wrong.error, /sourceDigest/);
   assert.equal((await writer.resume({...store.last(), views: []}, {source: store.source(3)})).ok, false);
   assert.equal((await writer.apply(groups[3])).ok, false);
+});
+
+// Properties (#1221).
+const propertyStore = () => {
+  const versions = [], sources = new Map(), contents = new Map();
+  const store = async (version, {source, content}) => {
+    sources.set(version.revision, JSON.stringify(await source()));
+    contents.set(version.revision, JSON.stringify(await content()));
+    versions.push(JSON.stringify(version));
+  };
+  return Object.assign(store, {
+    versions,
+    last: () => JSON.parse(versions.at(-1)),
+    source: revision => JSON.parse(sources.get(revision)),
+    content: revision => JSON.parse(contents.get(revision)),
+  });
+};
+
+const withProperties = async (upTo = propertyGroups.length, run = engine) => {
+  const store = propertyStore();
+  const writer = createWriteSession(run, {views, store});
+  const opened = await writer.open(graph, {revision: 0, payload: opening});
+  assert.equal(opened.ok, true, opened.error);
+  for (const group of propertyGroups.slice(0, upTo)) {
+    const answer = await writer.apply(group);
+    assert.equal(answer.ok, true, `${group.revision}: ${answer.error}`);
+  }
+  return {writer, store};
+};
+
+// Per revision, the content and the stateless views (each from its predecessor's snapshot; a group without a patch keeps them).
+const expectedContent = () => propertyGroups.reduce((list, group) => [...list, merged(list.at(-1), group.payload)], [merged({nodes: {}, edges: {}}, opening)]);
+const expectedViews = () => {
+  const whole = chain(engine);
+  let applied = 0;
+  return [whole[0], ...propertyGroups.map(group => whole[group.patch ? ++applied : applied])];
+};
+
+test('a group carries properties: the store gets the change and the content of the version, the views are the stateless ones', {skip}, async () => {
+  const {store} = await withProperties();
+  const content = expectedContent(), drawn = expectedViews();
+  assert.equal(store.versions.length, propertyGroups.length + 1);
+  for (const [i, text] of store.versions.entries()) {
+    const version = JSON.parse(text);
+    expectVersion(engine, version, drawn[i], store.source(i), `version ${i}`);
+    assert.deepEqual(version.payload, i ? propertyGroups[i - 1].payload : opening, `version ${i}: payload`);
+    const {contentRevision, nodes, edges} = store.content(i);
+    assert.deepEqual({nodes, edges}, content[i], `version ${i}: content`);
+    assert.equal(version.contentRevision, contentRevision, `version ${i}: content revision`);
+  }
+});
+
+test('a group of properties only reads and lays out no view', {skip}, async () => {
+  const ops = [];
+  const counted = Object.assign(request => engine(request), {openSession() {
+    const session = engine.openSession();
+    return {...session, run: request => (ops.push(request.op), session.run(request))};
+  }});
+  const {writer, store} = await withProperties(2, counted);
+  ops.length = 0;
+  assert.equal((await writer.apply(propertyGroups[2])).ok, true);
+  // One change, and the reads the store asked for.
+  assert.deepEqual(ops.filter(op => op !== 'export' && op !== 'content'), ['change']);
+  assert.equal(ops.filter(op => op === 'export').length, 1, 'only source()');
+  assert.equal(JSON.stringify(store.last().views), JSON.stringify(JSON.parse(store.versions.at(-2)).views));
+});
+
+test('refused properties store nothing and change neither the views nor the content', {skip}, async () => {
+  const {writer, store} = await withProperties(2);
+  const patch = {nodes: [{id: 'w', kind: 'fn', label: 'w', parentId: 'root'}]};
+  const bad = [
+    {payload: {set: {nodes: {x: {label: 'reserved'}}}}},
+    {patch, payload: {set: {edges: {xy: {weight: 2}}}}},
+    {patch, payload: {set: {nodes: {x: 'not a row'}}}},
+    {patch: {removeNodes: ['nope']}, payload: {set: {nodes: {x: {rank: 9}}}}},
+    {payload: {}},
+  ];
+  for (const group of bad) {
+    const answer = await writer.apply({revision: 99, baseRevision: 2, ...group});
+    assert.deepEqual([answer.ok, answer.refused], [false, true], `${JSON.stringify(group)}: ${answer.error}`);
+  }
+  const stale = await writer.apply({...propertyGroups[2], baseRevision: 1});
+  assert.equal(stale.stale, true);
+  assert.equal((await writer.apply({revision: 3, baseRevision: 2})).ok, false);
+  assert.equal(store.versions.length, 3);
+  for (const group of propertyGroups.slice(2)) assert.equal((await writer.apply(group)).ok, true);
+  const last = propertyGroups.length;
+  expectVersion(engine, store.last(), expectedViews()[last], store.source(last), 'after the refusals');
+  const {nodes, edges} = store.content(last);
+  assert.deepEqual({nodes, edges}, expectedContent()[last]);
+});
+
+test('a group with properties that a later view refuses changes none of the views and not the content', {skip}, async () => {
+  let opened = 0, refuse = false;
+  const picky = Object.assign(request => engine(request), {openSession() {
+    const session = engine.openSession(), mine = opened++;
+    return {...session, run: request => (refuse && mine === 1 && request.op === 'patch' ? {ok: false, error: 'no'} : session.run(request))};
+  }});
+  const {writer, store} = await withProperties(3, picky);
+  refuse = true;
+  const answer = await writer.apply(propertyGroups[3]);
+  assert.deepEqual([answer.ok, answer.refused, answer.view], [false, true, views[1].name]);
+  refuse = false;
+  assert.equal((await writer.apply(propertyGroups[3])).ok, true);
+  expectVersion(engine, store.last(), expectedViews()[4], store.source(4), 'after the refusal');
+  const {nodes, edges} = store.content(4);
+  assert.deepEqual({nodes, edges}, expectedContent()[4]);
+});
+
+test('a restarted writer goes on with the properties; without them or with others it is refused', {skip}, async () => {
+  const whole = await withProperties();
+  const {writer, store} = await withProperties(3);
+  await writer.close();
+  const next = createWriteSession(engine, {views, store});
+  const source = store.source(3);
+  const missing = await next.resume(store.last(), {source});
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /content/);
+  assert.equal((await next.resume(store.last(), {source, content: store.content(2)})).ok, false);
+  const resumed = await next.resume(store.last(), {source, content: store.content(3)});
+  assert.equal(resumed.ok, true, resumed.error);
+  for (const group of propertyGroups.slice(3)) assert.equal((await next.apply(group)).ok, true);
+  assert.deepEqual(store.versions, whole.store.versions);
+  assert.deepEqual(store.content(propertyGroups.length), whole.store.content(propertyGroups.length));
 });
