@@ -193,6 +193,8 @@ pub fn patch_snapshot_in_place(
         || patch.is_empty()
         || patch.omitted_only()
         || property_only_applies(snapshot, patch)
+        // A patch laid out at once builds on the structure only where the copying path does (no ports, no buses).
+        || !builds_on_structure(snapshot)
         || !fast::detachable(snapshot, patch)
     {
         return patch_with(
@@ -422,7 +424,7 @@ fn stage_mixed_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(
             .collect(),
         nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
         nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
-        nodes_moved: Vec::new(),
+        nodes_moved: mixed.nodes_moved,
         edges_re_ended: mixed.edges_re_ended,
         edges_changed: patch.change_edges.iter().map(|c| c.id.clone()).collect(),
         delta: None,
@@ -477,6 +479,29 @@ fn stage_removal_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option
     ))
 }
 
+/// Whether `patch` could break a rule of triangles and polygons (no children; `points` for a polygon only). Only the whole
+/// graph's `validate` judges those, so the paths that edit a graph in place or from the structure leave such a patch to the
+/// whole-graph path. `node`: a node of the graph before the patch.
+pub(crate) fn meets_shape_rules<'a>(
+    patch: &GraphPatch,
+    node: impl Fn(&str) -> Option<&'a arqlet_model::Node>,
+) -> bool {
+    let cornered = |s: NodeShape| matches!(s, NodeShape::Triangle | NodeShape::Polygon);
+    let holds_none = |id: &str| {
+        patch.nodes.iter().any(|n| n.id == id && cornered(n.shape))
+            || node(id).is_some_and(|n| cornered(n.shape))
+    };
+    patch.nodes.iter().any(|n| {
+        n.shape == NodeShape::Polygon
+            || n.points.is_some()
+            || n.parent_id.as_deref().is_some_and(holds_none)
+    }) || patch.change_nodes.iter().any(|c| {
+        c.shape
+            .is_some_and(|s| cornered(s) || node(&c.id).is_some_and(|n| n.points.is_some()))
+            || matches!(&c.parent_id, Some(Some(p)) if holds_none(p))
+    })
+}
+
 /// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the
 /// incremental one against.
 #[cfg(test)]
@@ -493,6 +518,11 @@ pub(crate) fn patch_snapshot_whole(
         patch,
         false,
     )
+}
+
+/// Whether a deferred write in place could keep the structure of this snapshot (ports and buses included, #1220).
+pub(crate) fn editable(snapshot: &Snapshot) -> bool {
+    incremental::editable_base(snapshot).is_some()
 }
 
 /// Whether a patch on this snapshot updates the structure it keeps (#260), so that a session holds it through the patch.

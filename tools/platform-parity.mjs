@@ -1793,10 +1793,10 @@ let foldDiffer = 0;
   const script = [
     {op: 'import', graph: {nodes, edges}, limit: 3000, layout: 'defer', scene: false, options: {levelOfDetail: {depth: 0}}},
     {op: 'layout', scene: false},
-    // (writes the in-place paths of #528 and #1046 decline: a removal and an addition together with a move, which only the
+    // (writes the in-place paths of #528, #1046 and #1220 decline: a move below a node of the same patch, which only the
     // copying path judges; the chunks start after four of these. The in-place paths do not start chunks, and the Node module's
     // sessions write by copy, so a write they take here would leave the Node module and the other hosts with different folds)
-    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`], changeNodes: [{id: `n${201 + t * 10}`, parentId: 'n0'}], nodes: [{id: `z${t}`, kind: 'k1', label: `z${t}`, parentId: 'n0'}]})),
+    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`], changeNodes: [{id: `n${201 + t * 10}`, parentId: `z${t}`}], nodes: [{id: `z${t}`, kind: 'k1', label: `z${t}`, parentId: 'n0'}]})),
     write({nodes: [{id: 'x0', kind: 'k1', label: 'x0', parentId: 'n0'}], edges: [{id: 'xe0', kind: 'uses', source: 'x0', target: 'n7'}]}),
     write({removeNodes: ['n1503', 'n2507'], removeEdges: ['e5', 'e3000']}),
     {op: 'fold', expectedRevision: 0},
