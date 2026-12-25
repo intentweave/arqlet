@@ -106,7 +106,7 @@ test('a host\'s own profile, written outside the package, needs no engine change
 // playground's build) or else the native `layout-command` (`ARQLET_LAYOUT_COMMAND`, or `target/fast`); without either the test is skipped.
 const wasmPath = process.env.LW_WASM ?? new URL('../../apps/playground/generated/arqlet.wasm', import.meta.url).pathname;
 const native = process.env.ARQLET_LAYOUT_COMMAND ?? new URL('../../target/fast/layout-command', import.meta.url).pathname;
-const engine = async () => existsSync(wasmPath) ? (await createEngine(readFileSync(wasmPath))).run : existsSync(native) ? r => JSON.parse(spawnSync(native, {input: JSON.stringify(r), maxBuffer: 1 << 28}).stdout.toString()) : null;
+const engine = async () => existsSync(wasmPath) ? await createEngine(readFileSync(wasmPath)) : existsSync(native) ? r => JSON.parse(spawnSync(native, {input: JSON.stringify(r), maxBuffer: 1 << 28}).stdout.toString()) : null;
 
 test('the profile\'s rows name their compartment, and a list of actions gives a row each', () => {
   const rows = stored.nodeRows;

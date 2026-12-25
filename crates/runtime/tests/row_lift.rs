@@ -245,3 +245,62 @@ fn a_session_gives_the_answers_of_dispatch_and_keeps_its_state_on_a_refusal() {
     assert_eq!(dropped["scene"]["routes"], scene0["routes"]);
     assert_eq!(dropped["scene"]["nodes"], scene0["nodes"]);
 }
+
+/// What a session kept from its reads before a lift must not answer after it: every read is that of a session that loads the
+/// lifted snapshot, and a write after the lift gives the same graph.
+#[test]
+fn a_session_with_warm_reads_answers_as_a_fresh_one_after_a_lift() {
+    let ask = |session: &mut EngineSession, r: &Value| -> Value {
+        serde_json::from_str(&session.run(&r.to_string())).unwrap()
+    };
+    let reads = [
+        json!({"op": "details", "nodeId": "Order"}),
+        json!({"op": "find", "query": "Line"}),
+        json!({"op": "neighbourhood", "nodeId": "Order"}),
+        json!({"op": "trace", "nodeId": "Order", "direction": "both"}),
+        json!({"op": "exportRows", "limit": 1000}),
+        json!({"op": "query", "query": "MATCH (a)-[r]->(b) RETURN a.id, r.id, b.id"}),
+        json!({"op": "digest"}),
+        json!({"op": "scene"}),
+    ];
+    let mut session = EngineSession::default();
+    let first = ask(
+        &mut session,
+        &json!({"op": "import", "graph": graph(), "limit": 40, "options": {"nodeRows": rows()}}),
+    );
+    assert_eq!(first["ok"], true, "{first}");
+    let since = ask(&mut session, &json!({"op": "changesSince", "sequence": 0}));
+    assert_eq!(since["ok"], true, "{since}");
+    let writes = [
+        json!({"op": "liftRow", "nodeId": "Order", "rowId": "lines", "edge": lines()}),
+        json!({"op": "patch", "patch": {"nodes": [{"id": "New", "kind": "class", "label": "New"}],
+            "edges": [{"id": "e9", "kind": "uses", "source": "New", "target": "Order"}]}}),
+        json!({"op": "dropRow", "nodeId": "Order", "rowId": "lines"}),
+        json!({"op": "patch", "patch": {"removeEdges": ["e9"]}}),
+    ];
+    for write in &writes {
+        for read in &reads {
+            ask(&mut session, read);
+        }
+        let done = ask(&mut session, write);
+        assert_eq!(done["ok"], true, "{write} {done}");
+        let answers: Vec<Value> = reads.iter().map(|r| ask(&mut session, r)).collect();
+        let snapshot = ask(&mut session, &json!({"op": "export"}))["snapshot"].clone();
+        let mut fresh = EngineSession::default();
+        let loaded = ask(&mut fresh, &json!({"op": "load", "snapshot": snapshot}));
+        assert_eq!(loaded["ok"], true, "{loaded}");
+        for (read, mine) in reads.iter().zip(&answers) {
+            assert_eq!(mine, &ask(&mut fresh, read), "after {write}: {read}");
+        }
+        if write["op"] == "liftRow" {
+            assert!(
+                answers[4].to_string().contains("has-lines"),
+                "{}",
+                answers[4]
+            );
+        }
+    }
+    // The change log cannot say a lift: a replica from before it is told to take the whole graph again.
+    let since = ask(&mut session, &json!({"op": "changesSince", "sequence": 0}));
+    assert_eq!(since["resync"], true, "{since}");
+}

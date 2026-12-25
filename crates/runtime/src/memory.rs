@@ -4,7 +4,7 @@
 //! against. Pure: no allocator, no host API; an adapter adds what only it knows (the WASM heap and linear memory).
 use arqlet_model::{Graph, GraphIndex, Rect, Route};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
 /// The bytes of a B-tree map of `len` entries of `entry` bytes each, without what the entries point to: Rust's B-tree keeps
@@ -110,6 +110,105 @@ impl Split {
     }
 }
 
+/// Provisional (#1219): what the linked lists of a session's graphs keep beside their own entry headers (`SharedVec::kept_blocks`):
+/// the entry headers of the blocks and the text of the replaced and removed entries in them.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct KeptBlocks {
+    /// Entry headers of the kept blocks, and the room of those blocks.
+    pub nodes: usize,
+    pub node_room: usize,
+    pub edges: usize,
+    pub edge_room: usize,
+    pub text: usize,
+}
+
+impl KeptBlocks {
+    /// The heap bytes, by the room of the blocks.
+    pub fn heap_bytes(&self) -> usize {
+        self.node_room * size_of::<arqlet_model::Node>()
+            + self.edge_room * size_of::<arqlet_model::Edge>()
+            + self.text
+    }
+}
+
+/// The blocks the lists of `graphs` keep, each once. Not counted: a block that is the storage of one of those lists (counted as
+/// that list), and a chunk of `chunks` (counted with the chunked graph).
+pub fn kept_blocks(graphs: &[&Graph], chunks: Option<&arqlet_model::SourceGraph>) -> KeptBlocks {
+    let linked = |g: &&Graph| {
+        g.nodes.kept_blocks().next().is_some() || g.edges.kept_blocks().next().is_some()
+    };
+    let mut kept = KeptBlocks::default();
+    if !graphs.iter().any(linked) {
+        return kept;
+    }
+    let mut seen: BTreeSet<usize> = graphs
+        .iter()
+        .flat_map(|g| [g.nodes.storage_id(), g.edges.storage_id()])
+        .collect();
+    if let Some(c) = chunks {
+        seen.extend(chunk_ids(c));
+    }
+    let mut texts = BTreeSet::new();
+    for g in graphs {
+        let mut new = false;
+        for b in g.nodes.kept_blocks() {
+            if seen.insert(b.id) {
+                kept.nodes += b.len;
+                kept.node_room += b.room;
+                new = true;
+            }
+        }
+        if new {
+            texts.insert((g.nodes.storage_id(), g.nodes.kept_text_bytes()));
+        }
+        let mut new = false;
+        for b in g.edges.kept_blocks() {
+            if seen.insert(b.id) {
+                kept.edges += b.len;
+                kept.edge_room += b.room;
+                new = true;
+            }
+        }
+        if new {
+            texts.insert((g.edges.storage_id(), g.edges.kept_text_bytes()));
+        }
+    }
+    kept.text = texts.iter().map(|t| t.1).sum();
+    kept
+}
+
+/// The addresses of the chunks of a chunked graph (`KeptBlock::id` of a list linked to them).
+fn chunk_ids(c: &arqlet_model::SourceGraph) -> impl Iterator<Item = usize> + '_ {
+    let nodes = c.nodes().chunk_arcs().iter();
+    let edges = c.edges().chunk_arcs().iter();
+    nodes
+        .map(|a| std::sync::Arc::as_ptr(a) as usize)
+        .chain(edges.map(|a| std::sync::Arc::as_ptr(a) as usize))
+}
+
+/// The heap of the flat form of `g` beside its chunks: a list that is linked to them shares their strings, so only its headers
+/// and the rest of the graph are its own (#1219).
+fn flat_beside_chunks(flat: &Graph, g: &arqlet_model::SourceGraph) -> Split {
+    let mut s = graph_split_beside(flat, None);
+    let ids: BTreeSet<usize> = chunk_ids(g).collect();
+    // Every entry of the list is in one of the chunks (an empty list has none to share).
+    let linked =
+        |len: usize, mut blocks: Box<dyn Iterator<Item = arqlet_model::KeptBlock> + '_>| {
+            match blocks.next() {
+                Some(b) => ids.contains(&b.id) && blocks.all(|b| ids.contains(&b.id)),
+                None => len == 0,
+            }
+        };
+    if linked(flat.nodes.len(), Box::new(flat.nodes.kept_blocks()))
+        && linked(flat.edges.len(), Box::new(flat.edges.kept_blocks()))
+    {
+        s.ids = 0;
+        s.id_copies = 0;
+        s.kinds_and_labels = 0;
+    }
+    s
+}
+
 /// `source_graph_beside` by what it holds (#766).
 pub fn source_graph_split(
     g: &arqlet_model::SourceGraph,
@@ -140,7 +239,7 @@ pub fn source_graph_split(
     s.add(graph_split_beside(g.rest(), None));
     if let Some(flat) = g.pinned_flat() {
         if !shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, flat)) {
-            s.add(graph_split_beside(flat, None));
+            s.add(flat_beside_chunks(flat, g));
         }
     }
     s
@@ -378,7 +477,7 @@ pub fn source_beside(
             .is_some_and(|pf| std::sync::Arc::ptr_eq(pf, flat));
         if !shared {
             w.flat +=
-                memo.get_or(KEY_FLAT - twin, || graph_split_beside(flat, None).total()) as u64;
+                memo.get_or(KEY_FLAT - twin, || flat_beside_chunks(flat, held).total()) as u64;
         }
     }
     if twin == 0 {
@@ -395,13 +494,11 @@ pub fn graph_unshared(held: &Graph, published: Option<&Graph>, memo: &WeightMemo
     if published.is_some_and(|p| std::ptr::eq(p, held)) {
         return 0;
     }
-    let (n, e) = published.map_or((0, 0), |p| {
-        (
-            held.nodes.shared_prefix(&p.nodes),
-            held.edges.shared_prefix(&p.edges),
-        )
-    });
-    if n == 0 && e == 0 {
+    // #1219: a list the published one is linked to is counted there (its kept blocks), and a linked list whose blocks the
+    // published one keeps shares their strings, so it is its own headers only.
+    let (n, node_headers) = published.map_or((0, 0), |p| shared_list(&held.nodes, &p.nodes));
+    let (e, edge_headers) = published.map_or((0, 0), |p| shared_list(&held.edges, &p.edges));
+    if n == 0 && e == 0 && node_headers == 0 && edge_headers == 0 {
         return memo.get_or(KEY_GRAPH, || graph_split_beside(held, None).total()) as u64;
     }
     let nodes: u64 = held.nodes[n..]
@@ -424,7 +521,31 @@ pub fn graph_unshared(held: &Graph, published: Option<&Graph>, memo: &WeightMemo
                 + x.kind.capacity()) as u64
         })
         .sum();
-    nodes + edges + memo.get_or(KEY_GRAPH_OTHER, || graph_split_beside(held, None).other) as u64
+    (node_headers + edge_headers) as u64
+        + nodes
+        + edges
+        + memo.get_or(KEY_GRAPH_OTHER, || graph_split_beside(held, None).other) as u64
+}
+
+/// How many leading entries of `held` are counted with `published`, and the header bytes of `held` still its own when that is
+/// all of them.
+fn shared_list<T>(
+    held: &arqlet_model::SharedVec<T>,
+    published: &arqlet_model::SharedVec<T>,
+) -> (usize, usize) {
+    let prefix = held.shared_prefix(published);
+    if prefix > 0 {
+        return (prefix, 0);
+    }
+    let theirs: BTreeSet<usize> = published.kept_blocks().map(|b| b.id).collect();
+    if theirs.contains(&held.storage_id()) {
+        return (held.len(), 0);
+    }
+    let mut mine = held.kept_blocks().peekable();
+    if mine.peek().is_some() && mine.all(|b| theirs.contains(&b.id)) {
+        return (held.len(), held.capacity() * size_of::<T>());
+    }
+    (0, 0)
 }
 
 /// The heap of an overview's cluster hierarchy (ids, parents, children, edges, weights, links).
@@ -673,7 +794,8 @@ mod source_graph_tests {
         let _ = held.flat();
         let with_flat = source_beside(&held, Some(&published), None, &WeightMemo::default(), 0);
         assert!(
-            with_flat.flat > (n * size_of::<arqlet_model::Node>()) as u64,
+            // Its headers; the strings are the chunks' (#1219).
+            with_flat.flat >= (n * size_of::<arqlet_model::Node>()) as u64,
             "{with_flat:?}"
         );
         assert_eq!(with_flat.chunks, w.chunks);
@@ -692,6 +814,70 @@ mod source_graph_tests {
         let _ = late.dense();
         let w = source_beside(&late, None, None, &WeightMemo::default(), 0);
         assert!(w.dense >= chunk && w.dense < 2 * chunk, "{w:?}");
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+    use arqlet_model::{Graph, SourceGraph};
+
+    fn edges(n: usize) -> Graph {
+        let edges: Vec<String> = (0..n)
+            .map(|i| {
+                format!("{{\"id\":\"e{i}\",\"kind\":\"k\",\"source\":\"a\",\"target\":\"b\"}}")
+            })
+            .collect();
+        serde_json::from_str(&format!("{{\"nodes\":[],\"edges\":[{}]}}", edges.join(","))).unwrap()
+    }
+
+    /// #1219: a block two lists keep is counted once, and not at all when it is the storage of a graph that is counted.
+    #[test]
+    fn kept_blocks_are_counted_once() {
+        let old = edges(100);
+        let mut new = old.clone();
+        let changed = new.edges[1].clone();
+        new.edges.replace_shared(vec![(1, changed)]);
+        let other = new.clone();
+        let kept = kept_blocks(&[&new, &other], None);
+        assert_eq!((kept.edges, kept.text), (101, 5), "{kept:?}");
+        // The old graph is counted as a graph: only the block of the new value is left.
+        assert_eq!(kept_blocks(&[&new, &old], None).edges, 1);
+    }
+
+    /// #1219: a held revision that the published one is linked to weighs no list again, and a linked one beside a later linked
+    /// one only its own headers.
+    #[test]
+    fn a_held_revision_beside_a_linked_one_weighs_no_shared_entry() {
+        let old = edges(100);
+        let change = |g: &Graph| {
+            let mut next = g.clone();
+            let changed = next.edges[1].clone();
+            next.edges.replace_shared(vec![(1, changed)]);
+            next
+        };
+        let memo = WeightMemo::default();
+        let other = graph_split_beside(&old, None).other as u64;
+        let nodes_shared = change(&old);
+        assert_eq!(graph_unshared(&old, Some(&nodes_shared), &memo), other);
+        let later = change(&nodes_shared);
+        let headers = (nodes_shared.edges.capacity() * size_of::<arqlet_model::Edge>()) as u64;
+        assert_eq!(
+            graph_unshared(&nodes_shared, Some(&later), &WeightMemo::default()),
+            headers + other
+        );
+    }
+
+    /// #1219: the flat form of a chunked source shares the chunks' strings: they are counted once, with the chunks.
+    #[test]
+    fn the_flat_form_beside_its_chunks_counts_headers_only() {
+        let source = SourceGraph::from_graph(edges(100));
+        let alone = source_graph_split(&source, None);
+        let _ = source.flat();
+        let with_flat = source_graph_split(&source, None);
+        assert_eq!(with_flat.ids, alone.ids);
+        assert_eq!(with_flat.id_copies, alone.id_copies);
+        assert!(with_flat.records >= alone.records + 100 * size_of::<arqlet_model::Edge>());
     }
 }
 

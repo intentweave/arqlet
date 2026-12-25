@@ -21,6 +21,10 @@ const {request, style, lenses} = applyProfile(graph, PROFILES['state-machine'], 
 
 `call-graph`, `rule-dependencies` and `cause-effect` give the very style sheets of `STYLE_PRESETS.callGraph`, `ruleDependencies` and `causeEffect` (tested), which stay in the viewer unchanged. `call-graph` sets `markBackEdges`; `cause-effect` sets the direction `lr`, causes first, effects last and gates as circles (the `layerHints` of `causeEffectOptions`; ordering causes by a field stays with that function). Kinds: nodes `function` (any kind is drawn alike) and edges `calls` for a call graph; `ruleSet`, `rule`, `businessObject`, `field`, `reads`, `writes`; `cause`, `gate`, `effect`, `flow`, `negated`, and the viewer's `constraint` routes.
 
+## Kind vocabulary: `flowchart`
+
+Nodes `node` and containers `group`; edges `arrow`, `open` (no head), `dotted`, `dotted-open`, `thick`, `thick-open`; the text of an edge is `model.edges[edgeId].text`. Also for dependency drawings: back edges are marked. Written by the Mermaid adapter (`packages/mermaid`, #1183).
+
 ## Kind vocabulary: `state-machine` (the contract with extractors)
 
 SysML v2 names (State Transition View). Extractors are the host's; this list is what they write.
