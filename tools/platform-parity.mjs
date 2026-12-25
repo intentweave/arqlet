@@ -2466,6 +2466,55 @@ let scopeDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${scopeDiffer ? 'DIFFERENT' : 'same     '} scope session (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// `lens` with `retain` on a scope session (#1218, provisional): the demand of the lens, the kept blocks, the same lens again, an
+// eviction and the demand again. The same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native
+// Node module.
+let lensRetainDiffer = 0;
+{
+  const people = graph('examples/lens/people.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const load = demand => nativeCall({op: 'referenceBlocks', graph: people, revision: 1, demands: demand.blocks}).blocks;
+  const scope = {kind: 'neighbourhood', anchors: [people.edges.find(e => e.kind === 'worksAt').source], hops: 0};
+  const opening = [];
+  for (let round = 0; round < 8; round++) {
+    const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks: opening, round});
+    if (answer.ok) break;
+    if (answer.error !== 'demand') { console.error(`lens retain openScope: ${answer.error}`); process.exit(1); }
+    opening.push(...load(answer.demand));
+  }
+  const lens = {op: 'lens', lens: {grouping: [{by: {relation: 'worksAt', container: 'target'}}], render: {strategy: 'layered'}}, retain: true};
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening, scene: false};
+  const demand = JSON.parse(execFileSync(native, ['--sessions'], {input: [{session: 'open'}, {session: 1, request: open}, {session: 1, request: lens}]
+    .map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30}).toString().trim().split('\n').at(-1));
+  if (demand.error !== 'demand') { console.error(`lens retain: no demand: ${demand.error}`); process.exit(1); }
+  const script = [open, lens, {...lens, blocks: load(demand.demand), round: 1}, lens, {op: 'memory'}, {op: 'export'},
+    {op: 'evictScope', keep: []}, lens];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const [, , kept, again, , , , back] = wasmAnswers.map(a => JSON.parse(a));
+  if (!(kept.ok === true && kept.retained?.nodes > 0 && again.ok === true && !again.retained && back.error === 'demand')) {
+    lensRetainDiffer++; console.error(`lens retain: not kept, not reused or not released: ${wasmAnswers[2].slice(0, 200)}`);
+  }
+  script.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    // `memory` holds figures of the host (heap), compared elsewhere.
+    if (request.op === 'memory') return;
+    if (binary[i] !== wasmAnswers[i]) { lensRetainDiffer++; console.error(`lens retain: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { lensRetainDiffer++; console.error(`lens retain: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.filter((_, i) => script[i].op !== 'memory').join('\n')).digest('hex').slice(0, 16);
+  console.log(`${lensRetainDiffer ? 'DIFFERENT' : 'same     '} lens retain on a scope session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // The default of a large scope (#693, ADR 0051 section 6, provisional): a subtree of 1,641 members opened with no options (lifted edges
 // and a budget by default, `scopeDefault` in the answer), with a budget of its own, with both named off, and one of 411 members (no
 // default). Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the

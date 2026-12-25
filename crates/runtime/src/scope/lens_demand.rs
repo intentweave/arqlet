@@ -2,7 +2,8 @@
 //!
 //! A lens that reads beyond what the session holds demands it, with the blocks and rounds of ADR 0043: the adjacency of the
 //! group nodes of a relation grouping, or the levels of its `subgraph`. As for a query (`super::overlay`, ADR 0044 section 3) the
-//! host sends all blocks again each round and they make a graph for this request only; the session and its scope do not change.
+//! host sends all blocks again each round and they make a graph for this request only; the session and its scope do not change
+//! (unless the request says `retain: true`, `super::lens_retain`, #1218, and then only once the lens is drawn).
 //! Each demand names only ids that neither the session nor a block holds completely, so no block is asked for twice.
 //!
 //! - With `subgraph` the lens's members are those of the full graph, and so is its drawing.
@@ -28,7 +29,7 @@ pub(crate) enum Lensed {
 }
 
 /// The nodes of a relation step's group end: `(edge kind, whether the group is the target)`.
-fn relation_steps(def: &Value) -> Vec<(&str, bool)> {
+pub(super) fn relation_steps(def: &Value) -> Vec<(&str, bool)> {
     def["grouping"]
         .as_array()
         .into_iter()
@@ -48,6 +49,11 @@ fn demand(
     children: BTreeSet<String>,
 ) -> Result<Value, String> {
     let (_, _, round) = crate::demand::limits(v)?;
+    // #1218: what a subtree scope takes as members comes with its containment children.
+    let (mut ids, mut children) = (ids, children);
+    if v["retain"] == true && p.scope["kind"] == "subtree" {
+        children.append(&mut ids);
+    }
     let max = match v.get("maxDemand").filter(|m| !m.is_null()) {
         Some(m) => usize::try_from(m.as_u64().unwrap_or(0)).unwrap_or(usize::MAX),
         None => DEFAULT_MAX_DEMAND,
@@ -71,6 +77,13 @@ fn demand(
         "demand": {"blocks": blocks, "round": round.saturating_add(1)},
         "demandSize": size,
         "completeness": {"complete": false, "reason": "demand", "storeRevision": p.store_revision}}))
+}
+
+/// Whether the lens `def` reads beyond the members of the scope `p` (its blocks are read only then).
+pub(crate) fn reads_blocks(p: &PartialScope, def: &Value) -> bool {
+    def.get("subgraph").is_some_and(|s| !s.is_null())
+        || (!relation_steps(def).is_empty()
+            && (!is_complete(p) || followed_kinds(&p.scope).is_some()))
 }
 
 /// What the lens `def` needs of the store, beyond the session `p` with the members `members` and the blocks of the request `v`.
@@ -115,7 +128,7 @@ pub(crate) fn prepare(
         }
         c
     };
-    if subgraph.is_none() && (relations.is_empty() || (is_complete(p) && !some_kinds)) {
+    if !reads_blocks(p, def) {
         return Ok(Lensed::Ready {
             graph: None,
             coverage: scope_coverage(&BTreeSet::new()),
@@ -140,14 +153,16 @@ pub(crate) fn prepare(
         |id: &str| overlay.absent.contains(id) || (held.contains(id) && !overlay.open.contains(id));
 
     if let Some(subgraph) = subgraph {
-        // The ids whose containment children a block certifies (the session certifies none).
-        let certified: BTreeSet<&str> = v["blocks"]
+        // The ids whose containment children a block certifies, and those the session kept of a retained lens (#1218).
+        let mut certified: BTreeSet<&str> = v["blocks"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|b| b["childCounts"].as_object())
             .flat_map(|m| m.keys().map(String::as_str))
             .collect();
+        let member: BTreeSet<&str> = members.nodes.iter().map(|n| n.id.as_str()).collect();
+        certified.extend(super::lens_retain::kept_children(p, &member, &held));
         let evaluated = crate::subgraph::restrict_with(&overlay.graph, subgraph, &mut |demands| {
             let (mut ids, mut children) = (BTreeSet::new(), BTreeSet::new());
             for d in demands {
@@ -195,10 +210,13 @@ pub(crate) fn prepare(
             .collect()
     };
     let (kinds, dropped) = (listed("nodeKinds"), listed("nodes"));
+    // #1218: what an earlier retained run of this grouping made resident as group ends is not read for its own groups.
+    let ends = super::lens_retain::kept_group_ends(p, &relations);
     let kept: BTreeSet<&str> = members
         .nodes
         .iter()
         .filter(|n| !kinds.contains(n.kind.as_str()) && !dropped.contains(n.id.as_str()))
+        .filter(|n| !ends.contains(n.id.as_str()))
         .map(|n| n.id.as_str())
         .collect();
     let mut lens: BTreeSet<&str> = members.nodes.iter().map(|n| n.id.as_str()).collect();

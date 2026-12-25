@@ -463,7 +463,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (op === 'queryWrite' && answer.applied !== true) return;
     if (op === 'keep' && Number.isSafeInteger(answer.mark)) rec.mark = Math.max(rec.mark, answer.mark);
     // Provisional (#448): a scope session is rebuilt from blocks the host holds, not from a graph; recovery does not replay it.
-    if (op === 'openScope' || op === 'expandScope' || op === 'refreshScope' || op === 'evictScope') {
+    // #1218: a lens that kept its blocks in the scope is such a change too.
+    if (op === 'openScope' || op === 'expandScope' || op === 'refreshScope' || op === 'evictScope' || (op === 'lens' && answer.retained)) {
       rec.base = null;
       rec.journal = [];
       rec.bytes = 0;

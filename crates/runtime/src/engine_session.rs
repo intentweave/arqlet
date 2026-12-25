@@ -37,6 +37,8 @@ use arqlet_model::Snapshot;
 use arqlet_model::StableSort;
 use serde_json::{json, Value};
 
+mod lens_retain;
+
 /// The error of a `diff` that names a `revisionKey` and no graph while the session holds another key (or none) for its source
 /// graph: the host sends the graph. Provisional (#354); hosts recognise it by this text.
 pub const REVISION_KEY_UNKNOWN: &str =
@@ -8573,7 +8575,7 @@ impl EngineSession {
     /// the open view. `revision`, `lensVersion` and `layoutVersion` name what the host saw: another value is refused naming both.
     fn lens_op(&mut self, v: &Value) -> Result<Value, String> {
         if let Some(close) = v.get("close").filter(|c| !c.is_null()) {
-            if let Some(key) = ["view", "lens", "toggle", "containers"]
+            if let Some(key) = ["view", "lens", "toggle", "containers", "retain"]
                 .iter()
                 .find(|k| v.get(**k).is_some_and(|x| !x.is_null()))
             {
@@ -8584,7 +8586,7 @@ impl EngineSession {
             return self.lens_close(close);
         }
         let name = match v.get("view").filter(|n| !n.is_null()) {
-            None => return self.lens_op_one(v, None),
+            None => return self.lens_op_retaining(v, None),
             Some(Value::String(n)) if !n.is_empty() => n.clone(),
             Some(_) => return Err("The lens view name (view) must be a non-empty text".into()),
         };
@@ -8596,7 +8598,7 @@ impl EngineSession {
             ));
         }
         std::mem::swap(&mut self.lens_view, &mut slot);
-        let result = self.lens_op_one(v, slot.as_ref());
+        let result = self.lens_op_retaining(v, slot.as_ref());
         std::mem::swap(&mut self.lens_view, &mut slot);
         if let Some(view) = slot {
             self.lens_views.insert(name.clone(), view);

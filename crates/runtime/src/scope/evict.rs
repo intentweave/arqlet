@@ -719,6 +719,7 @@ fn merge(
         derive(&index, source, &all_nodes, &all_edges, &set)?
     };
     let mut partial = derived.partial;
+    super::lens_retain::forget_evicted(&mut partial, evict);
     partial
         .evictions
         .push(json!({"ids": evict, "reason": reason}));

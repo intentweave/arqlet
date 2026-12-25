@@ -1108,6 +1108,7 @@ fn dropped_of(
 }
 
 /// A lens view: the layered snapshot of the derived graph, with what the answer lists besides the scene.
+#[derive(Clone)]
 pub struct LensView {
     /// ADR 0055 L5 (provisional): what the lens of a scope session covers, said on every answer of the view; `None` otherwise.
     pub(crate) coverage: Option<Value>,
