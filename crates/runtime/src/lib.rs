@@ -69,6 +69,7 @@ mod simulate;
 pub use simulate::{
     MAX_NODES as SIMULATE_MAX_NODES, MAX_STEPS_PER_CALL as SIMULATE_MAX_STEPS_PER_CALL,
 };
+mod row_lift;
 mod subgraph;
 mod toggle_carry;
 pub mod trace;
@@ -7673,6 +7674,14 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
             if toggle_carry::wants(&v) {
                 return toggle_carry::response(&v).to_string();
             }
+        }
+    }
+    // Provisional (#1153): a row of a box as an edge, and back.
+    if (input.contains("\"liftRow\"") || input.contains("\"dropRow\""))
+        && row_lift::is_op(protocol::peek_op_early(input).as_deref())
+    {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+            return row_lift::response(&v).to_string();
         }
     }
     // Provisional (ADR 0024, C3): the estimate reads the request it estimates in one pass, beside the protocol.

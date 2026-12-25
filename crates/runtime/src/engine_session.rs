@@ -5785,6 +5785,7 @@ impl EngineSession {
             Some("toggle" | "reveal") if crate::toggle_carry::wants(v) => {
                 self.toggle_carry_op(v, with_scene)
             }
+            Some("liftRow" | "dropRow") => self.row_lift_op(v, with_scene),
             Some(
                 "direction" | "strategy" | "routing" | "move" | "add" | "toggle" | "reveal"
                 | "filter" | "overlayAdd" | "closeGaps" | "configure" | "port" | "settle" | "pin"
@@ -7506,6 +7507,30 @@ impl EngineSession {
         if let (Some(report), Some(map)) = (report, answer.as_object_mut()) {
             crate::toggle_carry::insert_report(map, report);
         }
+        Ok(answer)
+    }
+
+    /// Provisional (#1153): `liftRow` and `dropRow` on the session's view. They change the source graph's edges and ports,
+    /// which no patch says, so the change log is cleared: a replica resyncs.
+    fn row_lift_op(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        let current = self.current()?;
+        if self.partial.is_some() {
+            return Err("liftRow and dropRow do not apply to a scope session".into());
+        }
+        let mut v = v.clone();
+        if v["expectedRevision"].is_null() {
+            v["expectedRevision"] = json!(current.revision);
+        }
+        if v["expectedLayoutVersion"].is_null() {
+            v["expectedLayoutVersion"] = json!(current.layout_version);
+        }
+        let (after, report) = crate::row_lift::run(current, &v)?;
+        self.snapshot.set(after);
+        self.log.clear();
+        self.columns = None;
+        self.pending = None;
+        let mut answer = self.summary(with_scene)?;
+        crate::row_lift::report_into(&mut answer, report);
         Ok(answer)
     }
 

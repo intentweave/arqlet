@@ -216,7 +216,7 @@ const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', '
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
-const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
+const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'liftRow', 'dropRow', 'import', 'load', 'queryWrite']);
 // Provisional (#448): the fields of a scope answer that the session result carries besides `snapshot`.
 const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
   'rounds', 'expanded', 'added', 'page', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released',
@@ -1057,6 +1057,15 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
 
     /** Provisional (#727): collapses or expands many containers in one layout: `containers` is `'all'`, `{depth}` (the containers at that level), `{below}` (levels 0 to below-1, #825) or a list of ids. */
     toggleContainers(containers, to, options) { return change({op: 'toggle', containers, to, ...carryStart(options)}); },
+
+    /**
+     * Provisional (#1153): draws an edge from the row `rowId` of node `nodeId` to the node the row names (`target`); `edge` is
+     * `{id, kind, label?, endLabels?}`. The boxes keep their places; `moved` and `declined` say where they cannot.
+     */
+    liftRow(nodeId, rowId, edge) { return change({op: 'liftRow', nodeId, rowId, edge}); },
+
+    /** Provisional (#1153): takes the edge `liftRow` drew from the row away again. */
+    dropRow(nodeId, rowId) { return change({op: 'dropRow', nodeId, rowId}); },
 
     /** Expands container `id`; `{ok: true, unchanged: true}` when it is open already. */
     expand(id) { return ensure(id, false); },

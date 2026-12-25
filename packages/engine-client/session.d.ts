@@ -46,6 +46,16 @@ export interface ToggleResult extends Omit<SessionResult, 'kept' | 'dropped'> {
   declined?: string;
 }
 
+/** Provisional (#1153): the edge a `liftRow` draws. A collection has its multiplicity in `endLabels.target`. */
+export interface LiftedEdge {
+  id: string;
+  kind: string;
+  /** The label along the edge (`options.edgeLabels`). */
+  label?: {text: string; width: number; height: number};
+  /** The labels at its ends (`options.edgeEndLabels`). */
+  endLabels?: {source?: {text: string; width: number; height: number}; target?: {text: string; width: number; height: number}};
+}
+
 /**
  * Provisional (ADR 0054, S1): what a `fold` did. Without `compact` the tombstones stay (positions are stable) and no chunk is
  * rebuilt: `nodeChunksKept` equals `nodeChunks` (the same `Arc`s), `nodeChunksTouched` counts the chunks the writes since the last
@@ -1244,6 +1254,14 @@ export interface Session {
    * the top level, or a list of ids). The view is that of the same toggles one by one. A container shown in part (`partial`) opens whole in a batch. A set that is in the state asked for already changes nothing and answers ok, also with `carry: 'required'` (nothing changes, nothing to carry). A lane (`as: lanes`) is refused by name.
    */
   toggleContainers(containers: 'all' | {depth: number} | {below: number} | string[], to: 'collapsed' | 'expanded', options?: ToggleOptions): Promise<ToggleResult>;
+  /**
+   * Provisional (#1153): an edge from the row `rowId` of node `nodeId` (`options.nodeRows`) to the node the row names
+   * (`target`). Refused for an unknown row, a row without a target, a target that is not a node and an edge id that exists.
+   * The boxes keep their places; `declined` says why the view was laid out whole instead, `moved` what moved.
+   */
+  liftRow(nodeId: string, rowId: string, edge: LiftedEdge): Promise<ToggleResult>;
+  /** Provisional (#1153): takes away the edge `liftRow` drew from the row. */
+  dropRow(nodeId: string, rowId: string): Promise<ToggleResult>;
   /** Expands container `id` unless it is open. */
   expand(id: string): Promise<SessionResult>;
   /** Collapses container `id` unless it is collapsed. */

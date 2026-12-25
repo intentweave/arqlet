@@ -289,6 +289,22 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
     ['measure foldCompartments (unfold)', {op: 'measure', ...on(folded, {foldCompartments: {cls: {attributes: false, operations: false}}})}],
     ['measure foldCompartments (unknown compartment refused)', {op: 'measure', ...on(opened, {foldCompartments: {cls: {nope: true}}})}]);
 }
+// A row as an edge and back (#1153, provisional): a collection lifted with a label at its end, dropped again, and the refusals.
+{
+  const nd = id => ({id, kind: 'class', label: id});
+  const graph = {nodes: ['Order', 'Line', 'Customer'].map(nd), edges: [{id: 'e1', kind: 'uses', source: 'Order', target: 'Customer'}]};
+  const row = (id, target) => ({id, label: id, width: 120, height: 20, ...(target ? {target} : {})});
+  const nodeRows = {Order: [row('id'), row('lines', 'Line')]};
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const first = run({op: 'import', graph, limit: 40, options: {nodeRows}}).snapshot;
+  const on = (snapshot, extra) => ({snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, ...extra});
+  const lift = {op: 'liftRow', nodeId: 'Order', rowId: 'lines', edge: {id: 'has', kind: 'has', endLabels: {target: {text: '0..*', width: 30, height: 14}}}};
+  const lifted = run({...lift, ...on(first, {})}).snapshot;
+  requests.push(['liftRow', {...lift, ...on(first, {})}], ['scene of a lifted row', {op: 'scene', snapshot: lifted}],
+    ['dropRow', {op: 'dropRow', nodeId: 'Order', rowId: 'lines', ...on(lifted, {})}],
+    ['liftRow (row without a target refused)', {...lift, rowId: 'id', ...on(first, {})}],
+    ['liftRow (edge id exists, refused)', {...lift, edge: {id: 'e1', kind: 'has'}, ...on(first, {})}]);
+}
 // A preview inside a collapsed container (#968, `appearance.containerPreview`): the scene of a collapsed view with the option, and a peek of it.
 {
   const nd = (id, parentId) => ({id, kind: 'k', label: id, ...(parentId ? {parentId} : {})});

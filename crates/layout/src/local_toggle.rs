@@ -529,8 +529,8 @@ pub(crate) fn applies(
         || !options.layer_hints.is_empty()
         || !graph.buses.is_empty()
         || options.trunks != arqlet_model::Trunks::Off
-        || !graph.ports.is_empty()
-        || !graph.edge_ports.is_empty()
+        || (!(across && options.patch_with_ports)
+            && (!graph.ports.is_empty() || !graph.edge_ports.is_empty()))
         || !previous.straight_edges.is_empty()
         || !previous.hub_refs.is_empty()
         || !previous.bus_lines.is_empty()

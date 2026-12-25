@@ -20,4 +20,9 @@ compartment?: string | null,
  * Provisional (#1150): set only on the header row of a folded compartment (`LayoutOptions::rows_in_use`), never read
  * from a request: the ids of the rows it stands for. A port bound to one of them sits on the header.
  */
-standsFor?: Array<string>, };
+standsFor?: Array<string>,
+/**
+ * Provisional (#1153): the node the row's member refers to (its type, when that is a box of its own): `liftRow` draws an
+ * edge from the row to it. The layout does not read it.
+ */
+target?: string, };

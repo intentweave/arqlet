@@ -31,7 +31,7 @@ A profile names kinds that an extractor writes. It does not read sources. The co
 | One label per edge, placed off nodes | Exists (`edgeLabels`, `LabelSpec`, anchor #772). |
 | Labels at the two ends of an edge (role, multiplicity) | Missing. #1151. |
 | Arrowhead and line style | One filled triangle, a colour, `dash`, `flow` (#1108). Hollow triangle, diamond, open arrow for `uses` missing. #1152. |
-| A row becomes an edge and back | Missing. #1153. |
+| A row becomes an edge and back | `liftRow` and `dropRow` built (#1153): the row stays in the box and the edge starts at its port. The profile lens is not built. |
 | Style rules by kind (`[kind=..]`, `auto`) | Exists (`createStyle`). |
 | Profile format, validation, types | Missing. #1154. |
 | Swimlanes, statecharts | #1115, #1007. |
