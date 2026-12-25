@@ -1133,3 +1133,18 @@ What is built, and where it differs from the sketch above:
   give the same answers; a cut or flipped file, a wrong `LKUP` order and an out-of-range number are refused by name;
   `tools/platform-parity.mjs` (WASM and the native Node module write the same file with `lookup: true` and answer alike) and
   `apps/playground/server_test.py` (`/api/frame`).
+
+## Fuzzing of the readers (#982, 2026-12-25)
+
+`fuzz/` holds one libFuzzer target per reader (record with the streaming reader and the lens state, graph file, row page,
+lookup index, checkpoint) and a round-trip target, with overflow checks on and a bound on what a reader holds at once
+(`sh fuzz/run.sh`; `.github/workflows/fuzz.yml` runs each briefly at night). The first recorded run is
+`benchmarks/results/fuzz-20261225-binary-readers-982.md`. Two points are **open**, found while the targets were written:
+
+- **The decoded size is not bounded by the file or by a cap.** The string table holds a string once, the decoded nodes,
+  edges and rows hold it once per field: a graph file of 124 KB (1,000 nodes, one label of 100,000 bytes) decodes to 100 MB
+  of labels, and the growth is quadratic in the file's size. The byte cap's lower bound from the counts (section 5) takes the
+  string pool once. The targets allow for this expansion explicitly.
+- **The streaming reader accepts a record the whole-file reader refuses:** it does not look at the group bits of a section's
+  flags outside `NODE`, `EDGE` and `MEMB`, so a `LAYR` flagged as of the source graph is read by it and is "no LAYR section"
+  for `decode_snapshot`. No writer of this crate makes such a file.

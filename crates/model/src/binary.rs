@@ -2946,7 +2946,7 @@ mod tests {
         assert_eq!(reserved::<Node>(0).capacity(), 0);
     }
 
-    /// Found by the round-trip fuzz target (#982): a polygon without points was written, and the file was then refused.
+    /// Found while writing the round-trip fuzz target (#982): a polygon without points was written, and the file was then refused.
     #[test]
     fn the_writer_refuses_a_polygon_that_the_reader_would_refuse() {
         let graph: Graph = serde_json::from_str(

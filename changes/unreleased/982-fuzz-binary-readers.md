@@ -1,0 +1,2 @@
+- Fuzz targets for the binary readers (#982, `fuzz/`, not published), run briefly at night in CI.
+- Fixed: the binary writers refuse a node of shape `polygon` without points (`badBinary`); they wrote a file that the reader then refused.

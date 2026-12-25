@@ -576,6 +576,23 @@ A dependency of `crates/node` (`arqlet-node`, `publish = false`) only, recorded 
   `platforms.yml` (tested in `tools/third-party-notices.test.mjs`). Nothing is distributed yet: `@arqlet/node` is
   `private`, and publishing is a separate issue (ADR 0030, section 9).
 
+## Tools and dependencies of the fuzz targets (#982)
+
+Used by `fuzz/` (`arqlet-fuzz`, `publish = false`, not a workspace member, its own `Cargo.lock`) only, recorded on
+2026-12-25. Nothing of it is in a published crate or package; no code is copied. `sh fuzz/run.sh` needs a nightly toolchain
+(CI and the recorded runs: `nightly-2026-10-25`).
+
+- `cargo-fuzz` 0.13.2 (the tool, installed, not linked; `MIT OR Apache-2.0`; https://github.com/rust-fuzz/cargo-fuzz,
+  revision `984c861c8dfea28055254c5f1d2659ab2cd63f76`; crates.io checksum
+  `5acfd01930e49823e58c30dd8012d3338a620377d7c7d4cc140ca4b2169400e2`).
+- `libfuzzer-sys` =0.4.13 (`(MIT OR Apache-2.0) AND NCSA`: it builds LLVM's libFuzzer, which is NCSA-licensed;
+  https://github.com/rust-fuzz/libfuzzer, revision `719e4efb9b8857ebaa782ae59376c8cbb78fed0f`; checksum
+  `a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2`).
+- `arbitrary` =1.4.2 with `derive_arbitrary` 1.4.2 (`MIT OR Apache-2.0`; https://github.com/rust-fuzz/arbitrary, revision
+  `dc22fdefd5456a0f4d2f190c6d3e017e3c7ddd8e`; checksums
+  `c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1` and
+  `1e567bd82dcff979e4b03460c307b3cdc9e96fde3d73bed1496d2bc75d9dd62a`).
+
 ## Dependency of the end-to-end suite (#384)
 
 A development dependency of the private package `tests/e2e` (`arqlet-e2e`, not published, in the pnpm workspace) only, recorded
