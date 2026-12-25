@@ -1,0 +1,1 @@
+- Provisional (#1218): `lens` with `retain: true` on a scope session keeps the loaded blocks in the scope: the same lens demands nothing again, `lensUnion.bytes` counts them and `evictScope` releases them. It advances the session's revision, as `expandScope` does, and the answer says so (`retained`). Without it nothing changes.

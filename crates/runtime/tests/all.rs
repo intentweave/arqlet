@@ -237,6 +237,8 @@ mod lens_query;
 mod lens_render;
 #[path = "lens_renderings.rs"]
 mod lens_renderings;
+#[path = "lens_retain.rs"]
+mod lens_retain;
 #[path = "lens_scene.rs"]
 mod lens_scene;
 #[path = "lens_share.rs"]

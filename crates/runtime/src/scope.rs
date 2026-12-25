@@ -26,6 +26,7 @@ mod generic_tests;
 pub(crate) mod lens_demand;
 pub(crate) mod lens_overlay;
 pub(crate) mod lens_overlay_session;
+pub(crate) mod lens_retain;
 pub(crate) mod overlay;
 pub(crate) mod refresh;
 
