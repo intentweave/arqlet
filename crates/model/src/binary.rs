@@ -372,7 +372,10 @@ fn put_graph<'a>(
     let mut n = 0u64;
     for node in nodes {
         let at = |field| slot(group, false, field, n);
-        if node.apex != crate::Apex::default() || node.points.is_some() {
+        if node.apex != crate::Apex::default()
+            || node.points.is_some()
+            || node.shape == NodeShape::Polygon
+        {
             return Err(BinaryError::bad(format!(
                 "node {}: apex and polygon points are not part of the binary form yet",
                 node.id
@@ -2941,6 +2944,16 @@ mod tests {
         assert!(reserved::<Node>(41_000_000).capacity() <= RESERVE as usize);
         assert!(reserved::<Node>(u64::MAX).capacity() <= RESERVE as usize);
         assert_eq!(reserved::<Node>(0).capacity(), 0);
+    }
+
+    /// Found by the round-trip fuzz target (#982): a polygon without points was written, and the file was then refused.
+    #[test]
+    fn the_writer_refuses_a_polygon_that_the_reader_would_refuse() {
+        let graph: Graph = serde_json::from_str(
+            r#"{"nodes":[{"id":"","kind":"","label":"","shape":"polygon"}],"edges":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(encode_graph(&graph).unwrap_err().kind.name(), "badBinary");
     }
 
     #[test]
