@@ -121,77 +121,30 @@ pub(crate) fn clash<'a>(
         return Ok(());
     }
     match graph.nodes.iter().find(|n| ids.contains(n.id.as_str())) {
-        Some(n) => Err(format!(
-            "The container {} of lens {name} is the id of a node of the graph: a host container is not a node",
-            n.id
-        )),
+        Some(n) => Err(clashes(name, &n.id)),
         None => Ok(()),
     }
 }
 
-/// The rows of `old` without the removed ones, with the given ones, as a merge of sorted rows (an id given in the delta replaces the
-/// old row; a node row of no parent is no row). A delta that lists an id twice (in `nodes` or in `containers`) is refused, as the
-/// full definition is.
-pub(crate) fn merged(old: &LensParents, delta: &LensParentsDelta) -> Result<LensParents, String> {
-    let mut nodes = delta.nodes.clone();
-    nodes.stable_sort();
-    if let Some(w) = nodes.windows(2).find(|w| w[0].0 == w[1].0) {
-        return Err(format!("The node {} has two parent rows", w[0].0));
-    }
-    let mut containers = delta.containers.clone();
-    containers.stable_sort();
-    if let Some(w) = containers.windows(2).find(|w| w[0].0 == w[1].0) {
-        return Err(format!("The container {} has two rows", w[0].0));
-    }
-    let gone_nodes: HashSet<&str> = delta.remove_nodes.iter().map(String::as_str).collect();
-    let gone_containers: HashSet<&str> =
-        delta.remove_containers.iter().map(String::as_str).collect();
-    let out_nodes = merge(&old.nodes, nodes, |r| &r.0, &gone_nodes)
-        .into_iter()
-        .filter(|(_, parent)| parent.is_some())
-        .collect();
-    let out_containers = merge(&old.containers, containers, |r| &r.0, &gone_containers);
-    Ok(LensParents {
-        nodes: out_nodes,
-        containers: out_containers,
-    })
-}
-
-/// A merge of the sorted `old` (without the ids in `gone`) and the sorted `added`; an id in both is the added one.
-fn merge<T: Clone>(
-    old: &[T],
-    added: Vec<T>,
-    id: impl Fn(&T) -> &String,
-    gone: &HashSet<&str>,
-) -> Vec<T> {
-    let mut out = Vec::with_capacity(old.len() + added.len());
-    let mut added = added.into_iter().peekable();
-    for row in old {
-        while let Some(next) = added.next_if(|a| id(a) < id(row)) {
-            out.push(next);
-        }
-        if let Some(same) = added.next_if(|a| id(a) == id(row)) {
-            out.push(same);
-        } else if !gone.contains(id(row).as_str()) {
-            out.push(row.clone());
-        }
-    }
-    out.extend(added);
-    out
-}
-
 /// The check of the lens a `parentsDelta` made: its rows as rows (parents are containers, no cycle, a node or container once), the
-/// rest of the definition as a lens, and the containers the delta adds against the whole graph.
+/// rest of the definition as a lens, and the containers the delta adds against the whole graph. `node_at` is the position of a node
+/// id in `graph`.
+///
+/// Provisional (#1134): the rows are checked by what the delta names (`LensRows::fits`); only a delta that does not fit is checked
+/// as all rows, for the refusal a full definition would get.
 pub(crate) fn check_delta(
     name: &str,
     changed: &crate::views::LensDef,
     delta: &LensParentsDelta,
     graph: &Graph,
+    node_at: impl Fn(&str) -> Option<usize>,
 ) -> Result<(), String> {
     let rows = changed
         .rows()
         .ok_or_else(|| format!("The lens {name} has no parents"))?;
-    expand_rows(rows, false).map_err(|e| format!("Overview lens {name}: {e}"))?;
+    if !rows.fits(delta) {
+        expand_rows(&rows.to_parents(), false).map_err(|e| format!("Overview lens {name}: {e}"))?;
+    }
     let rest = changed.rest_value();
     if rest.get("groups").is_some_and(|g| !g.is_null())
         || rest["options"].get("groups").is_some_and(|g| !g.is_null())
@@ -201,5 +154,15 @@ pub(crate) fn check_delta(
         ));
     }
     crate::overview::check_lens_owned(name, rest)?;
-    clash(name, delta.containers.iter().map(|c| c.0.as_str()), graph)
+    // The first clash in the graph's order, as `clash` names it.
+    match delta.containers.iter().filter_map(|c| node_at(&c.0)).min() {
+        Some(at) => Err(clashes(name, &graph.nodes[at].id)),
+        None => Ok(()),
+    }
+}
+
+fn clashes(name: &str, id: &str) -> String {
+    format!(
+        "The container {id} of lens {name} is the id of a node of the graph: a host container is not a node"
+    )
 }

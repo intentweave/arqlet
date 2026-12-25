@@ -1,6 +1,6 @@
 // Provisional (#908, #909): a lens defined by parent rows (host containers that are not nodes of the graph) and the `parentsDelta` entry of
 // `setLenses`, in the WASM engine: the answers are those of the same hierarchy given as full paths, a delta is the full new definition,
-// open views keep their definition (open the lens again to follow).
+// open views keep their definition until an overview asks to follow (#1134) or the lens is opened again.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, existsSync} from 'node:fs';
@@ -54,6 +54,17 @@ test('a parentsDelta is the full new definition; open views keep theirs and a vi
   const refused = source.setLenses({l: {parentsDelta: {nodes: [['n3', 'nowhere']]}}});
   assert.equal(refused.ok, false);
   assert.match(refused.error, /nowhere/);
+});
+
+test('an open view follows a parentsDelta with followLens and answers what a view opened then answers', {skip}, () => {
+  const source = engine.openSource(graph, {lenses: {l: {parents: rows(parentOf)}}});
+  const open = source.openView({lens: 'l'});
+  draw(open);
+  const answer = source.setLenses({l: {parentsDelta: {nodes: [['n3', 'B1'], ['n4', null]]}}});
+  assert.equal(answer.ok, true, answer.error);
+  const {sourceRevision, viewKey, caughtUp, lensKey, ...followed} = open.run({op: 'overview', options: {communities: 0}, followLens: true});
+  assert.equal(lensKey, answer.lenses.l);
+  assert.deepEqual(followed, draw(source.openView({lens: 'l'})));
 });
 
 test('parent rows are refused by name when they clash, and replace a graph\'s parentId in their lens', {skip}, () => {

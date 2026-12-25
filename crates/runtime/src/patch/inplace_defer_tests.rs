@@ -712,42 +712,6 @@ fn a_removal_with_a_payload_equals_the_copying_twin() {
     assert!(TAKEN.with(std::cell::Cell::get) - before >= 4);
 }
 
-/// A graph with ports and edge ports is not edited in place (its structure is not the incremental one): the removal takes the
-/// copying path and gives its answer, edge ports included.
-#[test]
-fn removals_leave_ports_and_edge_ports_to_the_copying_path() {
-    let graph = json!({"nodes": [
-        {"id": "a", "kind": "box", "label": "a"}, {"id": "b", "kind": "box", "label": "b"},
-        {"id": "c", "kind": "box", "label": "c"}],
-        "ports": [{"id": "ap", "nodeId": "a", "side": "right", "offset": 0.5}, {"id": "bp", "nodeId": "b", "side": "left", "offset": 0.5}],
-        "edgePorts": [{"edgeId": "ab", "sourcePort": "ap", "targetPort": "bp"}],
-        "edges": [{"id": "ab", "kind": "calls", "source": "a", "target": "b"}, {"id": "bc", "kind": "calls", "source": "b", "target": "c"}]});
-    let open = || {
-        let mut s = EngineSession::new();
-        let a = s.run_value(
-            &json!({"op": "import", "graph": graph.clone(), "limit": 10000, "scene": false,
-            "options": {"communities": 0}}),
-        );
-        assert_eq!(a["ok"], true, "{a}");
-        s
-    };
-    let (mut fast, mut copy) = (open(), open());
-    let before = TAKEN.with(std::cell::Cell::get);
-    for request in [
-        defer(json!({"removeEdges": ["ab"]})),
-        defer(json!({"removeNodes": ["c"]})),
-        defer(json!({"removeNodes": ["a"]})),
-    ] {
-        assert_eq!(fast.run_value(&request), twin(&mut copy, &request));
-    }
-    assert_eq!(state(&mut fast), state(&mut copy));
-    assert_eq!(
-        TAKEN.with(std::cell::Cell::get),
-        before,
-        "left to the copying path"
-    );
-}
-
 // ---- The edge table import keeps (#528, slice 4) ----
 
 /// Acceptance (#528): with `expectWrites: true` the first write in place of a session whose import validated its graph takes the
@@ -1149,18 +1113,12 @@ fn edge_change_script() -> Vec<Value> {
 /// Whether the in-place path takes `request` (which the copying path accepted): everything but a memberships-only patch with no
 /// layout pending (it needs none) and new ends beside a removed node.
 fn takes(request: &Value, pending: bool) -> bool {
-    let patch = &request["patch"];
-    let has = |k: &str| patch.get(k).is_some();
-    let re_ends = patch["changeEdges"].as_array().is_some_and(|l| {
-        l.iter()
-            .any(|c| c.get("source").is_some() || c.get("target").is_some())
-    });
-    let memberships_only = patch
+    let memberships_only = request["patch"]
         .as_object()
         .unwrap()
         .keys()
         .all(|k| k == "memberships" || k == "removeMemberships");
-    !(has("removeNodes") && re_ends) && (pending || !memberships_only)
+    pending || !memberships_only
 }
 
 fn edge_changes_equal_the_copying_twin(communities: usize) {
@@ -1583,4 +1541,594 @@ fn random_streams_beside_communities_equal_the_copying_twin() {
     }
     let taken = TAKEN.with(std::cell::Cell::get) - before;
     assert!(taken > 100, "the in-place path ran: {taken}");
+}
+
+// ---- Moves and new edge ends beside removals (#1220) ----
+
+/// The writes of `changeNodes` with `parentId`, alone and beside removals, changed edges and additions, refusals included, with
+/// whether the in-place path takes each.
+fn move_script() -> Vec<(Value, bool)> {
+    let leaf =
+        |id: &str, parent: &str| json!({"id": id, "kind": "fn", "label": id, "parentId": parent});
+    let to = |id: &str, parent: &str| json!({"id": id, "parentId": parent});
+    let edge =
+        |id: &str, a: &str, b: &str| json!({"id": id, "kind": "calls", "source": a, "target": b});
+    let moves = |list: Value| defer(json!({"changeNodes": list}));
+    vec![
+        // A leaf to another file; a file with its symbols to another package; a node to the top and back under a leaf.
+        (moves(json!([to("p1d0f0s0", "p2d0f0")])), true),
+        (moves(json!([to("p3d0f0", "p4d1")])), true),
+        (
+            moves(json!([{"id": "p5d0f0s1", "parentId": null, "label": "top", "kind": "method"}])),
+            true,
+        ),
+        (moves(json!([to("p5d0f0s1", "p5d0f0s0")])), true),
+        // The last child leaves a container (it is one no more), and comes back.
+        (moves(json!([to("p5d0f0s1", "p5d0f0")])), true),
+        // To the same parent: nothing moves.
+        (moves(json!([to("p1d0f0s1", "p1d0f0")])), true),
+        // Two moves that depend on each other.
+        (
+            moves(json!([to("p6d0f0", "p6d1f1"), to("p6d1f1", "p7d0")])),
+            true,
+        ),
+        // Refusals: below itself, itself, two that make a cycle, an unknown parent, an unknown node, twice.
+        (moves(json!([to("p6d1f1", "p6d0f0s0")])), false),
+        (moves(json!([to("p8d0", "p8d0")])), false),
+        (moves(json!([to("p8", "p9d0"), to("p9", "p8d0")])), false),
+        (moves(json!([to("p1d0f0s1", "nowhere")])), false),
+        (moves(json!([to("nobody", "p1d0f0")])), false),
+        (
+            moves(json!([to("p1d0f0s1", "p2"), to("p1d0f0s1", "p3")])),
+            false,
+        ),
+        // A move beside removals: the old parent goes and the moved node stays.
+        (
+            defer(json!({"changeNodes": [to("p9d0f0s0", "p9d1f0")], "removeNodes": ["p9d0f0"]})),
+            true,
+        ),
+        // Into a removed container: the node would go with it (the copying path's).
+        (
+            defer(json!({"changeNodes": [to("p9d1f0s0", "p9d1f1")], "removeNodes": ["p9d1f1"]})),
+            false,
+        ),
+        // A change of the node that the removal takes: refused by name, left to the copying path below it.
+        (
+            defer(
+                json!({"changeNodes": [to("p10d0f0s0", "p11d0f0")], "removeNodes": ["p10d0f0s0"]}),
+            ),
+            false,
+        ),
+        // Moves with additions below the moved node, edges and removed edges.
+        (
+            defer(
+                json!({"changeNodes": [to("p10d0f0", "p11d0")], "nodes": [leaf("m", "p10d0f0"), leaf("n", "m")],
+                "edges": [edge("mn", "m", "n"), edge("nm", "n", "m"), edge("mm", "m", "m"), edge("mm2", "m", "m")],
+                "removeEdges": ["e1"]}),
+            ),
+            true,
+        ),
+        // New ends beside removed nodes: an edge leaves a removed node and stays.
+        (
+            defer(
+                json!({"changeEdges": [{"id": "mn", "source": "p1d1f0s0", "target": "p1d1f0s1", "weight": 4}], "removeNodes": ["m"]}),
+            ),
+            true,
+        ),
+        // A new end at a removed node is the copying path's.
+        (
+            defer(
+                json!({"changeEdges": [{"id": "mn", "source": "p1d1f1s0"}], "removeNodes": ["p1d1f1s0"]}),
+            ),
+            false,
+        ),
+        // New ends at added nodes beside removals are too.
+        (
+            defer(
+                json!({"changeEdges": [{"id": "e3", "source": "o"}], "nodes": [leaf("o", "p1d1f0")], "removeNodes": ["p1d1f0s5"]}),
+            ),
+            false,
+        ),
+        // Without removals they are taken.
+        (
+            defer(
+                json!({"changeEdges": [{"id": "e3", "source": "q"}], "nodes": [leaf("q", "p1d1f0")]}),
+            ),
+            true,
+        ),
+        // Moved, re-ended and removed in one group, with weight changes.
+        (
+            defer(
+                json!({"changeNodes": [to("q", "p2d0f0"), {"id": "p2d0f0s1", "label": "l", "parentId": "p3"}],
+                "changeEdges": [{"id": "e3", "weight": 7, "target": "q"}], "removeNodes": ["p2d1"], "removeEdges": ["e2"]}),
+            ),
+            true,
+        ),
+    ]
+}
+
+/// A triangle holds no children: a shape change to one, and a child under one, are the whole-graph path's, which refuses.
+fn shaped_moves() -> Vec<(Value, bool)> {
+    vec![
+        (
+            defer(json!({"changeNodes": [{"id": "p11d0f0s0", "shape": "triangle"}]})),
+            false,
+        ),
+        (
+            defer(json!({"changeNodes": [{"id": "p11d0f0s1", "parentId": "p11d0f0s0"}]})),
+            false,
+        ),
+    ]
+}
+
+fn moves_equal_the_copying_twin(communities: usize) {
+    let mut fast = session_with(communities);
+    let mut fast4 = session_with(communities);
+    let mut copy = session_with(communities);
+    for (step, (request, takes)) in move_script().into_iter().chain(shaped_moves()).enumerate() {
+        let before = TAKEN.with(std::cell::Cell::get);
+        let a = fast.run_value(&request);
+        let took = TAKEN.with(std::cell::Cell::get) - before;
+        let a4 = fast4.run_value(&request);
+        let b = twin(&mut copy, &request);
+        assert_eq!(a, b, "step {step}: {request}");
+        assert_eq!(a4, b, "four threads, step {step}");
+        assert_eq!(took, usize::from(takes), "step {step}: {request}: {a}");
+        fast.verify_graph_ids()
+            .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        // A write the copying path took may leave no structure behind (the whole-graph path): the layout makes it again.
+        if !takes || step % 3 == 2 {
+            let expected = state_with(&mut copy, 1);
+            assert_eq!(state_with(&mut fast, 1), expected, "step {step}: {request}");
+            assert_eq!(
+                state_with(&mut fast4, 4),
+                expected,
+                "four threads, step {step}"
+            );
+        }
+    }
+    let last = state_with(&mut fast, 1);
+    assert_eq!(last, state_with(&mut copy, 1));
+    assert_eq!(state_with(&mut fast4, 4), last);
+}
+
+/// Acceptance (#1220): on a session without communities, moves and new ends beside removals are taken in place and give the answers
+/// of the copying path (refusals too) and the same snapshot, scene, rows and content after the layout, for one and four threads.
+#[test]
+fn moves_in_place_equal_the_copying_twin_in_a_flat_session() {
+    moves_equal_the_copying_twin(0);
+    with_kept_table(|| moves_equal_the_copying_twin(0));
+}
+
+/// Acceptance (#1220): the same with `communities` where no container is divided.
+#[test]
+fn moves_in_place_equal_the_copying_twin_without_divided_containers() {
+    moves_equal_the_copying_twin(40);
+}
+
+/// Acceptance (#1220): with a divided top level, a move within a package is taken in place (the communities and their labels are the
+/// copying path's); a move between packages, into or out of the top level, is left to it.
+#[test]
+fn moves_beside_communities_equal_the_copying_twin() {
+    let to = |id: &str, parent: &str| json!({"id": id, "parentId": parent});
+    let moves = |list: Value| defer(json!({"changeNodes": list}));
+    let script = [
+        (moves(json!([to("p1d0f0s1", "p1d1f0")])), true),
+        (moves(json!([to("p1d1f1", "p1d0")])), true),
+        (moves(json!([to("p2d0f0s0", "p2d0f1")])), true),
+        // A leaf that holds a child is a container.
+        (moves(json!([to("p3d0f0s1", "p3d0f0s2")])), true),
+        (
+            defer(
+                json!({"changeNodes": [to("p4d0f0s0", "p4d1f1")], "removeNodes": ["p4d0f0"],
+                "changeEdges": [{"id": "p5d0f0s1-c", "source": "p5d0f0s4", "weight": 50}]}),
+            ),
+            true,
+        ),
+        (moves(json!([to("p6d0f0s1", "p7d0f0")])), false),
+        (moves(json!([{"id": "p8d0f0s0", "parentId": null}])), false),
+        (moves(json!([to("p9d1", "p10")])), false),
+        (moves(json!([to("p11d1", "nowhere")])), false),
+        (moves(json!([to("p11d1", "p11d1f0")])), false),
+    ];
+    let mut fast = session_local();
+    let mut copy = session_local();
+    for (step, (request, takes)) in script.into_iter().enumerate() {
+        let before = TAKEN.with(std::cell::Cell::get);
+        let a = fast.run_value(&request);
+        let took = TAKEN.with(std::cell::Cell::get) - before;
+        assert_eq!(a, twin(&mut copy, &request), "step {step}: {request}");
+        assert_eq!(took, usize::from(takes), "step {step}: {request}: {a}");
+        fast.verify_graph_ids()
+            .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        if step % 3 == 2 {
+            assert_eq!(state(&mut fast), state(&mut copy), "step {step}");
+        }
+    }
+    assert_eq!(state(&mut fast), state(&mut copy));
+}
+
+/// Acceptance (#1220): random groups of moves, new ends, removals and additions, on flat sessions and beside communities.
+#[test]
+fn random_streams_of_moves_equal_the_copying_twin() {
+    for (communities, seeds) in [(0, 8u64), (40, 3), (12, 4)] {
+        let before = TAKEN.with(std::cell::Cell::get);
+        for seed in 1..=seeds {
+            let mut rng = seed * 32_452_843 + communities as u64;
+            let mut next = |bound: usize| {
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((rng >> 33) as usize) % bound
+            };
+            // With `communities` 12 the graph of `local_graph` (its top level divided).
+            let (mut fast, mut copy) = if communities == 12 {
+                (session_local(), session_local())
+            } else {
+                (session_with(communities), session_with(communities))
+            };
+            for step in 0..60 {
+                let node = |next: &mut dyn FnMut(usize) -> usize| {
+                    let p = next(5);
+                    match next(8) {
+                        0 => format!("p{p}"),
+                        1 => format!("p{p}d{}", next(2)),
+                        2 => format!("p{p}d{}f{}", next(2), next(2)),
+                        3 if step > 0 => format!("a{}", next(step)),
+                        _ => format!("p{p}d{}f{}s{}", next(2), next(2), next(5)),
+                    }
+                };
+                let edge = |next: &mut dyn FnMut(usize) -> usize| {
+                    if step > 0 && next(3) == 0 {
+                        format!("r{}", next(step))
+                    } else if communities == 12 {
+                        format!("p{}d{}f{}s{}-c", next(5), next(2), next(2), 1 + next(4))
+                    } else {
+                        format!("e{}", next(60))
+                    }
+                };
+                let mut patch = serde_json::Map::new();
+                for _ in 0..1 + next(3) {
+                    let (key, value) = match next(8) {
+                        0..=2 => {
+                            let parent = if next(12) == 0 {
+                                Value::Null
+                            } else {
+                                json!(node(&mut next))
+                            };
+                            (
+                                "changeNodes",
+                                json!([{"id": node(&mut next), "parentId": parent}]),
+                            )
+                        }
+                        3 => (
+                            "changeEdges",
+                            json!([{"id": edge(&mut next), "target": node(&mut next)}]),
+                        ),
+                        4 => ("removeNodes", json!([node(&mut next)])),
+                        5 => (
+                            "nodes",
+                            json!([{"id": format!("a{step}"), "kind": "fn", "label": "a", "parentId": node(&mut next)}]),
+                        ),
+                        6 => (
+                            "edges",
+                            json!([{"id": format!("r{step}"), "kind": "calls", "source": node(&mut next), "target": node(&mut next)}]),
+                        ),
+                        _ => ("removeEdges", json!([edge(&mut next)])),
+                    };
+                    patch.insert(key.into(), value);
+                }
+                let request = defer(Value::Object(patch));
+                let a = fast.run_value(&request);
+                assert_eq!(
+                    a,
+                    twin(&mut copy, &request),
+                    "communities {communities} seed {seed} step {step}: {request}"
+                );
+                fast.verify_graph_ids().unwrap_or_else(|e| {
+                    panic!("communities {communities} seed {seed} step {step}: {e}")
+                });
+                if step % 15 == 14 {
+                    assert_eq!(
+                        state(&mut fast),
+                        state(&mut copy),
+                        "communities {communities} seed {seed} step {step}"
+                    );
+                }
+            }
+            assert_eq!(state(&mut fast), state(&mut copy), "seed {seed}");
+        }
+        let taken = TAKEN.with(std::cell::Cell::get) - before;
+        assert!(taken > 20, "communities {communities}: {taken} in place");
+    }
+}
+
+/// Side fix (#1220): the rules of triangles and polygons are refused on every path, whether the session keeps a structure or not
+/// (the incremental and in-place paths did not check them).
+#[test]
+fn a_cornered_shape_holds_no_children_on_any_path() {
+    // A flat session, one with communities and a bounded view (its writes edit the whole graph).
+    for (communities, limit) in [(0, 10000), (40, 10000), (0, 100)] {
+        let mut s = EngineSession::new();
+        let a = s.run_value(&json!({"op": "import", "graph": graph(), "limit": limit, "scene": false,
+            "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}}));
+        assert_eq!(a["ok"], true, "{a}");
+        let a = s.run_value(&defer(
+            json!({"changeNodes": [{"id": "p11d0f0s0", "shape": "triangle"}]}),
+        ));
+        assert_eq!(a["ok"], true, "{a}");
+        state(&mut s);
+        for refused in [
+            json!({"changeNodes": [{"id": "p11d0f0s1", "parentId": "p11d0f0s0"}]}),
+            json!({"nodes": [{"id": "kid", "kind": "fn", "label": "kid", "parentId": "p11d0f0s0"}]}),
+            json!({"changeNodes": [{"id": "p11d0f0", "shape": "triangle"}]}),
+            json!({"nodes": [{"id": "flat", "kind": "fn", "label": "f", "shape": "polygon"}]}),
+        ] {
+            for layout in ["defer", "now"] {
+                let a = s.run_value(
+                    &json!({"op": "patch", "layout": layout, "scene": false, "patch": refused}),
+                );
+                assert_eq!(a["ok"], false, "{layout} {refused}: {a}");
+                state(&mut s);
+            }
+        }
+    }
+}
+
+// ---- Ports, edge ports and buses (#1220) ----
+
+/// Six boxes with two files each of four symbols; every first symbol has a port, edges between the boxes are bound to them, and two
+/// buses, one of edges and one with taps.
+fn hanging_graph() -> Value {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut ports = Vec::new();
+    let mut edge_ports = Vec::new();
+    for p in 0..6 {
+        nodes.push(json!({"id": format!("p{p}"), "kind": "box", "label": format!("p{p}")}));
+        for f in 0..2 {
+            let file = format!("p{p}f{f}");
+            nodes.push(
+                json!({"id": file, "kind": "file", "label": file, "parentId": format!("p{p}")}),
+            );
+            for s in 0..4 {
+                let id = format!("{file}s{s}");
+                nodes.push(json!({"id": id, "kind": "fn", "label": id, "parentId": file}));
+                if s > 0 {
+                    edges.push(json!({"id": format!("{id}-c"), "kind": "calls", "source": format!("{file}s{}", s - 1), "target": id}));
+                }
+            }
+            ports.push(json!({"id": format!("{file}-out"), "nodeId": format!("{file}s0"), "side": "right", "offset": 0.5}));
+            ports.push(json!({"id": format!("{file}-in"), "nodeId": format!("{file}s0"), "side": "left", "offset": 0.5}));
+        }
+    }
+    for p in 0..6 {
+        let (a, b) = (format!("p{p}f0"), format!("p{}f1", (p + 1) % 6));
+        let id = format!("far{p}");
+        edges.push(json!({"id": id, "kind": "calls", "source": format!("{a}s0"), "target": format!("{b}s0")}));
+        edge_ports.push(json!({"edgeId": id, "sourcePort": format!("{a}-out"), "targetPort": format!("{b}-in")}));
+    }
+    let tap =
+        |n: &str| json!({"edge": format!("tap-{n}"), "node": n, "toBus": true, "kind": "connects"});
+    json!({"nodes": nodes, "edges": edges, "ports": ports, "edgePorts": edge_ports, "buses": [
+        {"id": "trunk", "edges": ["far0", "far1"]},
+        {"id": "can", "label": "CAN", "edges": [], "taps": [tap("p0f0s1"), tap("p3f0s1"), tap("p5f1s2")]}]})
+}
+
+/// The writes on a graph with ports and buses, and whether the in-place path takes each.
+fn hanging_script() -> Vec<(Value, bool)> {
+    let leaf =
+        |id: &str, parent: &str| json!({"id": id, "kind": "fn", "label": id, "parentId": parent});
+    let edge =
+        |id: &str, a: &str, b: &str| json!({"id": id, "kind": "calls", "source": a, "target": b});
+    vec![
+        (
+            defer(json!({"nodes": [leaf("g", "p1f0"), leaf("h", "p1f0")],
+                "edges": [edge("gh", "g", "h"), edge("hg", "h", "g"), edge("gg", "g", "g"), edge("gh2", "g", "h")]})),
+            true,
+        ),
+        (
+            defer(
+                json!({"memberships": {"dimensions": [{"id": "t", "groups": [{"id": "a", "members": ["g"]}]}]}}),
+            ),
+            // Memberships alone, with the patch above pending (with nothing pending the plain path answers it).
+            true,
+        ),
+        (
+            defer(
+                json!({"changeNodes": [{"id": "g", "label": "renamed"}, {"id": "p2f0s0", "kind": "method"}]}),
+            ),
+            true,
+        ),
+        (
+            defer(json!({"changeEdges": [{"id": "far2", "weight": 5}]})),
+            true,
+        ),
+        // Removals: a bound edge (its binding and bus membership go), a node with ports and a tap.
+        (defer(json!({"removeEdges": ["far0"]})), true),
+        (defer(json!({"removeNodes": ["p0f0s1"]})), true),
+        (defer(json!({"removeNodes": ["p2f0s0", "h"]})), true),
+        (defer(json!({"removeNodes": ["p5"]})), true),
+        // An edge and a node removed and added again under the same ids.
+        (
+            defer(json!({"removeEdges": ["far3"], "removeNodes": ["p3f0s1"],
+                "edges": [edge("p3f0s1-c", "p3f0s0", "p3f0s1")], "nodes": [leaf("p3f0s1", "p3f0")]})),
+            true,
+        ),
+        // The last members of the buses go: the buses go.
+        (
+            defer(json!({"removeEdges": ["far1"], "removeNodes": ["p3f0s1"]})),
+            true,
+        ),
+        (
+            defer(json!({"changeNodes": [{"id": "p1f0s1", "parentId": "p1f1"}]})),
+            true,
+        ),
+        // New ends move bindings and bus members: the copying path's.
+        (
+            defer(json!({"changeEdges": [{"id": "far4", "target": "p4f0s1"}]})),
+            false,
+        ),
+        // A bound edge removed and added again under its id keeps its binding, which the new ends must match: left to the
+        // copying path, which refuses other ends.
+        (
+            defer(json!({"removeEdges": ["far3"], "edges": [edge("far3", "p0f0s0", "p4f1s0")]})),
+            false,
+        ),
+        // Refusals.
+        (defer(json!({"removeEdges": ["far0"]})), false),
+        (defer(json!({"nodes": [leaf("g", "p1f0")]})), false),
+        // A write of the copying path leaves no structure behind on such a graph (the whole-graph path); one laid out at once
+        // makes it again, and the next write is in place.
+        (
+            json!({"op": "patch", "layout": "now", "scene": false, "patch": {"changeNodes": [{"id": "g", "label": "again"}]}}),
+            false,
+        ),
+        (defer(json!({"nodes": [leaf("k", "p1f0")]})), true),
+    ]
+}
+
+fn hanging_session(graph: Value, communities: usize) -> EngineSession {
+    let mut s = EngineSession::new();
+    let a = s.run_value(
+        &json!({"op": "import", "graph": graph, "limit": 10000, "scene": false,
+        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    // One immediate write: the session keeps the structure of its source graph from then on.
+    let a = s.run_value(&json!({"op": "patch", "layout": "now", "scene": false,
+        "patch": {"changeNodes": [{"id": "p0f0s0", "label": "warm"}]}}));
+    assert_eq!(a["ok"], true, "{a}");
+    s
+}
+
+/// Acceptance (#1220): writes on a graph with ports, edge ports and buses are taken in place and give the answers, snapshot, scene
+/// and rows of the copying path, for one thread and four; new ends and refusals are left to it.
+#[test]
+fn writes_on_ports_and_buses_in_place_equal_the_copying_twin() {
+    for communities in [0, 40] {
+        let mut fast = hanging_session(hanging_graph(), communities);
+        let mut fast4 = hanging_session(hanging_graph(), communities);
+        let mut copy = hanging_session(hanging_graph(), communities);
+        for (step, (request, takes)) in hanging_script().into_iter().enumerate() {
+            let before = TAKEN.with(std::cell::Cell::get);
+            let a = fast.run_value(&request);
+            let took = TAKEN.with(std::cell::Cell::get) - before;
+            let a4 = fast4.run_value(&request);
+            let b = twin(&mut copy, &request);
+            assert_eq!(a, b, "step {step}: {request}");
+            assert_eq!(a4, b, "four threads, step {step}");
+            assert_eq!(took, usize::from(takes), "step {step}: {request}: {a}");
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("step {step}: {e}"));
+            // A write of the copying path may leave no structure behind: the layout makes it again.
+            if !takes || step % 3 == 2 {
+                let expected = state_with(&mut copy, 1);
+                assert_eq!(state_with(&mut fast, 1), expected, "step {step}: {request}");
+                assert_eq!(
+                    state_with(&mut fast4, 4),
+                    expected,
+                    "four threads, step {step}"
+                );
+            }
+        }
+        let last = state_with(&mut fast, 1);
+        assert_eq!(last, state_with(&mut copy, 1));
+        assert_eq!(state_with(&mut fast4, 4), last);
+    }
+}
+
+/// Acceptance (#1220): forwards name nodes below their port's node, so a removal or a move beside them is the copying path's, which
+/// refuses what breaks one; other writes are taken in place.
+#[test]
+fn removals_beside_forwards_are_left_to_the_copying_path() {
+    let mut graph = hanging_graph();
+    graph["ports"].as_array_mut().unwrap().push(
+        json!({"id": "box", "nodeId": "p1", "side": "right", "offset": 0.5,
+            "forwards": [{"node": "p1f0s0", "port": "p1f0-out"}]}),
+    );
+    let mut fast = hanging_session(graph.clone(), 0);
+    let mut copy = hanging_session(graph, 0);
+    for (request, takes) in [
+        (
+            defer(json!({"nodes": [{"id": "g", "kind": "fn", "label": "g", "parentId": "p1f1"}]})),
+            true,
+        ),
+        (defer(json!({"removeNodes": ["p1f0s0"]})), false),
+        (
+            defer(json!({"changeNodes": [{"id": "p1f0s0", "parentId": "p2f0"}]})),
+            false,
+        ),
+        (defer(json!({"removeNodes": ["p4f0s1"]})), false),
+    ] {
+        let before = TAKEN.with(std::cell::Cell::get);
+        let a = fast.run_value(&request);
+        assert_eq!(a, twin(&mut copy, &request), "{request}");
+        assert_eq!(
+            TAKEN.with(std::cell::Cell::get) - before,
+            usize::from(takes),
+            "{request}"
+        );
+        assert_eq!(state(&mut fast), state(&mut copy), "{request}");
+    }
+}
+
+/// Acceptance (#1220): random streams of removals, additions and changes on a graph with ports and buses.
+#[test]
+fn random_streams_on_ports_and_buses_equal_the_copying_twin() {
+    let before = TAKEN.with(std::cell::Cell::get);
+    for seed in 1..=8u64 {
+        let mut rng = seed * 49_979_687;
+        let mut next = |bound: usize| {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((rng >> 33) as usize) % bound
+        };
+        let communities = if seed % 2 == 0 { 0 } else { 40 };
+        let mut fast = hanging_session(hanging_graph(), communities);
+        let mut copy = hanging_session(hanging_graph(), communities);
+        for step in 0..40 {
+            let file = format!("p{}f{}", next(6), next(2));
+            let node = format!("{file}s{}", next(4));
+            let edge = if next(3) == 0 {
+                format!("far{}", next(6))
+            } else {
+                format!("{file}s{}-c", 1 + next(3))
+            };
+            let patch = match next(7) {
+                0 => json!({"removeEdges": [edge]}),
+                1 => json!({"removeNodes": [node]}),
+                2 => {
+                    json!({"removeNodes": [node], "nodes": [{"id": node, "kind": "fn", "label": "back", "parentId": file}]})
+                }
+                3 => {
+                    json!({"removeEdges": [edge], "edges": [{"id": edge, "kind": "calls", "source": node, "target": file}]})
+                }
+                4 => {
+                    json!({"edges": [{"id": format!("r{step}"), "kind": "calls", "source": node, "target": file}]})
+                }
+                5 => json!({"changeEdges": [{"id": edge, "weight": next(5)}]}),
+                _ => json!({"changeNodes": [{"id": node, "parentId": file}]}),
+            };
+            let request = defer(patch);
+            assert_eq!(
+                fast.run_value(&request),
+                twin(&mut copy, &request),
+                "seed {seed} step {step}: {request}"
+            );
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
+            if step % 8 == 7 {
+                assert_eq!(
+                    state(&mut fast),
+                    state(&mut copy),
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+        assert_eq!(state(&mut fast), state(&mut copy), "seed {seed}");
+    }
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    assert!(taken > 80, "the in-place path ran: {taken}");
 }
