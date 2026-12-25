@@ -189,8 +189,8 @@ sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api 
 - **0.19 (planned after 0.18.0):** focus on the write path with an ADR first (#859); single-pass layout for what still falls back
   (#398, #855, #220); lenses (#657, #726, #749); and the feedback of hosts on 0.18.
   Plan for #398's organic path (ADR 0062 section 7, provisional): a progressive picture (constructive first, the stress path as a later request, replaced only if better) instead of a rule that guesses the path.
-- **Later, from the 0.19 plan of 2026-12-14:** lens features and display gaps on that base: the query as a group (#753), keeping places on a lens switch (#749),
-  collapsible lanes (#727), adding an aspect without moving the rest (#708), the remaining steps of lenses for every layout (#726),
+- **Later, from the 0.19 plan of 2026-12-14:** lens features and display gaps on that base (built since: the query as
+  a group, #753, and keeping places on a lens switch, #749): collapsible lanes (#727), adding an aspect without moving the rest (#708), the remaining steps of lenses for every layout (#726),
   edge labels beyond the overview (#714), details inside a box (#725), label geometry (#712), time on edges (#715), overlapping
   groups (#733); the lens expression and search (#657, #658, #659, #577, the semantic-search ADR #455), demand queries 8b to 8f
   (#691); the relational store example (#282) and the comparison oracle (#452).

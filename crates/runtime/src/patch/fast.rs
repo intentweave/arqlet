@@ -19,8 +19,8 @@ use arqlet_layout::communities::COMMUNITY_KIND;
 use arqlet_layout::overview::COMMUNITY_PREFIX;
 use arqlet_model::ids::Table;
 use arqlet_model::{
-    Edge, Graph, GraphIndex, GraphPatch, Memberships, Node, NodeLookup, PatchCache, Snapshot,
-    ViewStructure, Whole,
+    Edge, EdgeChange, Graph, GraphIndex, GraphPatch, Memberships, Node, NodeLookup, PatchCache,
+    Snapshot, ViewStructure, Whole,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -1621,18 +1621,54 @@ impl Detached {
                 .get(id, |p| view.nodes[p].id.as_str())
                 .filter(|&p| p < real)
         };
-        // Whether the link of two nodes is in a divided container (a node with itself or one above it is in none).
-        let linked = |a: usize, b: usize| {
+        let line = |a: usize| {
             let mut chain = vec![a];
             while let Some(p) = up(*chain.last().expect("a chain")) {
                 chain.push(p);
             }
+            chain
+        };
+        // Whether the link of two nodes is in a divided container (a node with itself or one above it is in none).
+        let linked = |a: usize, b: usize| {
+            let chain = line(a);
             let mut at = Some(b);
             while let Some(u) = at.filter(|u| !chain.contains(u)) {
                 at = up(u);
             }
             at != Some(a) && at != Some(b) && divided.contains(&at)
         };
+        // A move that changes what communities are made of (`moves` would decline it, but only once the counts are made, which
+        // is a pass over the whole graph: #1239).
+        if patch.change_nodes.iter().any(|c| {
+            let Some(parent) = &c.parent_id else {
+                return false;
+            };
+            let Some(i) = find(&c.id) else {
+                return false;
+            };
+            if self.graph.nodes[i].parent_id == *parent {
+                return false;
+            }
+            let to = parent.as_deref().and_then(find);
+            if to.is_none() && parent.is_some() {
+                return false;
+            }
+            if divided.contains(&up(i)) || divided.contains(&to) {
+                return true;
+            }
+            let before = line(i);
+            let mut after = vec![i];
+            after.extend(to.map(&line).unwrap_or_default());
+            let child = |line: &[usize], d: Option<usize>| match d {
+                None => line.last().copied(),
+                Some(d) => line.iter().position(|&x| x == d).map(|at| line[at - 1]),
+            };
+            std::iter::once(None)
+                .chain(before[1..].iter().chain(&after[1..]).map(|&d| Some(d)))
+                .any(|d| divided.contains(&d) && child(&before, d) != child(&after, d))
+        }) {
+            return false;
+        }
         let gone: HashSet<usize> = patch
             .remove_nodes
             .iter()
@@ -1652,18 +1688,31 @@ impl Detached {
         {
             return false;
         }
-        let named: HashSet<&str> = patch
+        let named: HashMap<&str, Option<&EdgeChange>> = patch
             .remove_edges
             .iter()
-            .map(String::as_str)
-            .chain(patch.change_edges.iter().map(|c| c.id.as_str()))
+            .map(|id| (id.as_str(), None))
+            .chain(patch.change_edges.iter().map(|c| (c.id.as_str(), Some(c))))
             .collect();
         if named.is_empty() && gone.is_empty() {
             return true;
         }
         !self.graph.edges.iter().zip(&self.ends).any(|(e, &ends)| {
-            matches!(ends, (Some(a), Some(b))
-                if (gone.contains(&a) || gone.contains(&b) || named.contains(e.id.as_str())) && linked(a, b))
+            let (Some(a), Some(b)) = ends else {
+                return false;
+            };
+            let change = named.get(e.id.as_str());
+            if !(gone.contains(&a) || gone.contains(&b) || change.is_some()) {
+                return false;
+            }
+            // Where the link was, and where new ends put it.
+            linked(a, b)
+                || change.copied().flatten().is_some_and(|c| {
+                    let end =
+                        |id: &Option<String>, old| id.as_deref().and_then(find).unwrap_or(old);
+                    let (x, y) = (end(&c.source, a), end(&c.target, b));
+                    (x, y) != (a, b) && linked(x, y)
+                })
         })
     }
 
