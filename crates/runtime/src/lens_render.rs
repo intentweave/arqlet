@@ -1806,20 +1806,39 @@ fn carried(
         );
     }
     // Provisional (#749): a switch that only adds whole new groups keeps every box where it is.
-    let why = match appended(prev, resolved) {
+    // The new lens prepared for a drawing, not laid out: made once, for whichever path asks first (#1025).
+    let mut shown = None;
+    let why = match appended(prev, resolved, &mut shown) {
         Ok(snapshot) => return Ok((snapshot, ("append", None))),
         Err(why) => why,
     };
     // Provisional (#749): a switch that only removes members or edges continues the old drawing without them.
-    let why = match removed(view, resolved) {
+    let why = match removed(view, resolved, &mut shown) {
         Ok(snapshot) => return Ok((snapshot, ("removal", None))),
         Err(removal) => format!("{why}; removal: {removal}"),
     };
     // Provisional (#749): else, in a view above `PINS_FIRST_NODES`, the new lens is laid out from the order of the old drawing
     // (`stableOrder`). Below it the pins hold every place (measured: 12 of 12 in a view of 12 boxes), which is better than moving by
     // the room the layout needs; above it the pins keep a few (20 of 376 at 300 persons).
+    // Provisional (#1025): a switch after which no box is in the group it was in (a regrouping) has no rank or order to keep and
+    // nothing to pin: it is drawn as a fresh request draws it.
+    let groups: BTreeMap<&str, Option<&str>> = prev
+        .whole_graph()
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    if !resolved
+        .derived
+        .nodes
+        .iter()
+        .any(|n| groups.get(n.id.as_str()) == Some(&n.parent_id.as_deref()))
+    {
+        let why = format!("{why}; order: no box stays in its group");
+        return Ok((lay_out(resolved)?, ("pins", Some(why))));
+    }
     let why = if resolved.derived.nodes.len() > PINS_FIRST_NODES {
-        match ordered(view, resolved) {
+        match ordered(view, resolved, &mut shown) {
             Ok(snapshot) => return Ok((snapshot, ("order", Some(why)))),
             Err(order) => format!("{why}; order: {order}"),
         }
@@ -1861,12 +1880,33 @@ fn carried(
     Ok((snapshot, ("pins", Some(why))))
 }
 
+/// The new lens prepared for a drawing (`defer_import` with the import options of a containers lens), in `slot`: the append, the
+/// removal and the order path read the same one.
+fn shown_of<'a>(
+    slot: &'a mut Option<Snapshot>,
+    resolved: &Resolved,
+) -> Result<&'a Snapshot, String> {
+    if slot.is_none() {
+        let options =
+            crate::options_from_patch(&import_options(false, None, resolved.labels.as_ref()))?;
+        let limit = resolved.derived.nodes.len().max(1);
+        let (shown, _) = crate::defer_import(resolved.derived.clone(), limit, &options)?;
+        *slot = Some(shown);
+    }
+    slot.as_ref()
+        .ok_or_else(|| "the lens was not prepared".to_string())
+}
+
 /// Provisional (#749, ADR 0049 A5): the new drawing of a lens whose derived graph only grew by whole new top-level groups (or
 /// leaves) and edges, as the old drawing with the new boxes placed beyond its last rank and the new routes built around what
 /// stays (`arqlet_layout::append_in_place`, the in-place machinery of ADR 0040 step 4): no box of the old drawing moves. The new
 /// groups are laid out as a drawing of their own first. `Err` says why not (a member removed or changed, a member that joins a
 /// group the drawing has, lanes, buses, a gate of the completion); the caller then holds the places by pins.
-fn appended(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
+fn appended(
+    prev: &Snapshot,
+    resolved: &Resolved,
+    slot: &mut Option<Snapshot>,
+) -> Result<Snapshot, String> {
     if resolved.lanes || resolved.bus.is_some() || !prev.whole_graph().buses.is_empty() {
         return Err("append is built for containers without buses".into());
     }
@@ -1915,12 +1955,17 @@ fn appended(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
         .collect();
     let sub: Graph = serde_json::from_value(json!({"nodes": sub_nodes, "edges": sub_edges}))
         .map_err(|e| e.to_string())?;
-    let options = crate::options_from_patch(&import_options(false, None, None))?;
-    let limit = new.nodes.len().max(1);
-    let (own, _) = crate::import_graph_counted(sub, limit, &options)?;
-    let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
+    let shown = shown_of(slot, resolved)?;
+    if prev.options.edge_labels != shown.options.edge_labels {
+        return Err("the edge labels of the lens differ from those of the drawing".into());
+    }
+    // Before the new groups are laid out on their own, which a declined append would pay for nothing (#1025).
+    arqlet_layout::append_work_check(&shown.graph, prev)?;
+    let options =
+        crate::options_from_patch(&import_options(false, None, resolved.labels.as_ref()))?;
+    let (own, _) = crate::import_graph_counted(sub, new.nodes.len().max(1), &options)?;
     let mut snapshot = arqlet_layout::append_in_place(&shown.graph, prev, &shown.options, &own)?;
-    beside_the_import(&mut snapshot, &shown);
+    beside_the_import(&mut snapshot, shown);
     Ok(snapshot)
 }
 
@@ -1941,7 +1986,11 @@ fn beside_the_import(snapshot: &mut Snapshot, shown: &Snapshot) {
 /// not change keeps its place, and so do those that would; the routes at what went are drawn again around the routes that stay).
 /// `Err` says why not (a member added or changed, lanes, buses, a collapsed group, a gate of the completion); the caller then holds
 /// the places by pins.
-fn removed(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
+fn removed(
+    view: &LensView,
+    resolved: &Resolved,
+    slot: &mut Option<Snapshot>,
+) -> Result<Snapshot, String> {
     let prev = &view.snapshot;
     // The same rendering as the drawing continued: what a lens draws beside its members (the strategy, bus lines, the options of
     // the import) is not carried by the patch.
@@ -1974,10 +2023,7 @@ fn removed(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
     if new.nodes.len() == old.nodes.len() && new.edges.len() == old.edges.len() {
         return Err("nothing was removed".into());
     }
-    let options =
-        crate::options_from_patch(&import_options(false, None, resolved.labels.as_ref()))?;
-    let limit = new.nodes.len().max(1);
-    let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
+    let shown = shown_of(slot, resolved)?;
     // The import options of the lens are those of the drawing (the weights of merged edges are the drawing's own outcome).
     let (mut was, mut now) = (prev.options.clone(), shown.options.clone());
     (was.aggregate_weights, now.aggregate_weights) = Default::default();
@@ -1996,7 +2042,7 @@ fn removed(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
             return Err(format!("the continued drawing has a new defect ({item})"));
         }
     }
-    beside_the_import(&mut snapshot, &shown);
+    beside_the_import(&mut snapshot, shown);
     Ok(snapshot)
 }
 
@@ -2009,7 +2055,11 @@ const PINS_FIRST_NODES: usize = 60;
 /// (`stableOrder`): every box of the old drawing that keeps its rank and order keeps them, and moves only by what the new drawing
 /// needs in room (the channels widen). The routes are those of a complete layout, so there is no routing of new routes beside full
 /// channels. `Err` says why not (another rendering, lanes, buses, a collapsed group, an option the drawing was not made with).
-fn ordered(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
+fn ordered(
+    view: &LensView,
+    resolved: &Resolved,
+    slot: &mut Option<Snapshot>,
+) -> Result<Snapshot, String> {
     let prev = &view.snapshot;
     if view.strategy != resolved.strategy || view.group_buses != resolved.group_buses {
         return Err("the rendering (strategy or bus lines) changes".into());
@@ -2020,11 +2070,7 @@ fn ordered(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
     if !prev.collapsed_ids.is_empty() {
         return Err("a group of the drawing is collapsed".into());
     }
-    let new = &resolved.derived;
-    let options =
-        crate::options_from_patch(&import_options(false, None, resolved.labels.as_ref()))?;
-    let limit = new.nodes.len().max(1);
-    let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
+    let shown = shown_of(slot, resolved)?;
     let (mut was, mut now) = (prev.options.clone(), shown.options.clone());
     (was.aggregate_weights, now.aggregate_weights) = Default::default();
     if was != now {
@@ -2035,9 +2081,22 @@ fn ordered(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
     let dirty: BTreeSet<String> = shown.graph.nodes.iter().map(|n| n.id.clone()).collect();
     let mut with = shown.options.clone();
     with.stable_order = true;
-    let mut snapshot = arqlet_layout::compute(&shown.graph, Some(prev), &dirty, &with)?;
-    beside_the_import(&mut snapshot, &shown);
+    let mut snapshot =
+        arqlet_layout::compute(&shown.graph, Some(&ranks_in_a_row(prev)), &dirty, &with)?;
+    beside_the_import(&mut snapshot, shown);
     Ok(snapshot)
+}
+
+/// Provisional (#1025): the drawing as the order of `ordered` reads it: the ranks of every area's plan in one row, rank after
+/// rank. A layout takes the order within a new rank from a box's share of its earlier rank, so where ranks merge (an edge kind
+/// went) boxes of different ranks were interleaved, and boxes that nothing asked to move changed places. In one row every box
+/// comes after all boxes of the ranks before its own; where no rank merges or splits, the order within a rank is the same.
+fn ranks_in_a_row(prev: &Snapshot) -> Snapshot {
+    let mut out = prev.clone();
+    for plan in out.layered_plans.values_mut() {
+        plan.ranks = vec![plan.ranks.concat()];
+    }
+    out
 }
 
 /// Switches a lens view to another resolved lens (ADR 0049 A5, criterion 7). Without `start.carry` it is a new layout. With it the

@@ -1,0 +1,1 @@
+- A lens switch with `start.carry` after which no box is in the group it was in (a regrouping of everything) is drawn as a fresh request draws it: kind to workplace at 300 persons takes 1078 instead of 1611 million instructions, with no shared line and fewer crossings (#1025).

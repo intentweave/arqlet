@@ -1,0 +1,1 @@
+- A lens switch with `start.carry` that appends to the drawing keeps the lens's `render.edgeLabels` (they were dropped), and a switch that changes them is not appended (#1025).

@@ -229,6 +229,28 @@ fn a_request_without_start_is_a_fresh_layout_as_before() {
     assert_eq!(plain["scene"], open(&g, lens(json!({})))["scene"]);
 }
 
+#[test]
+fn an_appended_drawing_keeps_the_edge_labels_of_the_lens() {
+    // The append drew with the import options of a lens without labels, so `render.edgeLabels` was lost.
+    let g = graph(100, 10, 1);
+    let labelled = |mut l: Value| {
+        l["render"]["edgeLabels"] =
+            json!({"aggregate:count": {"text": "", "width": 56, "height": 16}});
+        l
+    };
+    let before = open(&g, labelled(no_awards()));
+    let after = switch(&g, &before, labelled(lens(json!({}))));
+    assert_eq!(after["carriedBy"], json!("append"), "{after}");
+    assert_eq!(
+        after["snapshot"]["options"],
+        open(&g, labelled(lens(json!({}))))["snapshot"]["options"]
+    );
+    // Labels that change with the switch are not appended to.
+    let changed = switch(&g, &before, lens(json!({})));
+    assert_eq!(changed["ok"], json!(true), "{changed}");
+    assert_ne!(changed["carriedBy"], json!("append"), "{changed}");
+}
+
 // ---- Removals (#749 criterion 2): a filter that drops members or an edge kind continues the drawing without them.
 
 fn no_knows() -> Value {
@@ -415,7 +437,7 @@ fn parents(answer: &Value) -> BTreeMap<String, Option<String>> {
 /// `max_lost`: how many of that set the carried drawing may change (an explicit bound, not a share):
 /// - add the awards at 300 persons: 1 (measured: one institution swaps with a neighbour, the order sweep of the continued layout
 ///   wins more than the 2 % margin of `stableOrder`);
-/// - awards in and knows out at 100 persons: 10 (measured: all ten institutions; open, `benchmarks/results/lens-carry-order-20261219.md`);
+/// - awards in and knows out: 0 (#1025: the ranks that merge when the `knows` edges go are read in their old order, rank by rank);
 /// - a regrouping: 0, and the set is empty: the groups differ, so no box has the same parent and rank in the old and the fresh
 ///   drawing and there is nothing to keep (the assertion records that, it does not test a carry).
 fn assert_order(
@@ -509,9 +531,28 @@ fn an_addition_with_a_removal_keeps_the_ranks_and_order_of_the_boxes_a_fresh_lay
         no_awards(),
         lens(json!({"edgeKinds": ["knows"]})),
         "100 persons, awards in, knows out",
-        10,
+        0,
     );
     assert_eq!(after["carriedBy"], json!("order"), "{after}");
+    // #1025: the ranks that merge are read in their old order, so the boxes of each old first rank keep their places
+    // (40 of 127 before, with the old ranks interleaved by their relative places).
+    assert!(after["keptInOrder"].as_u64().unwrap() >= 90, "{after}");
+}
+
+#[test]
+fn a_mixed_switch_at_300_persons_keeps_the_ranks_and_order_of_the_boxes_a_fresh_layout_would_keep()
+{
+    let after = assert_order(
+        300,
+        20,
+        no_awards(),
+        lens(json!({"edgeKinds": ["knows"]})),
+        "300 persons, awards in, knows out",
+        0,
+    );
+    assert_eq!(after["carriedBy"], json!("order"), "{after}");
+    // 173 of 376 before (#1025).
+    assert!(after["keptInOrder"].as_u64().unwrap() >= 300, "{after}");
 }
 
 #[test]
@@ -525,6 +566,33 @@ fn a_regrouping_keeps_the_ranks_and_order_of_the_boxes_a_fresh_layout_would_keep
         "100 persons, workplace to kind",
         0,
     );
+}
+
+#[test]
+fn a_regrouping_that_leaves_no_box_in_its_group_is_drawn_as_a_fresh_request_draws_it() {
+    // #1025: from kind to workplace every box changes its group, so there is no rank or order to keep: the order path cost
+    // half a layout more than a fresh request at 300 persons and drew 8 % more crossings and a shared line.
+    for (persons, institutions) in [(100, 10), (300, 20)] {
+        let g = graph(persons, institutions, 1);
+        let before = open(&g, by_kind());
+        let after = switch(&g, &before, lens(json!({})));
+        assert_eq!(after["ok"], json!(true), "{after}");
+        assert_eq!(after["carriedBy"], json!("pins"), "{persons}");
+        assert!(
+            after["appendDeclined"]
+                .as_str()
+                .unwrap()
+                .contains("no box stays in its group"),
+            "{}",
+            after["appendDeclined"]
+        );
+        assert_eq!(after["keptInOrder"], json!(0), "{persons}");
+        assert_eq!(
+            after["scene"],
+            open(&g, lens(json!({})))["scene"],
+            "{persons}"
+        );
+    }
 }
 
 #[test]

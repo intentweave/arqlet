@@ -1,0 +1,1 @@
+- A lens switch with `start.carry` whose append is declined no longer lays the new groups out first (#1025).
