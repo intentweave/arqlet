@@ -4482,9 +4482,10 @@ let sceneDifferenceDiffer = 0;
   const whole = ask({op: 'sceneDifference', from: held.version});
   if (whole.reason !== 'differenceNotSmaller' || !whole.scene) verdict += ' (no whole scene where the difference is not shorter)';
   held = applySceneDifference(held, whole);
-  ask({op: 'release', parts: ['sceneHeld'], scene: false});
-  ask({op: 'sessionLimit', maxBytes: ask({op: 'sessionLimit'}).bytes + 10});
-  if (ask({op: 'sceneDifference'}).error !== 'tooLarge') verdict += ' (a kept scene over the cap is not refused)';
+  // The collapsed scene is kept; capped at what the session holds, the expanded one does not fit.
+  ask({op: 'sessionLimit', maxBytes: ask({op: 'sessionLimit'}).bytes});
+  ask({op: 'toggle', nodeId: 'root', scene: false});
+  if (ask({op: 'sceneDifference', from: held.version}).error !== 'tooLarge') verdict += ' (a kept scene over the cap is not refused)';
   wasmText.close(handle);
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
