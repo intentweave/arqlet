@@ -7562,7 +7562,7 @@ impl EngineSession {
         self.pending = None;
         let mut answer = self.summary(with_scene)?;
         if let (Some(report), Some(map)) = (report, answer.as_object_mut()) {
-            crate::toggle_carry::insert_report(map, report);
+            crate::toggle_carry::insert_carried(map, report);
         }
         Ok(answer)
     }
