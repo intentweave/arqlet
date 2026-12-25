@@ -1819,6 +1819,23 @@ fn carried(
     // Provisional (#749): else, in a view above `PINS_FIRST_NODES`, the new lens is laid out from the order of the old drawing
     // (`stableOrder`). Below it the pins hold every place (measured: 12 of 12 in a view of 12 boxes), which is better than moving by
     // the room the layout needs; above it the pins keep a few (20 of 376 at 300 persons).
+    // Provisional (#1025): a switch after which no box is in the group it was in (a regrouping) has no rank or order to keep and
+    // nothing to pin: it is drawn as a fresh request draws it.
+    let groups: BTreeMap<&str, Option<&str>> = prev
+        .whole_graph()
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    if !resolved
+        .derived
+        .nodes
+        .iter()
+        .any(|n| groups.get(n.id.as_str()) == Some(&n.parent_id.as_deref()))
+    {
+        let why = format!("{why}; order: no box stays in its group");
+        return Ok((lay_out(resolved)?, ("pins", Some(why))));
+    }
     let why = if resolved.derived.nodes.len() > PINS_FIRST_NODES {
         match ordered(view, resolved, &mut shown) {
             Ok(snapshot) => return Ok((snapshot, ("order", Some(why)))),

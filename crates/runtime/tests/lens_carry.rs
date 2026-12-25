@@ -569,6 +569,33 @@ fn a_regrouping_keeps_the_ranks_and_order_of_the_boxes_a_fresh_layout_would_keep
 }
 
 #[test]
+fn a_regrouping_that_leaves_no_box_in_its_group_is_drawn_as_a_fresh_request_draws_it() {
+    // #1025: from kind to workplace every box changes its group, so there is no rank or order to keep: the order path cost
+    // half a layout more than a fresh request at 300 persons and drew 8 % more crossings and a shared line.
+    for (persons, institutions) in [(100, 10), (300, 20)] {
+        let g = graph(persons, institutions, 1);
+        let before = open(&g, by_kind());
+        let after = switch(&g, &before, lens(json!({})));
+        assert_eq!(after["ok"], json!(true), "{after}");
+        assert_eq!(after["carriedBy"], json!("pins"), "{persons}");
+        assert!(
+            after["appendDeclined"]
+                .as_str()
+                .unwrap()
+                .contains("no box stays in its group"),
+            "{}",
+            after["appendDeclined"]
+        );
+        assert_eq!(after["keptInOrder"], json!(0), "{persons}");
+        assert_eq!(
+            after["scene"],
+            open(&g, lens(json!({})))["scene"],
+            "{persons}"
+        );
+    }
+}
+
+#[test]
 fn required_carry_is_refused_on_the_order_path_naming_why() {
     let g = graph(100, 10, 1);
     let before = open(&g, no_awards());
