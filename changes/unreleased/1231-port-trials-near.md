@@ -1,0 +1,1 @@
+- Port passes (`spreadPorts`, `keepPortsOffCorners`, and `separateTracks`) measure a trial move against the boxes and routes near the moved route only (#1231). The output is unchanged; on the measured graph a fresh layout of 8018 nodes takes 48 % fewer instructions and a patch 51 % fewer (`benchmarks/results/ports-near-1231-20261225.md`).
