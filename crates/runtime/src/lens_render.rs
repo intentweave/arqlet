@@ -2034,9 +2034,22 @@ fn ordered(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
     let dirty: BTreeSet<String> = shown.graph.nodes.iter().map(|n| n.id.clone()).collect();
     let mut with = shown.options.clone();
     with.stable_order = true;
-    let mut snapshot = arqlet_layout::compute(&shown.graph, Some(prev), &dirty, &with)?;
+    let mut snapshot =
+        arqlet_layout::compute(&shown.graph, Some(&ranks_in_a_row(prev)), &dirty, &with)?;
     beside_the_import(&mut snapshot, &shown);
     Ok(snapshot)
+}
+
+/// Provisional (#1025): the drawing as the order of `ordered` reads it: the ranks of every area's plan in one row, rank after
+/// rank. A layout takes the order within a new rank from a box's share of its earlier rank, so where ranks merge (an edge kind
+/// went) boxes of different ranks were interleaved, and boxes that nothing asked to move changed places. In one row every box
+/// comes after all boxes of the ranks before its own; where no rank merges or splits, the order within a rank is the same.
+fn ranks_in_a_row(prev: &Snapshot) -> Snapshot {
+    let mut out = prev.clone();
+    for plan in out.layered_plans.values_mut() {
+        plan.ranks = vec![plan.ranks.concat()];
+    }
+    out
 }
 
 /// Switches a lens view to another resolved lens (ADR 0049 A5, criterion 7). Without `start.carry` it is a new layout. With it the

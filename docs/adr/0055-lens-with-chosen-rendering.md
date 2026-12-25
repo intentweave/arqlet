@@ -73,6 +73,7 @@ A switch of grouping, filter or rendering within the layered strategy carries by
 - A **container that exists in only one lens** is not carried. If it is new, it is placed new: around the carried places of its members when it has some, fresh when it has none; the answer lists it in `added` with `placed: "new"` (provisional name). If it existed only in the lens before, it is dropped, its members keep their places, and it is listed in `removed`.
 - A box present in both lenses under a different parent is a move between containers; it keeps its place only where the layout allows, and is listed as `moved` with the cause.
 - Where the local paths do not apply, the pins path runs and the answer says so (`carriedBy`, `declined`); `start.carry: "required"` refuses (unchanged, #749).
+- The path that lays the lens out from the old order (#749, `carriedBy: "order"`) reads each area's old ranks in one row, rank after rank (#1025). A layout takes the order within a new rank from a box's share of its old rank, so ranks that merged were interleaved.
 - Across strategies the carry is by centres as seeds, a weaker guarantee that the answer states (ADR 0049 A14 item 5, unchanged). It is not built.
 
 ### 3.4 Operations on a layered lens view
