@@ -1,0 +1,1 @@
+- The refusal of the lens grouping step `containment` names all built steps: `query` was missing (#753).
