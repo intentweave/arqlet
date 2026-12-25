@@ -4,6 +4,7 @@
 //! (`engine_session::disable_in_place_defer_for_tests`): the copying path. Both give, request by request, the same answers (a refusal
 //! included), and after the next layout the same snapshot, scene, rows and content.
 use super::fast::{DERIVED_TABLES, TAKEN};
+use super::incremental;
 use crate::engine_session::{
     disable_chunks_for_tests, disable_in_place_defer_for_tests, EngineSession,
 };
@@ -1342,11 +1343,16 @@ fn local_graph() -> Value {
 }
 
 fn session_local() -> EngineSession {
+    session_local_with(12)
+}
+
+/// `local_graph` with `communities`: with 12 the top level only is divided, with 4 every file (5 symbols) too.
+fn session_local_with(communities: usize) -> EngineSession {
     let kept = KEPT.with(std::cell::Cell::get);
     let mut s = EngineSession::new();
     let a = s.run_value(
         &json!({"op": "import", "graph": local_graph(), "limit": if kept { 100 } else { 10000 }, "scene": false,
-        "options": {"communities": 12, "levelOfDetail": {"depth": 1}, "liftEdges": true, "expectWrites": kept}}),
+        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true, "expectWrites": kept}}),
     );
     assert_eq!(a["ok"], true, "{a}");
     // One immediate write: the session keeps the structure of its source graph from then on.
@@ -1541,6 +1547,261 @@ fn random_streams_beside_communities_equal_the_copying_twin() {
     }
     let taken = TAKEN.with(std::cell::Cell::get) - before;
     assert!(taken > 100, "the in-place path ran: {taken}");
+}
+
+// ---- Moves and new edge ends beside removals that touch divided containers (#1239) ----
+
+/// The whole-graph path: neither the write in place nor the incremental copying path (what `twin` leaves on).
+fn whole(s: &mut EngineSession, request: &Value) -> Value {
+    incremental::disable_for_tests(true);
+    let a = twin(s, request);
+    incremental::disable_for_tests(false);
+    a
+}
+
+/// How a write was staged: in place, on the incremental copying path, and the containers the latter clustered.
+fn counts() -> (usize, usize, usize) {
+    (
+        TAKEN.with(std::cell::Cell::get),
+        incremental::TAKEN.with(std::cell::Cell::get),
+        incremental::CLUSTERED.with(std::cell::Cell::get),
+    )
+}
+
+/// Groups of moves, removals and new edge ends on `local_graph` (27 packages: the top level is divided), with the number of
+/// containers whose communities they make again; `None`: a refusal, or a group the whole-graph path keeps.
+fn divided_script() -> Vec<(Value, Option<usize>)> {
+    let leaf =
+        |id: &str, parent: &str| json!({"id": id, "kind": "fn", "label": id, "parentId": parent});
+    let to = |id: &str, parent: &str| json!({"id": id, "parentId": parent});
+    vec![
+        // Moves and removals between packages, new ends of far edges: the top level is made again, once.
+        (
+            defer(
+                json!({"changeNodes": [to("p1d0f0s0", "p2d0f0"), to("p3d0f0", "p4d1")], "removeNodes": ["p5d0f0s0", "p6d1"],
+                "changeEdges": [{"id": "far1-1", "source": "p7d0f0s0", "target": "p8d0f0s0"}]}),
+            ),
+            Some(1),
+        ),
+        // The old parent goes, the moved node stays; an edge leaves a removed node and stays, another ends at one and goes
+        // with it.
+        (
+            defer(
+                json!({"changeNodes": [to("p9d0f0s0", "p10d1f0")], "removeNodes": ["p9d0f0", "p11d0f0s0"],
+                "changeEdges": [{"id": "p9d0f0s1-c", "source": "p9d1f0s0", "target": "p12d0f0s0"},
+                    {"id": "far12-1", "target": "p11d0f0s0"}]}),
+            ),
+            Some(1),
+        ),
+        // A node to the top, a new package, a removed one, edges at added nodes.
+        (
+            defer(
+                json!({"changeNodes": [{"id": "p13d0f0s0", "parentId": null}], "removeNodes": ["p14"],
+                "nodes": [{"id": "top", "kind": "package", "label": "top"}, leaf("t", "top")],
+                "changeEdges": [{"id": "far15-1", "source": "t"}]}),
+            ),
+            Some(1),
+        ),
+        // A removed id comes back in the same group.
+        (
+            defer(
+                json!({"changeNodes": [to("p17d0f0s0", "p18d0f0")], "removeNodes": ["p19d0f0s0"],
+                "nodes": [leaf("p19d0f0s0", "p20d0f0")]}),
+            ),
+            Some(1),
+        ),
+        // Into a removed node, and into a removed id that comes back: the moved node goes with the old one (the whole-graph
+        // path's).
+        (
+            defer(json!({"changeNodes": [to("p21d0f0s0", "p21d0f1")], "removeNodes": ["p21d0f1"]})),
+            None,
+        ),
+        (
+            defer(
+                json!({"changeNodes": [to("p22d0f0s0", "p22d0f1")], "removeNodes": ["p22d0f1"],
+                "nodes": [leaf("p22d0f1", "p22d0")]}),
+            ),
+            None,
+        ),
+        // A bad weight of an edge that goes is not judged: accepted, by the whole-graph path.
+        (
+            defer(
+                json!({"changeEdges": [{"id": "p25d0f0s1-c", "weight": 0}], "removeNodes": ["p25d0f0s0"]}),
+            ),
+            None,
+        ),
+        // Refusals.
+        (
+            defer(json!({"changeNodes": [to("p23", "p23d0f0")], "removeNodes": ["p24"]})),
+            None,
+        ),
+        (
+            defer(json!({"changeNodes": [to("p23d0", "nowhere")], "removeNodes": ["p24"]})),
+            None,
+        ),
+        (
+            defer(json!({"changeNodes": [to("p23d0", "p24d0")], "removeNodes": ["nobody"]})),
+            None,
+        ),
+        (
+            defer(json!({"changeNodes": [to("p23d0", "p24d0")], "removeNodes": ["p23d0"]})),
+            None,
+        ),
+        (
+            defer(
+                json!({"changeEdges": [{"id": "far2-1", "source": "nobody"}], "removeNodes": ["p24d0f0s0"]}),
+            ),
+            None,
+        ),
+        (
+            defer(
+                json!({"changeEdges": [{"id": "far23-1", "weight": 0, "target": "p1d0f0s0"}], "removeNodes": ["p24d0f0s0"]}),
+            ),
+            None,
+        ),
+    ]
+}
+
+/// Acceptance (#1239): such groups take the incremental copying path, not the whole-graph one, make the communities again only
+/// where members or links changed, and answer as the whole-graph path does, refusals included, for one and four threads.
+#[test]
+fn groups_on_divided_containers_equal_the_whole_graph_path() {
+    let mut fast = session_local();
+    let mut fast4 = session_local();
+    let mut copy = session_local();
+    for (step, (request, clustered)) in divided_script().into_iter().enumerate() {
+        let before = counts();
+        let a = fast.run_value(&request);
+        let after = counts();
+        let a4 = fast4.run_value(&request);
+        let b = whole(&mut copy, &request);
+        assert_eq!(a, b, "step {step}: {request}");
+        assert_eq!(a4, b, "four threads, step {step}");
+        assert_eq!(after.0, before.0, "step {step}: not an in-place group");
+        assert_eq!(
+            after.1 - before.1,
+            usize::from(clustered.is_some()),
+            "step {step}: {request}: {a}"
+        );
+        if let Some(clustered) = clustered {
+            assert_eq!(a["ok"], true, "step {step}: {a}");
+            assert_eq!(after.2 - before.2, clustered, "step {step}: {request}");
+        }
+        fast.verify_graph_ids()
+            .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        let expected = state_with(&mut copy, 1);
+        assert_eq!(state_with(&mut fast, 1), expected, "step {step}: {request}");
+        assert_eq!(
+            state_with(&mut fast4, 4),
+            expected,
+            "four threads, step {step}"
+        );
+    }
+}
+
+/// Acceptance (#1239): where many containers are divided (every file, and the top level), a group makes the communities of the
+/// containers it changes only.
+#[test]
+fn only_the_changed_divided_containers_are_clustered_again() {
+    let mut fast = session_local_with(4);
+    let mut copy = session_local_with(4);
+    let request = defer(
+        json!({"changeNodes": [{"id": "p1d0f0s0", "parentId": "p2d0f0"}], "removeNodes": ["p3d0f0s0"],
+        "changeEdges": [{"id": "far4-1", "source": "p5d0f0s0"}]}),
+    );
+    let before = counts();
+    let a = fast.run_value(&request);
+    let after = counts();
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(a, whole(&mut copy, &request));
+    assert_eq!(after.1 - before.1, 1, "the incremental path ran");
+    // Of 109 divided containers: the file that gains a symbol and the top level (the files that lose one are no more divided).
+    assert_eq!(after.2 - before.2, 2);
+    assert_eq!(state(&mut fast), state(&mut copy));
+}
+
+/// Acceptance (#1239): random groups of moves, removals, new ends and additions beside divided containers, against the
+/// whole-graph path, for one and four threads.
+#[test]
+fn random_streams_on_divided_containers_equal_the_whole_graph_path() {
+    let start = counts();
+    let mut groups = 0;
+    for seed in 1..=6u64 {
+        // The last two seeds: every file is divided too.
+        let communities = if seed > 4 { 4 } else { 12 };
+        let mut rng = seed * 49_979_687;
+        let mut next = |bound: usize| {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((rng >> 33) as usize) % bound
+        };
+        let mut fast = session_local_with(communities);
+        let mut fast4 = session_local_with(communities);
+        let mut copy = session_local_with(communities);
+        for step in 0..40 {
+            let node = |next: &mut dyn FnMut(usize) -> usize| {
+                let p = next(27);
+                match next(8) {
+                    0 => format!("p{p}"),
+                    1 => format!("p{p}d{}", next(2)),
+                    2 => format!("p{p}d{}f{}", next(2), next(2)),
+                    3 if step > 0 => format!("a{}", next(step)),
+                    _ => format!("p{p}d{}f{}s{}", next(2), next(2), next(5)),
+                }
+            };
+            let edge = |next: &mut dyn FnMut(usize) -> usize| match next(3) {
+                0 if step > 0 => format!("r{}", next(step)),
+                1 => format!("far{}-{}", next(27), 1 + next(4)),
+                _ => format!("p{}d{}f{}s{}-c", next(27), next(2), next(2), 1 + next(4)),
+            };
+            let moved = node(&mut next);
+            let parent = if next(10) == 0 {
+                Value::Null
+            } else {
+                json!(node(&mut next))
+            };
+            let mut patch = json!({"changeNodes": [{"id": moved, "parentId": parent}],
+                "removeNodes": [node(&mut next)],
+                "changeEdges": [{"id": edge(&mut next), "source": node(&mut next)}]});
+            if next(2) == 0 {
+                patch["nodes"] = json!([{"id": format!("a{step}"), "kind": "fn", "label": "a", "parentId": node(&mut next)}]);
+            }
+            if next(2) == 0 {
+                patch["edges"] = json!([{"id": format!("r{step}"), "kind": "calls", "source": node(&mut next), "target": node(&mut next)}]);
+            }
+            if next(3) == 0 {
+                patch["removeEdges"] = json!([edge(&mut next)]);
+            }
+            let request = defer(patch);
+            groups += 1;
+            let a = fast.run_value(&request);
+            let a4 = fast4.run_value(&request);
+            let b = whole(&mut copy, &request);
+            assert_eq!(a, b, "seed {seed} step {step}: {request}");
+            assert_eq!(a4, b, "four threads, seed {seed} step {step}");
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
+            if step % 8 == 7 {
+                let expected = state_with(&mut copy, 1);
+                assert_eq!(
+                    state_with(&mut fast, 1),
+                    expected,
+                    "seed {seed} step {step}"
+                );
+                assert_eq!(
+                    state_with(&mut fast4, 4),
+                    expected,
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+    }
+    let taken = counts().1 - start.1;
+    assert!(
+        taken * 4 > groups,
+        "the incremental path ran: {taken} of {groups} groups"
+    );
 }
 
 // ---- Moves and new edge ends beside removals (#1220) ----

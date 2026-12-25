@@ -15,6 +15,8 @@
 //! containers, so that with `communities` it touches no divided container: it removes 10 edges and 10 leaves, adds 10 nodes and 10
 //! edges, changes 10 labels, the weight of 10 edges and one membership group. With `changes` it changes 10 edges (weight and kind,
 //! new ends inside the container) and one membership group.
+//! With the 7th argument `shared` (#1239) a clone of the snapshot is held across each write, as another reader holds it, so that
+//! no write edits in place. With `now-defer` the groups of `now` are sent deferred, to compare the pair (write, layout).
 //! With `far` it removes 10 edges between top-level containers: with `communities` a divided container is touched.
 //!
 //! With STRETCHES `first` the driver measures the first write in place of the session alone (the `now` write that makes the patch cache)
@@ -389,7 +391,7 @@ fn stretch(s: &mut EngineSession, w: usize, reps: usize, counter: &mut usize) {
 }
 
 /// Removals (#1046): each request is the first write of a stretch (a layout follows it, measured as well), `reps` times each.
-fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
+fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str, shared: bool) {
     let mut layouts: Vec<(u64, u64, u64, u64)> = vec![];
     let mut each = |name: &str, s: &mut EngineSession, make: &dyn Fn(usize) -> Value| {
         let (mut bytes, mut calls, mut instr, mut micros) = (vec![], vec![], vec![], vec![]);
@@ -398,6 +400,7 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
         for r in 0..reps {
             let _ = arqlet_runtime::patch::phases::take();
             let request = make(r);
+            let held = if shared { s.snapshot().cloned() } else { None };
             let (b0, c0, i0, t0) = (
                 BYTES.load(Relaxed),
                 CALLS.load(Relaxed),
@@ -412,6 +415,7 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
             instr.push(instructions().zip(i0).map(|(a, b)| a - b).unwrap_or(0));
             bytes.push(BYTES.load(Relaxed) - b0);
             calls.push(CALLS.load(Relaxed) - c0);
+            drop(held);
             let (b0, c0, i0, t0) = (
                 BYTES.load(Relaxed),
                 CALLS.load(Relaxed),
@@ -510,7 +514,8 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
         });
         return;
     }
-    if mode == "moves" || mode == "moves-mixed" || mode == "now" {
+    if mode == "moves" || mode == "moves-mixed" || mode == "now" || mode == "now-defer" {
+        let layout = if mode == "now" { "now" } else { "defer" };
         // #1220: 10 leaves move to another container (`moves`), the same beside removed leaves and new edge ends (`moves-mixed`), and
         // removals and changed edges with `layout: "now"` (`now`).
         let stride = shape.local_leaves.len() / (reps * 30 + 1);
@@ -544,14 +549,14 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape, mode: &str) {
                 let removed: Vec<Value> = (0..10)
                     .map(|i| json!(format!("e{}", edges[r * 20 + i].0)))
                     .collect();
-                json!({"op": "patch", "layout": "now", "scene": false,
+                json!({"op": "patch", "layout": layout, "scene": false,
                     "patch": {"removeEdges": removed, "removeNodes": ids(&leaves, r * 30, 10)}})
             });
             each("now_change_10_edges", s, &|r| {
                 let changed: Vec<Value> = (10..20)
                     .map(|i| json!({"id": format!("e{}", edges[r * 20 + i].0), "weight": 9}))
                     .collect();
-                json!({"op": "patch", "layout": "now", "scene": false, "patch": {"changeEdges": changed}})
+                json!({"op": "patch", "layout": layout, "scene": false, "patch": {"changeEdges": changed}})
             });
         }
         for request in [json!({"op": "export"}), json!({"op": "content"})] {
@@ -676,10 +681,12 @@ fn main() {
             "moves",
             "moves-mixed",
             "now",
+            "now-defer",
         ]
         .contains(&a.as_str())
     }) {
-        removals(&mut s, reps, &shape, mode);
+        let shared = args.get(6).is_some_and(|a| a == "shared");
+        removals(&mut s, reps, &shape, mode, shared);
         return;
     }
     if let Some(list) = args.get(5).filter(|a| *a != "first") {
