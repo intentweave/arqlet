@@ -7,7 +7,7 @@ import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-export const REQUIRED_PAGES = ['privacy.html'];
+export const REQUIRED_PAGES = ['imprint.html', 'privacy.html'];
 
 /** The names of the placeholders left in an HTML text: its `data-placeholder` attributes, and `(unnamed)` for marker text without one. */
 export function placeholders(html) {

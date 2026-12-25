@@ -507,8 +507,8 @@ console.log(`module: ${meta.rawBytes} bytes raw, ${meta.gzipBytes} gzip (budget 
 const repoLink = /(?:blob\/main\/|\.\.\/)((?:docs|benchmarks\/results|apps\/demo)\/[^"'#)\s]+)/g;
 const named = new Set([...tour.steps.map(s => s.doc)]);
 const pages = readdirSync(dist).filter(f => f.endsWith('.html')).sort();
-for (const page of ['index.html', 'tryit.html', 'notices.html', 'privacy.html']) assert.ok(pages.includes(page), `${page} is missing from the built folder`);
-// Every page links the imprint and the privacy note from its footer (#1211); the imprint link is only read, never requested.
+for (const page of ['index.html', 'tryit.html', 'notices.html', 'imprint.html', 'privacy.html']) assert.ok(pages.includes(page), `${page} is missing from the built folder`);
+// Every page links the imprint and the privacy note from its footer (#1211).
 for (const page of pages) assert.deepEqual(missingFooterLinks(read(page)), [], `${page}: links missing in the footer`);
 for (const f of pages) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
 for (const f of ['demo.js', 'story.js', 'explorer.js']) for (const m of readFileSync(join(mods, f), 'utf8').matchAll(repoLink)) named.add(m[1]);

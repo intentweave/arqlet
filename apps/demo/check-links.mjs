@@ -20,8 +20,7 @@ export function extractLinks(html) {
 }
 
 /** The links every page of the demo carries in its footer (#1211). */
-export const IMPRINT = 'https://engtwin.dev/imprint/';
-export const FOOTER_LINKS = [IMPRINT, 'privacy.html'];
+export const FOOTER_LINKS = ['imprint.html', 'privacy.html'];
 
 /** Those of `FOOTER_LINKS` that the footer of an HTML text does not link. */
 export function missingFooterLinks(html) {

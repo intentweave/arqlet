@@ -181,8 +181,7 @@ try {
       fail(`${label}: ${error.message}`);
     }
   }
-  // Every page (#1211): the footer shows the links to the imprint (not followed: no request leaves this machine) and to the privacy
-  // note; then what the privacy
+  // Every page (#1211): the footer shows the links to the imprint and to the privacy note; then what the privacy
   // note says about the browser's storage, after everything above was walked.
   for (const server of servers) {
     const label = `${server.name}, footer`;
