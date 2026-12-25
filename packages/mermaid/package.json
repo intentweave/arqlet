@@ -1,0 +1,13 @@
+{
+  "name": "@arqlet/mermaid",
+  "version": "0.20.0",
+  "private": true,
+  "description": "Format adapter (ADR 0061): reads Mermaid flowchart and state diagram text into a graph and the kinds of a notation profile. No engine code, no dependencies. Provisional, unpublished.",
+  "license": "(MIT OR Apache-2.0)",
+  "author": "Benjamin Becker",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {".": {"types": "./index.d.ts", "default": "./index.js"}},
+  "files": ["index.js", "index.d.ts", "error.js", "flowchart.js", "state.js", "README.md"],
+  "scripts": {"test": "node --test"}
+}

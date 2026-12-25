@@ -61,6 +61,7 @@ pub mod protocol;
 pub mod query;
 pub(crate) mod reads;
 pub mod rows;
+mod scene_difference;
 pub mod scope;
 pub mod session;
 pub mod session_store;
@@ -7632,6 +7633,13 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
     if protocol::peek_op_early(input).as_deref() == Some("lens") {
         return match serde_json::from_str::<serde_json::Value>(input) {
             Ok(v) => lens_render::lens_response(&v).to_string(),
+            Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
+        };
+    }
+    // Provisional (ADR 0023, D1): the difference between the scenes of two snapshots.
+    if protocol::peek_op_early(input).as_deref() == Some("sceneDifference") {
+        return match serde_json::from_str::<serde_json::Value>(input) {
+            Ok(v) => scene_difference::response(&v).to_string(),
             Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
         };
     }

@@ -1,5 +1,5 @@
 // Starting points of the try-it page (#986). Synthetic, written for this page: no data of anyone, nothing copied.
-// Each is Mermaid flowchart text in the subset flowchart.js reads. `strategy` is the layout the example is meant for. Provisional.
+// Each is Mermaid flowchart text in the subset packages/mermaid reads. `strategy` is the layout the example is meant for. Provisional.
 // The starting text of the Cypher tab (#988): CREATE patterns as a graph literal.
 export const CYPHER_EXAMPLE = `CREATE (web:Service {id: "web", name: "Web app"})-[:CALLS {label: "sync"}]->(api:Service {id: "api", name: "API"}),
        (api)-[:CALLS {label: "queue"}]->(jobs:Service {id: "jobs", name: "Job runner"}),

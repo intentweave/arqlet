@@ -102,6 +102,8 @@ pub struct EngineSession {
     overlay: crate::scope::lens_overlay_session::OverlaySession,
     /// The scene as columns, built by a `columns` request; dropped when the snapshot changes.
     columns: Option<crate::columns::SceneColumns>,
+    /// Provisional (ADR 0023, D1): the scene `sceneDifference` last answered, which the next difference is taken from.
+    scene_held: Option<crate::scene_difference::Held>,
     overview: crate::overview::OverviewSession,
     /// Provisional (ADR 0023, R1): the properties of nodes and edges, beside the snapshot and never in it. A new import
     /// starts it empty; `load` (a hand-over of the same graph) keeps it.
@@ -5231,6 +5233,17 @@ impl EngineSession {
                 "release of content is refused on a scope session: it holds the content of a cut of the store's graph".into(),
             );
         }
+        // Provisional (ADR 0023, D1): a difference from another version is refused before anything is laid out or computed.
+        if v["op"].as_str() == Some("sceneDifference") {
+            if v.get("fields").is_some() {
+                return Err("sceneDifference takes no display fields: ask `scene` for them".into());
+            }
+            if let Some(refusal) = v.get("from").and_then(|from| {
+                crate::scene_difference::Held::refusal(self.scene_held.as_ref(), from)
+            }) {
+                return Ok(refusal);
+            }
+        }
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
         // drawing before), so that is checked first; the layout then makes the next version, which the request takes.
@@ -5683,6 +5696,16 @@ impl EngineSession {
             Some("keep") => self.keep(v),
             Some("recall") => self.recall(v, with_scene),
             Some("scene") => Ok(json!({"ok": true, "scene": self.scene_value()?})),
+            // Provisional (ADR 0023, D1): with `from`, the difference from the scene answered before; without, the whole one.
+            Some("sceneDifference") => {
+                let scene = self.scene_value()?;
+                let base = v.get("from").and(self.scene_held.as_ref());
+                let (answer, held) = crate::scene_difference::answer(base, scene);
+                self.scene_held = Some(held);
+                // It reads the graph only, but the session now holds more.
+                self.weight_rest.set(None);
+                Ok(answer)
+            }
             // Paths and neighbourhoods on the overview's graph: the session's, unless the request brings one.
             Some("overviewTrace" | "overviewNeighbourhood") if v.get("graph").is_none() => {
                 let graph = self.overview.graph().cloned().ok_or(
@@ -5886,6 +5909,7 @@ impl EngineSession {
         let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
+            + self.scene_held.as_ref().map_or(0, |h| h.heap_bytes())
             + self.overview.heap_estimate_beside(shared)
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
@@ -6104,6 +6128,10 @@ impl EngineSession {
         layout_state += columns + overview;
         parts.insert("columns".into(), json!(columns));
         parts.insert("overview".into(), json!(overview));
+        if let Some(held) = &self.scene_held {
+            layout_state += held.heap_bytes();
+            parts.insert("sceneHeld".into(), json!(held.heap_bytes()));
+        }
         // The kept query index (built by the first `find` or `neighbourhood`; #583), whole: what this session's store holds, also
         // when its published revision holds the same index (readers build into the revision, the writer takes it over, and the
         // `Arc` counts then say "shared", which the unshared figure read as "not ours": the part was missing, +55 B per element).
@@ -7402,14 +7430,14 @@ impl EngineSession {
     fn release(&mut self, v: &Value) -> Result<Value, String> {
         let parts: Vec<&str> = v["parts"]
             .as_array()
-            .ok_or("release needs parts: content, changeLog, columns, overview, kept")?
+            .ok_or("release needs parts: content, changeLog, columns, overview, kept, sceneHeld")?
             .iter()
             .map(|p| p.as_str().ok_or("release parts are strings"))
             .collect::<Result<_, _>>()?;
         if let Some(unknown) = parts.iter().find(|p| {
             !matches!(
                 **p,
-                "content" | "changeLog" | "columns" | "overview" | "kept"
+                "content" | "changeLog" | "columns" | "overview" | "kept" | "sceneHeld"
             )
         }) {
             return Err(format!("release does not know the part {unknown}"));
@@ -7433,6 +7461,9 @@ impl EngineSession {
         }
         if parts.contains(&"columns") {
             self.columns = None;
+        }
+        if parts.contains(&"sceneHeld") {
+            self.scene_held = None;
         }
         if parts.contains(&"overview") {
             self.overview = Default::default();
@@ -7531,7 +7562,7 @@ impl EngineSession {
         self.pending = None;
         let mut answer = self.summary(with_scene)?;
         if let (Some(report), Some(map)) = (report, answer.as_object_mut()) {
-            crate::toggle_carry::insert_report(map, report);
+            crate::toggle_carry::insert_carried(map, report);
         }
         Ok(answer)
     }
@@ -9084,6 +9115,7 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "neighbourhood"
                 | "digest"
                 | "scene"
+                | "sceneDifference"
                 | "content"
                 | "exportRows"
                 | "diffRows"
