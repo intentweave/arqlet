@@ -46,6 +46,31 @@ export interface QueryInit {
   plan?: boolean;
   /** Provisional (#411): the plan only, nothing runs; the same as starting the query with `EXPLAIN`. */
   explain?: boolean;
+  /**
+   * Provisional (#1185): the answer also carries `mermaid`, a flowchart of the nodes, relationships and paths in the rows
+   * (see {@link MermaidText}). Rows that hold values only are an error.
+   */
+  format?: 'mermaid';
+  /** With `format`: the most boxes (default 50, 1 to 500). */
+  maxNodes?: number;
+  /** With `format`: the most characters (code points) of the text (default 8 000, 200 to 50 000). */
+  maxChars?: number;
+}
+
+/**
+ * Provisional (#1185): the flowchart of an answer. Labels and ids come from the data and are escaped as Mermaid entity codes
+ * (`#34;`). A host that renders the text keeps Mermaid's `securityLevel: 'strict'` (its default).
+ */
+export interface MermaidText {
+  text: string;
+  /** The node id of each Mermaid id (`n1`, `n2`, ...; they hold for this answer only). */
+  nodes: {[mermaidId: string]: string};
+  /** The edge ids of the drawn relationships, in the order of their lines. */
+  edges: string[];
+  shown: {nodes: number; edges: number};
+  total: {nodes: number; edges: number};
+  /** Only when something was left out: by which bounds (`maxEdges` is fixed at 500). The text says it too. */
+  cut?: ('maxChars' | 'maxEdges' | 'maxNodes')[];
 }
 
 /**
@@ -94,6 +119,8 @@ export interface QueryAnswer {
   steps?: number;
   /** Provisional (#411): `true` when only the plan was asked for: nothing ran, `rows` is empty. */
   explain?: boolean;
+  /** Provisional (#1185): only with `format: 'mermaid'`. */
+  mermaid?: MermaidText;
   /** Only with `overBudget: 'answer'`: whether the rows are partial because the work budget ran out. */
   truncated?: boolean;
   /** Only with `overBudget: 'answer'` and only when true (#406): the rows are complete, but the query needed more than `maxSteps` (the operations after the expansion ran into the extended allowance). Never together with `truncated: true`. */

@@ -30,6 +30,35 @@ const answer = engine.query(
 Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `query <class>: message`, with the class
 `syntax`, `unsupported`, `runtime` or `limit`.
 
+## A result as Mermaid text (provisional)
+
+`format: 'mermaid'` adds a flowchart of the nodes, relationships and paths in the rows, for a person or an agent to read.
+With the graph of the example above:
+
+```js
+const drawn = engine.query('MATCH (a)-[r:calls]->(b) RETURN r', {format: 'mermaid'});
+// drawn.mermaid.text:
+// flowchart LR
+//   n1["main"]
+//   n2["parse"]
+//   n1 -->|"calls"| n2
+// drawn.mermaid.nodes: {n1: 'main', n2: 'parse'}, drawn.mermaid.edges: ['e1']
+```
+
+- A box shows the node's label and, on a second line, its id (only the id when they are equal), so that an agent can ask
+  again with `{id: ...}`. `n1`, `n2`, ... hold for this answer only. An edge id is in `mermaid.edges`, not in the text.
+- A relationship is drawn from its stored source to its stored target, with its `kind`; its two end nodes are drawn even
+  if the query does not return them. Cycles, self-loops and parallel edges are kept. Containment (`parentId`) is not drawn.
+- Other values in a row are not drawn. A result with values only (a table) is refused: ask without `format`.
+- Bounds: `maxNodes` (default 50, at most 500), `maxChars` (default 8 000, 200 to 50 000) and 500 relationships. What does
+  not fit is left out in the order of first appearance, never leaving a relationship without its ends. `mermaid.cut`,
+  `shown` and `total` say so, and so does a box `cut` in the text. That box also says when the rows themselves are
+  incomplete (`overBudget: 'answer'`).
+- Labels, ids and kinds are untrusted data. Characters that mean something to Mermaid, HTML or markdown are written as
+  Mermaid entity codes (`#34;` is `"`), so they cannot add a node, an edge or a directive; a zero-width space (`#8203;`)
+  keeps `$$`, `\n` and `fa:fa-` from being read as math, a line break or an icon (`mermaid.nodes` has the exact ids). A host that renders the text
+  should still keep Mermaid's `securityLevel: 'strict'` (its default).
+
 ## The graph a query sees
 
 - The input is an Arqlet graph (`nodes` with `id`, `kind`, `label`, `parentId`; `edges` with `id`, `kind`, `source`,

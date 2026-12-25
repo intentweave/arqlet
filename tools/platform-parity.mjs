@@ -542,6 +542,11 @@ for (const [name, query] of [
 ]) {
   requests.push([name, {op: 'query', query, snapshot: imported.snapshot, content, view: name.includes('view')}]);
 }
+// `format: "mermaid"` (#1185): the text is part of the answer, whole and cut.
+for (const [name, limits] of [['query as mermaid', {}], ['query as mermaid, cut', {maxNodes: 3, maxChars: 260}]]) {
+  requests.push([name, {op: 'query', query: 'MATCH p = (a)-[*1..2]->(b) RETURN p ORDER BY a.id, b.id LIMIT 20', format: 'mermaid',
+    ...limits, snapshot: imported.snapshot, content}]);
+}
 // The demand protocol (#278): a query on content with marks of what is loaded answers a demand (a column by kinds and by ids,
 // rows for a computed key, a refusal by size) or, with the marks complete, the rows; the same natively and in WASM.
 {
