@@ -325,11 +325,9 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
                 steps.push(Step::Query(query.into()));
             }
             Value::String(by) if by == "kind" => steps.push(Step::Kind),
-            Value::String(by) if by == "containment" => {
-                return Err(format!(
-                    "Grouping step {i}: by containment is not built yet; built: kind, relation"
-                ))
-            }
+            Value::String(by) if by == "containment" => return Err(format!(
+                "Grouping step {i}: by containment is not built yet; built: kind, relation, query"
+            )),
             Value::Object(by) => {
                 if let Some(key) = by
                     .keys()
