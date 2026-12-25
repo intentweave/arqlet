@@ -360,7 +360,7 @@ impl Edge {
     }
 }
 mod shared_vec;
-pub use shared_vec::{Shareable, SharedVec};
+pub use shared_vec::{KeptBlock, Shareable, SharedVec};
 
 /// A graph as it is read: the legacy strategy values in the direction slots are translated here, so that earlier graphs keep
 /// their meaning. Anything else is parsed as it is.

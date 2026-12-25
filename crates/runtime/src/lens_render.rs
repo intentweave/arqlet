@@ -1130,20 +1130,7 @@ pub struct LensView {
     /// The source revision this view was derived at (a session's).
     pub(crate) source_revision: u64,
     /// ADR 0055 L3 (provisional): the ids of its members after `subgraph`, sorted; `None`: the session's whole resident graph.
-    pub(crate) members: Option<Vec<String>>,
-}
-
-impl LensView {
-    pub(crate) fn heap_estimate(&self) -> usize {
-        let s = &self.snapshot;
-        crate::memory::graph(&s.graph)
-            + crate::memory::boxes(&s.boxes)
-            + crate::memory::routes(&s.routes, s.routes.capacity())
-            + self.members.as_ref().map_or(0, |m| {
-                m.capacity() * std::mem::size_of::<String>()
-                    + m.iter().map(String::capacity).sum::<usize>()
-            })
-    }
+    pub(crate) members: Option<std::sync::Arc<Vec<String>>>,
 }
 
 fn import_options(lanes: bool, bus: Option<&Map<String, Value>>, labels: Option<&Value>) -> Value {
@@ -1305,7 +1292,7 @@ pub(crate) fn view_of(
         signature: resolved.signature,
         lens_version,
         source_revision,
-        members: resolved.members,
+        members: resolved.members.map(std::sync::Arc::new),
     })
 }
 
@@ -2118,7 +2105,7 @@ pub(crate) fn switch(
             signature: resolved.signature,
             lens_version,
             source_revision,
-            members: resolved.members,
+            members: resolved.members.map(std::sync::Arc::new),
         },
         Some(report),
     ))

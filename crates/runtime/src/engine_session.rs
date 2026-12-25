@@ -102,6 +102,8 @@ pub struct EngineSession {
     overlay: crate::scope::lens_overlay_session::OverlaySession,
     /// The scene as columns, built by a `columns` request; dropped when the snapshot changes.
     columns: Option<crate::columns::SceneColumns>,
+    /// Provisional (ADR 0023, D1): the scene `sceneDifference` last answered, which the next difference is taken from.
+    scene_held: Option<crate::scene_difference::Held>,
     overview: crate::overview::OverviewSession,
     /// Provisional (ADR 0023, R1): the properties of nodes and edges, beside the snapshot and never in it. A new import
     /// starts it empty; `load` (a hand-over of the same graph) keeps it.
@@ -148,6 +150,9 @@ pub struct EngineSession {
     /// while only requests ran that leave the source graph and the content alone (`reads_only`, with no layout pending), so
     /// that weighing a session after a read does not pass over the graph again. Reset by every other entry that may change it.
     weight_rest: WeightRest,
+    /// The weight of the open lens views as `lens_heap` last made it (#1132): of use only while `weight_rest` holds, and dropped
+    /// by every lens request.
+    lens_weight: WeightRest,
     /// Provisional (ADR 0053, slice 4): the deferred writes that took the flat path since the last layout or other read of the
     /// source graph; the chunked state starts after `CHUNK_AFTER` of them (`enter_chunks`).
     flat_deferred: u32,
@@ -5228,6 +5233,17 @@ impl EngineSession {
                 "release of content is refused on a scope session: it holds the content of a cut of the store's graph".into(),
             );
         }
+        // Provisional (ADR 0023, D1): a difference from another version is refused before anything is laid out or computed.
+        if v["op"].as_str() == Some("sceneDifference") {
+            if v.get("fields").is_some() {
+                return Err("sceneDifference takes no display fields: ask `scene` for them".into());
+            }
+            if let Some(refusal) = v.get("from").and_then(|from| {
+                crate::scene_difference::Held::refusal(self.scene_held.as_ref(), from)
+            }) {
+                return Ok(refusal);
+            }
+        }
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
         // drawing before), so that is checked first; the layout then makes the next version, which the request takes.
@@ -5680,6 +5696,16 @@ impl EngineSession {
             Some("keep") => self.keep(v),
             Some("recall") => self.recall(v, with_scene),
             Some("scene") => Ok(json!({"ok": true, "scene": self.scene_value()?})),
+            // Provisional (ADR 0023, D1): with `from`, the difference from the scene answered before; without, the whole one.
+            Some("sceneDifference") => {
+                let scene = self.scene_value()?;
+                let base = v.get("from").and(self.scene_held.as_ref());
+                let (answer, held) = crate::scene_difference::answer(base, scene);
+                self.scene_held = Some(held);
+                // It reads the graph only, but the session now holds more.
+                self.weight_rest.set(None);
+                Ok(answer)
+            }
             // Paths and neighbourhoods on the overview's graph: the session's, unless the request brings one.
             Some("overviewTrace" | "overviewNeighbourhood") if v.get("graph").is_none() => {
                 let graph = self.overview.graph().cloned().ok_or(
@@ -5775,7 +5801,10 @@ impl EngineSession {
                 }
                 answer
             }
-            Some("lens") if v.get("graph").is_none() => self.lens_op(v),
+            Some("lens") if v.get("graph").is_none() => {
+                self.lens_weight.set(None);
+                self.lens_op(v)
+            }
             Some("digest") => Ok(crate::find::digest_on(self.current()?)),
             Some("compactBookmark") => crate::bookmark::compact_on(self.current()?, v),
             Some("readBookmark") => crate::bookmark::read_on(self.current()?, v),
@@ -5803,6 +5832,7 @@ impl EngineSession {
             Some(rest) => rest,
             None => {
                 let rest = self.heap_estimate_rest();
+                self.lens_weight.set(None);
                 self.weight_rest.set(Some(rest));
                 rest
             }
@@ -5819,17 +5849,28 @@ impl EngineSession {
         (self.log.sequence, self.content.revision)
     }
 
-    /// Provisional (#509): the open batch's overlay, outside the kept weight of the parts (a batch write changes it, not them).
+    /// The lookup indexes and the open lens views, outside the kept weight of the parts. The views' weight is kept on its own: the
+    /// session is weighed after every message, and that weight goes through the whole graph (#1132).
     fn lens_heap(&self) -> usize {
+        let kept = self.weight_rest.get().and(self.lens_weight.get());
         self.lookups.heap_bytes()
-            + self
-                .lens_view
-                .iter()
-                .chain(self.lens_views.values())
-                .map(crate::lens_render::LensView::heap_estimate)
-                .sum::<usize>()
+            + kept.unwrap_or_else(|| {
+                let weight = self.lens_views_heap();
+                self.lens_weight.set(Some(weight));
+                weight
+            })
     }
 
+    fn lens_views_heap(&self) -> usize {
+        self.snapshot.as_ref().map_or(0, |session| {
+            crate::lens_share::heap(
+                session,
+                self.lens_view.iter().chain(self.lens_views.values()),
+            )
+        })
+    }
+
+    /// Provisional (#509): the open batch's overlay, outside the kept weight of the parts (a batch write changes it, not them).
     fn batch_heap(&self) -> usize {
         self.batch
             .as_ref()
@@ -5846,7 +5887,8 @@ impl EngineSession {
         self.heap_estimate_rest()
             + self.query_cache.heap_bytes()
             + self.batch_heap()
-            + self.lens_heap()
+            + self.lookups.heap_bytes()
+            + self.lens_views_heap()
     }
 
     /// The parts of `heap_estimate` that only a request that is not `reads_only` changes.
@@ -5867,6 +5909,7 @@ impl EngineSession {
         let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
+            + self.scene_held.as_ref().map_or(0, |h| h.heap_bytes())
             + self.overview.heap_estimate_beside(shared)
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
@@ -5927,6 +5970,7 @@ impl EngineSession {
                     total += memory::index(&base.index);
                 }
             }
+            total += kept_blocks(s).heap_bytes();
         }
         total
     }
@@ -6024,6 +6068,13 @@ impl EngineSession {
                     );
                 }
             }
+            // Provisional (#1219): what the linked lists of those graphs keep beside their own headers (entry headers and the
+            // text of replaced or removed entries), left out while no list is linked.
+            let kept = kept_blocks(s).heap_bytes();
+            if kept > 0 {
+                by.records += kept;
+                parts.insert("keptBlocks".into(), json!(kept));
+            }
             let boxes = memory::boxes(&s.boxes);
             let routes = memory::routes(&s.routes, s.routes.capacity());
             let plans = memory::layered_plans(s);
@@ -6077,6 +6128,10 @@ impl EngineSession {
         layout_state += columns + overview;
         parts.insert("columns".into(), json!(columns));
         parts.insert("overview".into(), json!(overview));
+        if let Some(held) = &self.scene_held {
+            layout_state += held.heap_bytes();
+            parts.insert("sceneHeld".into(), json!(held.heap_bytes()));
+        }
         // The kept query index (built by the first `find` or `neighbourhood`; #583), whole: what this session's store holds, also
         // when its published revision holds the same index (readers build into the revision, the writer takes it over, and the
         // `Arc` counts then say "shared", which the unshared figure read as "not ours": the part was missing, +55 B per element).
@@ -7378,14 +7433,14 @@ impl EngineSession {
     fn release(&mut self, v: &Value) -> Result<Value, String> {
         let parts: Vec<&str> = v["parts"]
             .as_array()
-            .ok_or("release needs parts: content, changeLog, columns, overview, kept")?
+            .ok_or("release needs parts: content, changeLog, columns, overview, kept, sceneHeld")?
             .iter()
             .map(|p| p.as_str().ok_or("release parts are strings"))
             .collect::<Result<_, _>>()?;
         if let Some(unknown) = parts.iter().find(|p| {
             !matches!(
                 **p,
-                "content" | "changeLog" | "columns" | "overview" | "kept"
+                "content" | "changeLog" | "columns" | "overview" | "kept" | "sceneHeld"
             )
         }) {
             return Err(format!("release does not know the part {unknown}"));
@@ -7409,6 +7464,9 @@ impl EngineSession {
         }
         if parts.contains(&"columns") {
             self.columns = None;
+        }
+        if parts.contains(&"sceneHeld") {
+            self.scene_held = None;
         }
         if parts.contains(&"overview") {
             self.overview = Default::default();
@@ -7507,7 +7565,7 @@ impl EngineSession {
         self.pending = None;
         let mut answer = self.summary(with_scene)?;
         if let (Some(report), Some(map)) = (report, answer.as_object_mut()) {
-            crate::toggle_carry::insert_report(map, report);
+            crate::toggle_carry::insert_carried(map, report);
         }
         Ok(answer)
     }
@@ -8500,33 +8558,12 @@ impl EngineSession {
             }
             return self.lens_close(close);
         }
-        // The model bytes of the lens views other than the one this request works on (for the byte cap).
-        let model =
-            |view: &crate::lens_render::LensView| crate::cap::snapshot_model(&view.snapshot);
         let name = match v.get("view").filter(|n| !n.is_null()) {
-            None => {
-                let others = if self.max_bytes.is_some() {
-                    self.lens_views.values().map(model).sum()
-                } else {
-                    0
-                };
-                return self.lens_op_one(v, others);
-            }
+            None => return self.lens_op_one(v, None),
             Some(Value::String(n)) if !n.is_empty() => n.clone(),
             Some(_) => return Err("The lens view name (view) must be a non-empty text".into()),
         };
         // A named view is the same operation on its own slot: the unnamed slot holds it while the request runs.
-        let others = if self.max_bytes.is_some() {
-            self.lens_view.iter().map(model).sum::<u64>()
-                + self
-                    .lens_views
-                    .iter()
-                    .filter(|(n, _)| **n != name)
-                    .map(|(_, view)| model(view))
-                    .sum::<u64>()
-        } else {
-            0
-        };
         let mut slot = self.lens_views.remove(&name);
         if slot.is_none() && crate::lens_render::collapse_of(v)?.is_some() {
             return Err(format!(
@@ -8534,7 +8571,7 @@ impl EngineSession {
             ));
         }
         std::mem::swap(&mut self.lens_view, &mut slot);
-        let result = self.lens_op_one(v, others);
+        let result = self.lens_op_one(v, slot.as_ref());
         std::mem::swap(&mut self.lens_view, &mut slot);
         if let Some(view) = slot {
             self.lens_views.insert(name.clone(), view);
@@ -8580,7 +8617,7 @@ impl EngineSession {
     fn lens_union_counts(&self) -> std::collections::BTreeMap<&str, u32> {
         let mut counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
         for view in self.lens_view.iter().chain(self.lens_views.values()) {
-            for id in view.members.iter().flatten() {
+            for id in view.members.iter().flat_map(|m| m.iter()) {
                 *counts.entry(id.as_str()).or_insert(0) += 1;
             }
         }
@@ -8607,7 +8644,13 @@ impl EngineSession {
             .collect();
         let sets: Vec<std::collections::BTreeSet<&str>> = views
             .iter()
-            .map(|(_, view)| view.members.iter().flatten().map(String::as_str).collect())
+            .map(|(_, view)| {
+                view.members
+                    .iter()
+                    .flat_map(|m| m.iter())
+                    .map(String::as_str)
+                    .collect()
+            })
             .collect();
         let held_by = |id: &str| -> Vec<usize> {
             (0..sets.len()).filter(|i| sets[*i].contains(id)).collect()
@@ -8675,7 +8718,12 @@ impl EngineSession {
         }))
     }
 
-    fn lens_op_one(&mut self, v: &Value, others: u64) -> Result<Value, String> {
+    /// `unnamed`: the unnamed view while a named one holds its slot.
+    fn lens_op_one(
+        &mut self,
+        v: &Value,
+        unnamed: Option<&crate::lens_render::LensView>,
+    ) -> Result<Value, String> {
         let revision = self.current()?.revision;
         let named = |key: &str| v.get(key).and_then(Value::as_u64);
         if let Some(r) = named("revision").filter(|r| *r != revision) {
@@ -8712,6 +8760,16 @@ impl EngineSession {
             let (carry, tolerance) = crate::lens_render::carry_of(v)?;
             let (after, report) = crate::lens_render::toggle(view, &how, carry, tolerance)?;
             view.snapshot = after;
+            // #1132: what the new drawing holds of the source's and the other views' lists is shared again.
+            if let (Some(snapshot), Some(view)) = (self.snapshot.as_ref(), self.lens_view.as_mut())
+            {
+                crate::lens_share::share(
+                    view,
+                    snapshot.whole_graph(),
+                    self.lens_views.values().chain(unnamed),
+                );
+            }
+            let view = self.lens_view.as_ref().ok_or("No lens view")?;
             return crate::lens_render::view_answer(view, revision, Some(report), false);
         }
         // A request that names the versions it saw is checked against the open view before anything is resolved, as a toggle is: a
@@ -8799,22 +8857,27 @@ impl EngineSession {
                 }
                 None => (crate::lens_render::view_of(resolved, version, revision)?, None),
             };
+            // #1132: before the cap, which counts what is shared once.
+            let mut view = view;
+            crate::lens_share::share(
+                &mut view,
+                self.current()?.whole_graph(),
+                self.lens_views.values().chain(unnamed),
+            );
             // ADR 0055 6.1 (provisional): a view that takes the session over `maxBytes` is refused, naming the budget; no view is closed.
             if let Some(cap) = self.max_bytes {
-                let new = crate::cap::snapshot_model(&view.snapshot);
-                let old = self
-                    .lens_view
-                    .as_ref()
-                    .map_or(0, |o| crate::cap::snapshot_model(&o.snapshot));
-                let held = self.model_total() + others + old;
-                let bytes = held - old + new;
+                let session = self.snapshot.as_ref().ok_or("No snapshot")?;
+                let rest = || self.lens_views.values().chain(unnamed);
+                let held = self.model_total()
+                    + crate::lens_share::model(session, rest().chain(self.lens_view.iter()));
+                let bytes =
+                    self.model_total() + crate::lens_share::model(session, rest().chain([&view]));
                 if bytes > cap && bytes > held {
                     let mut refusal = crate::cap::refusal(bytes, cap, held);
                     refusal["message"] = json!("The lens view would take the session over its byte cap (maxBytes); no lens view was closed or changed");
                     return Ok(refusal);
                 }
             }
-            let mut view = view;
             view.coverage = coverage;
             self.lens_view = Some(view);
             report = made;
@@ -9060,6 +9123,7 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "neighbourhood"
                 | "digest"
                 | "scene"
+                | "sceneDifference"
                 | "content"
                 | "exportRows"
                 | "diffRows"
@@ -9078,6 +9142,19 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "readBookmark"
         )
     )
+}
+
+/// Provisional (#1219): `memory::kept_blocks` over every flat graph of a snapshot.
+fn kept_blocks(s: &Snapshot) -> crate::memory::KeptBlocks {
+    let mut graphs: Vec<&arqlet_model::Graph> = vec![s.source_graph.as_deref().unwrap_or(&s.graph)];
+    if s.source_graph.is_some() {
+        graphs.push(&s.graph);
+    }
+    if let Some(structure) = &s.structure {
+        graphs.push(&structure.view);
+        graphs.extend(structure.base.as_ref().map(|b| &*b.view));
+    }
+    crate::memory::kept_blocks(&graphs, s.full_graph.as_deref())
 }
 
 #[cfg(test)]
