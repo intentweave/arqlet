@@ -192,7 +192,7 @@ sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api 
 - **Later, from the 0.19 plan of 2026-12-14:** lens features and display gaps on that base (built since: the query as
   a group, #753, and keeping places on a lens switch, #749): collapsible lanes (#727), adding an aspect without moving the rest (#708), the remaining steps of lenses for every layout (#726),
   edge labels beyond the overview (#714), details inside a box (#725), label geometry (#712), time on edges (#715), overlapping
-  groups (#733); the lens expression and search (#657, #658, #659, #577, the semantic-search ADR #455), demand queries 8b to 8f
+  groups (#733); the lens expression and search (#657, #658, #659, #577, the semantic-search ADR #455, drafted as [ADR 0063](adr/0063-semantic-search.md), proposed), demand queries 8b to 8f
   (#691); the relational store example (#282) and the comparison oracle (#452).
 - **Layout backlog (no date):** the topics paused after 0.15, planned back in by feedback (#529, #523, #480, #461, #398, #315,
   #310 and the bus topics).
