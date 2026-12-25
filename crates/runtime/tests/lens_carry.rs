@@ -229,6 +229,28 @@ fn a_request_without_start_is_a_fresh_layout_as_before() {
     assert_eq!(plain["scene"], open(&g, lens(json!({})))["scene"]);
 }
 
+#[test]
+fn an_appended_drawing_keeps_the_edge_labels_of_the_lens() {
+    // The append drew with the import options of a lens without labels, so `render.edgeLabels` was lost.
+    let g = graph(100, 10, 1);
+    let labelled = |mut l: Value| {
+        l["render"]["edgeLabels"] =
+            json!({"aggregate:count": {"text": "", "width": 56, "height": 16}});
+        l
+    };
+    let before = open(&g, labelled(no_awards()));
+    let after = switch(&g, &before, labelled(lens(json!({}))));
+    assert_eq!(after["carriedBy"], json!("append"), "{after}");
+    assert_eq!(
+        after["snapshot"]["options"],
+        open(&g, labelled(lens(json!({}))))["snapshot"]["options"]
+    );
+    // Labels that change with the switch are not appended to.
+    let changed = switch(&g, &before, lens(json!({})));
+    assert_eq!(changed["ok"], json!(true), "{changed}");
+    assert_ne!(changed["carriedBy"], json!("append"), "{changed}");
+}
+
 // ---- Removals (#749 criterion 2): a filter that drops members or an edge kind continues the drawing without them.
 
 fn no_knows() -> Value {
