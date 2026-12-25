@@ -1,4 +1,5 @@
 import type {Graph, GraphPatch, LayoutOptions, Scene, Snapshot} from '@arqlet/contracts';
+import type {PayloadChange} from './session.js';
 import type {Run} from './wasm-client.js';
 
 /** Provisional (#252): a view the writer precomputes. */
@@ -13,6 +14,19 @@ export interface WriteView {
 
 /** Provisional (#252): a revision of the host's source (its own number or text). */
 export type WriteRevision = number | string;
+
+/**
+ * Provisional (#1221): the properties a change group sets, unsets or clears. Keys named `id`, `kind`, `label`, `parentId`
+ * or `weight` are refused; ids the graph does not have are kept.
+ */
+export type WritePayload = Pick<PayloadChange, 'set' | 'unset' | 'clear'>;
+
+/** Provisional (#1221): all properties of a version. Keep it to `resume`. */
+export interface WriteContent {
+  contentRevision: number;
+  nodes: Record<string, Record<string, unknown>>;
+  edges: Record<string, Record<string, unknown>>;
+}
 
 /** Provisional (#252): one view of a stored version. */
 export interface WriteRecord {
@@ -30,19 +44,24 @@ export interface WriteVersion {
   /** The digest of the source graph. */
   digest: string;
   views: WriteRecord[];
+  /** The properties this version changed (of `open` or of the group), as given; absent when it changed none. */
+  payload?: WritePayload;
+  /** Present once the writer has properties. */
+  contentRevision?: number;
 }
 
 /**
  * Provisional (#252): stores a version, all of it or nothing (one transaction); a throw means not stored. `source()` answers
- * the source graph of this version in the engine's order (an export of the whole graph); keep it to `resume`. Do not call
- * the writer from inside the store.
+ * the source graph of this version in the engine's order (an export of the whole graph); keep it to `resume`. `content()`
+ * answers all properties of this version (their cost grows with the content, not with the change: `version.payload` is the
+ * change). Do not call the writer from inside the store.
  */
-export type WriteStore = (version: WriteVersion, context: {source(): Promise<Graph>}) => void | Promise<void>;
+export type WriteStore = (version: WriteVersion, context: {source(): Promise<Graph>; content(): Promise<WriteContent>}) => void | Promise<void>;
 
 export interface WriteRefusal {
   ok: false;
   error: string;
-  /** The engine refused the group (or the import) for `view`; nothing was stored or changed. */
+  /** The group (or the import, or its properties) was refused for `view`; nothing was stored or changed. */
   refused?: true;
   view?: string;
   /** The group's `baseRevision` is not the writer's revision. */
@@ -58,10 +77,11 @@ export type WriteAnswer = {ok: true; version: WriteVersion} | WriteRefusal;
 /** Provisional (#252): a layout session per view in the write path (ADR 0023, step W1). */
 export interface WriteSession {
   readonly revision: WriteRevision | undefined;
-  open(graph: Graph, init: {revision: WriteRevision}): Promise<WriteAnswer>;
-  apply(group: {revision: WriteRevision; baseRevision: WriteRevision; patch: GraphPatch}): Promise<WriteAnswer>;
+  open(graph: Graph, init: {revision: WriteRevision; payload?: WritePayload}): Promise<WriteAnswer>;
+  /** A group holds a `patch`, a `payload` or both. */
+  apply(group: {revision: WriteRevision; baseRevision: WriteRevision; patch?: GraphPatch; payload?: WritePayload}): Promise<WriteAnswer>;
   flush(): Promise<WriteAnswer>;
-  resume(version: WriteVersion, init?: {source?: Graph}): Promise<WriteAnswer>;
+  resume(version: WriteVersion, init?: {source?: Graph; content?: WriteContent}): Promise<WriteAnswer>;
   close(): Promise<{ok: boolean}>;
 }
 

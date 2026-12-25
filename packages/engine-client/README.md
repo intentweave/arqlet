@@ -84,12 +84,19 @@ const writer = createWriteSession(engine, {
 });
 await writer.open(graph, {revision: 1});
 await writer.apply({revision: 2, baseRevision: 1, patch: {removeNodes: ['old']}});
+await writer.apply({revision: 3, baseRevision: 2, payload: {set: {nodes: {api: {owner: 'ann'}}}}});
 ```
 
 Each version equals laying out its predecessor's snapshots with the patch. A group whose `baseRevision` is not the writer's
 is refused (`stale`), a refused patch changes no view, and after a failed store (`unstored`) only `flush()` or `resume()` go
 on. A restarted writer calls `resume(version, {source})` with the stored version and the graph that the store's `source()`
 gave for it. Example: `examples/write-path/`. The writer keeps one engine session, with its copy of the graph, per view.
+
+Properties (`open(graph, {revision, payload})`, a group with a `payload` of `set`, `unset` or `clear`) do not change a
+drawing: a group without a patch lays out nothing and stores the views of the version before. The store gets the change in
+`version.payload`, and `content()` answers all properties of the version (that cost grows with the content). A version of a
+writer with properties has a `contentRevision`, and `resume` then needs `{source, content}`. A group with a structural
+change still lays out every view whole.
 
 ## License
 

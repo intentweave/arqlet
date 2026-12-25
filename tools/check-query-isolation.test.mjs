@@ -3,7 +3,7 @@
 // real workspace.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {QUERY_CRATES, crateNames, forbiddenIn, ownThirdParty, violations} from './check-query-isolation.mjs';
+import {QUERY_CRATES, crateNames, forbiddenIn, ownThirdParty, ruleAnalysisViolations, violations} from './check-query-isolation.mjs';
 
 const TREE = `arqlet-query v0.8.0 (/w/crates/query)
 arqlet-layout v0.8.0 (/w/crates/layout)
@@ -54,4 +54,18 @@ test('the adapter, the JSON layer, the tool and the module are among the checked
   for (const crate of ['arqlet-query-model', 'arqlet-query-json', 'arqlet-query-cli', 'arqlet-query-wasm']) {
     assert.ok(QUERY_CRATES.includes(crate), crate);
   }
+});
+
+test('the rule analysis may use arqlet-query and serde only, and nothing may depend on it', () => {
+  const model = 'arqlet-model v0.8.0\nserde v1.0.0';
+  const tree = names => crate => crateNames(crate === 'arqlet-model' ? model : names);
+  assert.deepEqual(ruleAnalysisViolations(tree('arqlet-rule-analysis v0.8.0\narqlet-query v0.8.0\nserde v1.0.0'), () => []), []);
+  const problems = ruleAnalysisViolations(tree('arqlet-rule-analysis v0.8.0\narqlet-model v0.8.0\nregex v1.0.0'), () => ['arqlet-runtime']);
+  assert.ok(problems.some(p => p.includes('arqlet-model') && p.includes('arqlet-query only')));
+  assert.ok(problems.some(p => p.includes('regex')));
+  assert.ok(problems.some(p => p.startsWith('arqlet-runtime depend on')));
+});
+
+test('the rule analysis of this workspace is isolated', () => {
+  assert.deepEqual(ruleAnalysisViolations(), []);
 });
