@@ -1,0 +1,1 @@
+- `memory` and `maxBytes` count the blocks a changed node or edge list keeps (#1219): `memory` reports them as the part `keptBlocks`, and a session with `maxBytes` can now refuse a change whose old entry array would take it over the limit. The strings a chunked graph's flat form shares with its chunks are no longer counted twice.

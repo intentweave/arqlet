@@ -522,7 +522,7 @@ for (const m of text.matchAll(unit)) assert.ok(allowed.has(m[0].trim()), `a figu
   assert.ok(!page.match(unit), 'the try-it page states a figure with a unit');
   assert.ok(!/\b(fast|faster|fastest|instant|instantly|scales?|real-time|milliseconds?)\b/i.test(page.replace(/<[^>]+>/g, ' ')), 'the try-it page makes a claim of speed');
   for (const m of page.matchAll(/(?:href|src)="(?!https?:|data:|#|mailto:)([^"]+)"/g)) assert.ok(existsSync(join(dist, m[1].split('#')[0])), `tryit.html: the link ${m[1]} does not resolve`);
-  const {parseFlowchart} = await import(pathToFileURL(join(mods, 'flowchart.js')));
+  const {parseFlowchart} = await import(pathToFileURL(join(mods, 'vendor', 'mermaid', 'flowchart.js')));
   const {createLiveView} = await import(pathToFileURL(join(mods, 'live.js')));
   const {EXAMPLES} = await import(pathToFileURL(join(mods, 'examples.js')));
   for (const example of EXAMPLES) for (const strategy of ['layered', 'organic', 'octilinear']) {

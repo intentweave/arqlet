@@ -1,4 +1,5 @@
-// A small parser for a subset of Mermaid `flowchart` syntax, written for the demo's try-it page (#986). It is pure (no DOM, no
+// A small parser for a subset of Mermaid `flowchart` syntax, written for the demo's try-it page (#986) and part of the format
+// adapter since #1183 (see README.md). It is pure (no DOM, no
 // engine) and turns text into the engine's graph form; nothing outside the subset is guessed at: every unsupported construct is an
 // error with its line and column (both counted from 1). Provisional (ADR 0047).
 //
@@ -11,16 +12,9 @@
 // an edge `{id, kind, source, target}` (kind `arrow`, `open`, `dotted`, `dotted-open`, `thick` or `thick-open`); the text of an
 // edge is returned beside the graph, as `edgeLabels` (the engine takes it as an option).
 
-/** A syntax error of the text: `line` and `column` count from 1. */
-export class ParseError extends Error {
-  constructor(message, line, column) {
-    super(`line ${line}, column ${column}: ${message}`);
-    this.name = 'ParseError';
-    this.line = line;
-    this.column = column;
-    this.detail = message;
-  }
-}
+import {ParseError} from './error.js';
+
+export {ParseError};
 
 const DIRECTIONS = {TB: 'tb', TD: 'tb', BT: 'bt', LR: 'lr', RL: 'rl'};
 // Not supported, named so that the error says what the construct is.
@@ -79,6 +73,7 @@ export function parseFlowchart(text) {
     const fail = (message, at) => { throw new ParseError(message, lineNo, at + 1); };
     // `;` separates statements outside brackets and quotes; each statement keeps its column.
     const statements = splitStatements(line);
+    if (line.startsWith('%%{', statements.at(-1).end)) fail('a directive "%%{...}%%" is not supported', statements.at(-1).end);
     for (const {start, end} of statements) {
       let pos = start;
       const skip = () => { while (pos < end && /\s/.test(line[pos])) pos++; };
@@ -118,6 +113,7 @@ export function parseFlowchart(text) {
         const title = m[3] ?? m[2] ?? id;
         const n = nodes.get(id);
         if (n && n.kind === 'group') fail(`the subgraph "${id}" is already declared`, pos);
+        if (n && (n.shape || n.label !== id)) fail(`"${id}" is already a node with a text or a shape: a subgraph needs an id of its own`, pos);
         const group = n ?? {id, kind: 'group', label: id, parentId: null};
         group.kind = 'group';
         group.label = title === '' ? id : title;
@@ -215,12 +211,11 @@ export function parseFlowchart(text) {
         }
         const n = node(id, startAt);
         if (label !== null) {
+          if (n.kind === 'group') fail(`"${id}" is a subgraph: its title belongs in the subgraph line`, startAt);
           if (label === '') fail(`the text of "${id}" is empty`, startAt);
           n.label = label;
-          if (n.kind !== 'group') {
-            delete n.shape; delete n.points;
-            Object.assign(n, look);
-          }
+          delete n.shape; delete n.points;
+          Object.assign(n, look);
         }
         return n;
       }
@@ -231,7 +226,8 @@ export function parseFlowchart(text) {
         // Unsupported arrow forms, named.
         if (s.startsWith('<')) fail('an arrow with a head at its start ("<-->") is not supported', pos);
         if (/^~{3,}/.test(s)) fail('an invisible link ("~~~") is not supported', pos);
-        if (/^(?:-{2,}|={2,})[xo](?=[\s|]|$)/.test(s)) fail('an arrow with a cross or a circle end ("--x", "--o") is not supported', pos);
+        // Mermaid reads an `o` or `x` straight after a link as its end, also without a space behind it.
+        if (/^(?:-{2,}|={2,}|-\.+-)[xo]/.test(s)) fail('an arrow with a cross or a circle end ("--x", "--o") is not supported', pos);
         let m;
         let kind, advance, text = null;
         if ((m = /^-{2,}>/.exec(s))) { kind = 'arrow'; advance = m[0].length; }
@@ -254,6 +250,7 @@ export function parseFlowchart(text) {
         } else {
           fail(`expected an edge ("-->", "---", "-.->", "==>") or "&" after the node, found "${s.split(/\s/)[0]}"`, pos);
         }
+        if (kind.endsWith('open') && /^[xo]/.test(s.slice(advance))) fail('an arrow with a cross or a circle end ("--x", "--o") is not supported', at);
         pos += advance;
         if (text === null) {
           let r = pos;

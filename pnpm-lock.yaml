@@ -80,6 +80,8 @@ importers:
         specifier: workspace:^
         version: link:../contracts
 
+  packages/mermaid: {}
+
   packages/node:
     dependencies:
       '@arqlet/engine-client':

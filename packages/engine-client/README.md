@@ -98,6 +98,22 @@ drawing: a group without a patch lays out nothing and stores the views of the ve
 writer with properties has a `contentRevision`, and `resume` then needs `{source, content}`. A group with a structural
 change still lays out every view whole.
 
+## Scene differences (provisional)
+
+A client that only renders asks a session for `sceneDifference` and applies the answers:
+
+```js
+import {applySceneDifference} from '@arqlet/engine-client/scene-difference.js';
+
+let held = applySceneDifference(null, await send({op: 'sceneDifference'}));   // the whole scene
+await send({op: 'toggle', nodeId, scene: false});
+held = applySceneDifference(held, await send({op: 'sceneDifference', from: held.version}));
+draw(held.scene);
+```
+
+A request from a version the session does not hold is answered with `reason: "otherVersion"` (ask again without `from`);
+a difference from a version the client does not hold throws.
+
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.

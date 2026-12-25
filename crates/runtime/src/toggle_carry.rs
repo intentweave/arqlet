@@ -8,6 +8,9 @@
 //!   not given then). The answer is the view of the same toggles one by one, except for a container shown in part (`partial`):
 //!   a batch expand opens it whole, where one toggle of its rest opens only the rest.
 //!
+//! - A `reveal` with `start.carry` that moved a shown node says why (`notKept`, #1135, provisional), and `carry: "exact"`
+//!   refuses such a reveal instead of answering it.
+//!
 //! A request with neither key is the typed `toggle` of the protocol, answered as it always was. The answer of one with either is
 //! the snapshot (`ok`, `snapshot`) and, with `start.carry`, the report.
 use crate::lens_render::{carry_of, places, Carry, Report};
@@ -78,6 +81,12 @@ impl Drop for Asked {
     }
 }
 
+/// What a request that asked for `start.carry` is told: the report and, for a `reveal` that moved shown nodes, why.
+pub(crate) struct Carried {
+    report: Report,
+    not_kept: Option<String>,
+}
+
 /// The toggle the request asks for, on `snapshot`, with what it did to the places (when it asked for `start.carry`).
 /// `snapshot` is worked on in place (its options are set for the request and put back, also when the toggle is refused), not
 /// copied; a snapshot with bus lines is copied (the rule of `handle_keeping`). A set of containers that is in the state asked for
@@ -85,8 +94,11 @@ impl Drop for Asked {
 pub(crate) fn run(
     snapshot: &mut Snapshot,
     v: &Value,
-) -> Result<(Snapshot, Option<Report>), String> {
-    let (carry, tolerance) = carry_of(v)?;
+) -> Result<(Snapshot, Option<Carried>), String> {
+    let reveal = v["op"].as_str() == Some("reveal");
+    // Provisional (#1135): `"exact"`, of `reveal` only, is `true` that refuses to move a shown node.
+    let exact = reveal && v["start"]["carry"] == "exact";
+    let (carry, tolerance) = if exact { (Carry::On, 0.) } else { carry_of(v)? };
     let set = set_of(v)?;
     let expected = v["expectedRevision"]
         .as_u64()
@@ -116,7 +128,7 @@ pub(crate) fn run(
     });
     // As `protocol::handle` does for every operation: the layout sees a bus line as a node, the answers give the view.
     arqlet_layout::expand_bus_lines(from);
-    let done = if v["op"].as_str() == Some("reveal") {
+    let done = if reveal {
         // Provisional (#828): `reveal` keeps the places like `toggle` does, also with `more` (the next page of a container).
         let more = v.get("more").filter(|m| !m.is_null());
         if let Some(m) = more {
@@ -187,7 +199,25 @@ pub(crate) fn run(
         ));
     }
     let report = report_of(&was, &places(&after)?, tolerance, declined);
-    Ok((after, Some(report)))
+    let not_kept = (reveal && !report.moved.is_empty()).then(|| why_moved(&report, &after));
+    if let (true, Some(why)) = (exact, &not_kept) {
+        return Err(format!("carry was \"exact\" and {why}"));
+    }
+    Ok((after, Some(Carried { report, not_kept })))
+}
+
+/// Why a `reveal` that continues the drawing moved shown nodes (#1135).
+fn why_moved(report: &Report, after: &Snapshot) -> String {
+    let made_room = after
+        .layout_diagnostics
+        .iter()
+        .any(|d| d.starts_with("Local toggle: made room"));
+    let why = match &report.declined {
+        Some(declined) => declined,
+        None if made_room => "the opened content needed room where they were, so they were pushed right or down (make room)",
+        None => "the layout that continues the drawing placed the opened area and what is around it again",
+    };
+    format!("{} shown nodes moved: {why}", report.moved.len())
 }
 
 /// What the places `now` did to the places `was`: kept within `tolerance`, moved (with `dx`, `dy`), added and removed.
@@ -232,6 +262,14 @@ pub(crate) fn report_of(
     report
 }
 
+/// The keys of `Carried` in an answer.
+pub(crate) fn insert_carried(out: &mut Map<String, Value>, carried: Carried) {
+    insert_report(out, carried.report);
+    if let Some(why) = carried.not_kept {
+        out.insert("notKept".into(), json!(why));
+    }
+}
+
 /// The keys of the report in an answer.
 pub(crate) fn insert_report(out: &mut Map<String, Value>, report: Report) {
     out.insert("kept".into(), json!(report.kept));
@@ -256,7 +294,7 @@ pub(crate) fn response(v: &Value) -> Value {
             serde_json::to_value(&after).map_err(|e| e.to_string())?,
         );
         if let Some(r) = report {
-            insert_report(&mut out, r);
+            insert_carried(&mut out, r);
         }
         Ok(Value::Object(out))
     };

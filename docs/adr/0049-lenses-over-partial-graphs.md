@@ -476,6 +476,11 @@ after `subgraph` and `grouping` after `filter`). It is deterministic for any blo
   says `declined: reason` and the places are those of a new layout, or, with `carry: "required"`, the request is refused (for a toggle: where the local path declines; for a lens switch: where only the
   pins carry could answer, see "Switching with carry"). Route ends
   still lie on their boxes (#720).
+- **A `reveal` that moves shown nodes says so** (#1135, provisional). The growth of an opened container needs room; where the
+  drawing has none free to its right and below, shown boxes are pushed (or, where the drawing cannot be continued, the view is laid
+  out whole). Then the answer has `notKept: "N shown nodes moved: <why>"` beside `moved`. `start: {carry: "exact"}` (`reveal` only)
+  refuses such a request with the same reason and leaves the view as it was; otherwise it answers as `carry: true`. `true` and
+  `"required"` accept what they accepted before.
 - **Switching lens or grouping** (#721): carry is by id. Nodes and references present in both keep their place; a group in only one is
   dropped (its members keep theirs) or, if new, is placed around the carried places of its members, and a group with no carried member
   is placed fresh. Within one strategy the guarantee is the tolerance above. **Across strategies** (layered to pack and back) only
