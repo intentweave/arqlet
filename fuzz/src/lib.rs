@@ -88,6 +88,16 @@ fn sections(bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], usize, &[u8])> {
     })
 }
 
+/// Whether a section outside a graph is flagged as of the source or whole graph. The streaming reader reads such a
+/// section, the whole-file reader does not see it: a known difference (#982, ADR 0046), which no writer can produce.
+pub fn has_grouped_section(bytes: &[u8]) -> bool {
+    (0..rd32(bytes, 28).unwrap_or(0).min(64) as usize).any(|i| {
+        let e = 64 + i * 40;
+        let graph = matches!(bytes.get(e..e + 4), Some(b"NODE" | b"EDGE" | b"MEMB"));
+        !graph && rd32(bytes, e + 4).is_some_and(|flags| flags & 6 != 0)
+    })
+}
+
 /// The bytes of the strings the rows of a file name, each as often as it is named. The string table holds a string once,
 /// the decoded form holds it once per field, so this (and not the file's length) is what the decoded values grow with.
 /// The readers do not limit it; it is allowed for here and reported with #982.
@@ -113,7 +123,10 @@ pub fn expansion(bytes: &[u8]) -> usize {
             _ => continue,
         };
         // A column of `count` numbers, or of bytes, padded to 8.
-        let Some(wide) = count.checked_mul(4).map(|b| b.div_ceil(8) * 8) else {
+        let Some(wide) = count
+            .checked_mul(4)
+            .and_then(|b| b.checked_next_multiple_of(8))
+        else {
             continue;
         };
         let start = skip * (count.min(data.len()).div_ceil(8) * 8);

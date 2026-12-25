@@ -1147,4 +1147,5 @@ lookup index, checkpoint) and a round-trip target, with overflow checks on and a
   string pool once. The targets allow for this expansion explicitly.
 - **The streaming reader accepts a record the whole-file reader refuses:** it does not look at the group bits of a section's
   flags outside `NODE`, `EDGE` and `MEMB`, so a `LAYR` flagged as of the source graph is read by it and is "no LAYR section"
-  for `decode_snapshot`. No writer of this crate makes such a file.
+  for `decode_snapshot`; a `LENS` section so flagged is read by the one and ignored by the other. No writer of this crate
+  makes such a file; the record target does not compare the two readers on one.
