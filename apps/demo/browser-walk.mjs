@@ -7,13 +7,14 @@
 // The try-it page is walked by tryit-walk.mjs, once per server.
 // usage: node apps/demo/browser-walk.mjs      (CHROME=path to the browser when it is not found)
 import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {connect} from '../playground/browser-checks/cdp.mjs';
 import {walkTryIt} from './tryit-walk.mjs';
 import {walkExplorer} from './explorer-walk.mjs';
 import {walkSections} from './scroll-walk.mjs';
+import {FOOTER_LINKS} from './check-links.mjs';
 
 const here = import.meta.dirname;
 const dist = join(here, 'generated');
@@ -57,8 +58,11 @@ try {
   const page = await connect(debugPort);
   const {send, evaluate} = page;
   let problems = [];
+  // Every URL the page asks for, over the whole walk: the privacy note says all of them are the page's own (#1211).
+  const requested = new Set();
   page.ws.addEventListener('message', event => {
     const msg = JSON.parse(event.data), p = msg.params;
+    if (msg.method === 'Network.requestWillBeSent') requested.add(p.request.url);
     if (msg.method === 'Runtime.exceptionThrown') problems.push(`exception: ${p.exceptionDetails.exception?.description ?? p.exceptionDetails.text}`);
     if (msg.method === 'Runtime.consoleAPICalled' && (p.type === 'error' || p.type === 'warning')) problems.push(`console.${p.type}: ${p.args.map(a => a.value ?? a.description).join(' ')}`);
     // A GPU driver's performance notes (software GL on CI: "GPU stall due to ReadPixels") are not faults of the page.
@@ -177,6 +181,39 @@ try {
       fail(`${label}: ${error.message}`);
     }
   }
+  // Every page (#1211): the footer shows the links to the imprint (not followed: no request leaves this machine) and to the privacy
+  // note; then what the privacy
+  // note says about the browser's storage, after everything above was walked.
+  for (const server of servers) {
+    const label = `${server.name}, footer`;
+    problems = [];
+    try {
+      for (const file of readdirSync(dist).filter(f => f.endsWith('.html')).sort()) {
+        const url = `http://127.0.0.1:${server.port}/${file}`;
+        await send('Page.navigate', {url});
+        await until(() => evaluate(`location.href.split('#')[0] === ${JSON.stringify(url)} && document.readyState === 'complete'`), `${label}: ${file} loads`);
+        const bad = JSON.parse(await evaluate(`(async () => { const bad = [];
+          for (const name of ${JSON.stringify(FOOTER_LINKS)}) {
+            const a = document.querySelector('footer a[href="' + name + '"]');
+            if (!a || !a.getClientRects().length) bad.push(name);
+          }
+          return JSON.stringify(bad); })()`));
+        if (bad.length) fail(`${label}: ${file} shows no footer link to ${bad.join(', ')}`); else pass(`${label}: ${file} links the imprint and the privacy note`);
+      }
+      const stored = JSON.parse(await evaluate(`(async () => JSON.stringify({cookie: document.cookie, local: Object.keys(localStorage).filter(k => k !== 'arqlet-demo-theme'),
+        session: sessionStorage.length, databases: (await indexedDB.databases()).length, caches: (await caches.keys()).length,
+        workers: (await navigator.serviceWorker.getRegistrations()).length}))()`));
+      if (stored.cookie || stored.local.length || stored.session || stored.databases || stored.caches || stored.workers) fail(`${label}: the page stored something the privacy note does not name: ${JSON.stringify(stored)}`);
+      else pass(`${label}: no cookie and no storage beyond the theme choice`);
+    } catch (error) {
+      fail(`${label}: ${error.message}`);
+    }
+    const unique = [...new Set(problems)];
+    if (unique.length) unique.forEach(p => fail(`${label}: ${p}`));
+  }
+  const own = new Set(servers.map(s => `http://127.0.0.1:${s.port}`));
+  const foreign = [...requested].filter(u => /^(https?|wss?):/.test(u) && !own.has(new URL(u).origin));
+  if (foreign.length) foreign.forEach(u => fail(`a request to another origin: ${u}`)); else pass(`${requested.size} distinct URLs requested by the page, none of another origin`);
   page.close();
 } finally {
   closeAll();
