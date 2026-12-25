@@ -15,6 +15,8 @@
 //!
 //! - the source graph (the chunked whole graph, the flat source, the view's graph), with ports, edge ports, buses and memberships;
 //! - an index entry of 32 bytes per node and edge (the id tables and the index);
+//! - the blocks a changed list keeps (#1219, ADR 0053 "changed entries"): 112 bytes per node and 96 per edge in them, and the text
+//!   of the replaced and removed entries;
 //! - the boxes (80 bytes and the id) and routes (64 bytes, the id and 16 per point) of the drawing;
 //! - the content: per row with properties 48 bytes and the id, per present cell 16 bytes, the key and the length of the value's
 //!   JSON text (`Side::model_bytes`), and the marks of on-demand loading;
@@ -43,6 +45,9 @@ use serde_json::{json, Value};
 
 /// The index entry of a node or an edge (id tables, `GraphIndex`).
 const INDEX: u64 = 32;
+/// The fixed part of a node and of an edge (`scope::evict`).
+const NODE: u64 = 112;
+const EDGE: u64 = 96;
 const BOX_FIXED: u64 = 80;
 const ROUTE_FIXED: u64 = 64;
 const POINT: u64 = 16;
@@ -149,6 +154,14 @@ pub(crate) fn snapshot_model(s: &Snapshot) -> u64 {
             None => total += rest_model(base.rest()),
         }
     }
+    // Provisional (#1219): the blocks the linked lists of the flat graphs keep, a header each and the text of the entries no list
+    // reads any more.
+    let mut graphs: Vec<&Graph> = vec![source];
+    if s.source_graph.is_some() {
+        graphs.push(&s.graph);
+    }
+    let kept = crate::memory::kept_blocks(&graphs, s.full_graph.as_deref());
+    total += NODE * kept.nodes as u64 + EDGE * kept.edges as u64 + kept.text as u64;
     total += s
         .boxes
         .keys()

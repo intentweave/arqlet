@@ -31,17 +31,40 @@ enum Repr<T> {
 pub unsafe trait Shareable:
     Clone + Send + Sync + UnwindSafe + RefUnwindSafe + 'static
 {
+    /// The bytes of the text the value owns beside its header: what a replaced or removed entry that a list still keeps weighs
+    /// (`SharedVec::kept_text_bytes`, #1219).
+    fn text_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// A block of entries a `Linked` list keeps alive (the auto traits of a list of them are those of a plain list).
 trait Owner: Send + Sync + UnwindSafe + RefUnwindSafe {}
 impl<T: Send + Sync + UnwindSafe + RefUnwindSafe> Owner for T {}
 // SAFETY: plain data with owned strings and boxes, without cells or locks.
-unsafe impl Shareable for String {}
+unsafe impl Shareable for String {
+    fn text_bytes(&self) -> usize {
+        self.len()
+    }
+}
 // SAFETY: as above.
-unsafe impl Shareable for crate::Node {}
+unsafe impl Shareable for crate::Node {
+    fn text_bytes(&self) -> usize {
+        self.id.len()
+            + self.parent_id.as_ref().map_or(0, String::len)
+            + self.kind.len()
+            + self.label.len()
+    }
+}
 // SAFETY: as above.
-unsafe impl Shareable for crate::Edge {}
+unsafe impl Shareable for crate::Edge {
+    fn text_bytes(&self) -> usize {
+        self.id.len()
+            + self.source.len()
+            + self.target.as_ref().map_or(0, String::len)
+            + self.kind.len()
+    }
+}
 #[cfg(test)]
 // SAFETY: plain values.
 unsafe impl Shareable for () {}
@@ -58,9 +81,39 @@ struct Linked<T> {
     /// The headers. Never dropped as entries, never written after the list is made.
     items: ManuallyDrop<Vec<T>>,
     /// What owns the entries `items` reads: immutable while this list holds them.
-    keep: Vec<Arc<dyn Owner>>,
+    keep: Vec<Kept>,
     /// How many entries `keep` owns that `items` no longer reads (replaced or removed ones).
     stale: usize,
+    /// The text of those of them that were replaced or removed (`Shareable::text_bytes`).
+    stale_text: usize,
+}
+
+/// A block a `Linked` list keeps, with the entry headers it was made with.
+#[derive(Clone)]
+struct Kept {
+    /// Only held, never read through.
+    _owner: Arc<dyn Owner>,
+    block: KeptBlock,
+}
+
+/// Provisional (#1219): a block that a list keeps alive beside its own entry headers, for memory accounting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptBlock {
+    /// The address of the block: the same for every list that keeps it, and `SharedVec::storage_id` of a list it is the
+    /// storage of.
+    pub id: usize,
+    /// The entry headers in the block.
+    pub len: usize,
+    /// The headers it has room for.
+    pub room: usize,
+}
+
+fn kept<B: Owner + 'static>(owner: Arc<B>, len: usize, room: usize) -> Kept {
+    let id = Arc::as_ptr(&owner) as usize;
+    Kept {
+        _owner: owner,
+        block: KeptBlock { id, len, room },
+    }
 }
 
 impl<T> Drop for Linked<T> {
@@ -158,6 +211,30 @@ const fn shares<T>() -> bool {
 }
 
 impl<T> SharedVec<T> {
+    /// Provisional (#1219): the blocks this list keeps beside its own entry headers (none unless it is linked). A block can be
+    /// kept by several lists: count each `id` once.
+    pub fn kept_blocks(&self) -> impl Iterator<Item = KeptBlock> + '_ {
+        let keep: &[Kept] = match &self.0 {
+            Repr::Linked(l) => &l.keep,
+            _ => &[],
+        };
+        keep.iter().map(|k| k.block)
+    }
+    /// Provisional (#1219): the text of the replaced and removed entries that the kept blocks still own.
+    pub fn kept_text_bytes(&self) -> usize {
+        match &self.0 {
+            Repr::Linked(l) => l.stale_text,
+            _ => 0,
+        }
+    }
+    /// Provisional (#1219): the address of the storage the list's clones share (the `KeptBlock::id` of a list linked to it).
+    pub fn storage_id(&self) -> usize {
+        match &self.0 {
+            Repr::Plain(a) => Arc::as_ptr(a) as usize,
+            Repr::Prefix(p) => Arc::as_ptr(&p.buf) as usize,
+            Repr::Linked(l) => Arc::as_ptr(l) as usize,
+        }
+    }
     /// Whether both hold the same list in memory.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -321,6 +398,7 @@ impl<T: Shareable> SharedVec<T> {
         let total: usize = blocks.iter().map(|b| b.len()).sum();
         // Never dropped as entries, not by a panic below either.
         let mut items = ManuallyDrop::new(Vec::with_capacity(total.saturating_sub(skip.len())));
+        let skip_again = skip;
         let mut skip = skip.iter().copied().peekable();
         let mut at = 0;
         for block in &blocks {
@@ -335,8 +413,28 @@ impl<T: Shareable> SharedVec<T> {
             at += block.len();
         }
         let stale = total - items.len();
-        let keep = blocks.into_iter().map(|b| b as Arc<dyn Owner>).collect();
-        SharedVec(Repr::Linked(Arc::new(Linked { items, keep, stale })))
+        let mut stale_text = 0;
+        let mut dead = skip_again.iter().copied().peekable();
+        let mut at = 0;
+        for block in &blocks {
+            while let Some(d) = dead.next_if(|&d| d < at + block.len()) {
+                stale_text += block[d - at].text_bytes();
+            }
+            at += block.len();
+        }
+        let keep = blocks
+            .into_iter()
+            .map(|b| {
+                let (len, room) = (b.len(), b.capacity());
+                kept(b, len, room)
+            })
+            .collect();
+        SharedVec(Repr::Linked(Arc::new(Linked {
+            items,
+            keep,
+            stale,
+            stale_text,
+        })))
     }
 
     /// Puts the given entries at their positions (each in range). A list others hold is not copied behind its entry headers:
@@ -355,8 +453,10 @@ impl<T: Shareable> SharedVec<T> {
         let (positions, values): (Vec<usize>, Vec<T>) = changes.into_iter().unzip();
         let values = Arc::new(values);
         // Kept before a header reads them: a panic on a position out of range must not free what a header points to.
-        list.keep.push(values.clone());
+        list.keep
+            .push(kept(values.clone(), values.len(), values.capacity()));
         for (at, value) in positions.into_iter().zip(values.iter()) {
+            list.stale_text += list.items[at].text_bytes();
             // SAFETY: `value` stays in `keep`. The header overwritten is not dropped: what it read is owned by `keep`.
             unsafe { std::ptr::write(&mut list.items[at], std::ptr::read(value)) };
         }
@@ -379,6 +479,13 @@ impl<T: Shareable> SharedVec<T> {
             });
             return;
         };
+        list.stale_text += list
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !keeps(*i))
+            .map(|(_, v)| v.text_bytes())
+            .sum::<usize>();
         let len = list.items.len();
         let p = list.items.as_mut_ptr();
         let mut to = 0;
@@ -400,7 +507,8 @@ impl<T: Shareable> SharedVec<T> {
             return;
         };
         let block = Arc::new(items);
-        list.keep.push(block.clone());
+        list.keep
+            .push(kept(block.clone(), block.len(), block.capacity()));
         // SAFETY: the block stays in `keep`.
         unsafe { copy_headers(&mut list.items, &block) };
     }
@@ -413,19 +521,21 @@ impl<T: Shareable> SharedVec<T> {
             return None;
         }
         let len = self.len();
-        let keep: Vec<Arc<dyn Owner>>;
+        let keep: Vec<Kept>;
         let stale;
+        let mut stale_text = 0;
         match &mut self.0 {
             Repr::Plain(list) => {
                 if Arc::get_mut(list).is_some() {
                     return None;
                 }
-                keep = vec![list.clone()];
+                keep = vec![kept(list.clone(), list.len(), list.capacity())];
                 stale = 0;
             }
             Repr::Prefix(p) => {
-                keep = vec![p.buf.clone()];
-                stale = p.buf.committed.load(Ordering::Acquire) - len;
+                let committed = p.buf.committed.load(Ordering::Acquire);
+                keep = vec![kept(p.buf.clone(), committed, p.buf.cap)];
+                stale = committed - len;
             }
             Repr::Linked(l) => {
                 if l.keep.len() >= MAX_BLOCKS || l.stale + outgoing > len / 8 {
@@ -439,6 +549,7 @@ impl<T: Shareable> SharedVec<T> {
                 }
                 keep = l.keep.clone();
                 stale = l.stale;
+                stale_text = l.stale_text;
             }
         }
         if stale + outgoing > len / 8 {
@@ -452,6 +563,7 @@ impl<T: Shareable> SharedVec<T> {
             items: ManuallyDrop::new(items),
             keep,
             stale,
+            stale_text,
         }));
         match &mut self.0 {
             Repr::Linked(l) => Arc::get_mut(l),
@@ -739,6 +851,29 @@ mod tests {
         next[4].push('!');
         assert_eq!((next[4].as_str(), other[4].as_str()), ("4!", "4"));
         assert_ne!(next[5].as_ptr(), other[5].as_ptr());
+    }
+
+    #[test]
+    fn a_linked_list_reports_the_blocks_it_keeps() {
+        let held: SharedVec<String> = (0..100).map(|_| "abcd".to_string()).collect();
+        assert_eq!(held.kept_blocks().count(), 0);
+        let mut next = held.clone();
+        next.replace_shared(vec![(3, "x".into())]);
+        let blocks: Vec<KeptBlock> = next.kept_blocks().collect();
+        assert_eq!(blocks[0].id, held.storage_id());
+        assert_eq!((blocks[0].len, blocks[1].len, blocks.len()), (100, 1, 2));
+        assert_eq!(next.kept_text_bytes(), 4);
+        let mut later = next.clone();
+        later.remove_marked(&[true]);
+        assert_eq!(later.kept_text_bytes(), 8);
+        // A copy of its own keeps nothing.
+        later.push("y".into());
+        assert_eq!(
+            (later.kept_blocks().count(), later.kept_text_bytes()),
+            (0, 0)
+        );
+        let dead = SharedVec::linked(vec![Arc::new(vec!["ab".to_string(), "cde".into()])], &[1]);
+        assert_eq!(dead.kept_text_bytes(), 3);
     }
 
     #[test]
