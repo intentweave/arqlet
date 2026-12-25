@@ -333,6 +333,8 @@ pub struct Source {
     >,
     /// Provisional (#430): the named lenses of the data set (canonical definitions), which `openView({lens})` opens views on.
     lenses: std::collections::BTreeMap<String, Arc<LensDef>>,
+    /// The node ids of the graph of the `graph_version` with it (#1134, `node_ids`).
+    node_ids: Option<(u64, arqlet_model::ids::Table)>,
     /// Provisional (#910): the places of each lens's overview (the text of a record's `OVWP`), as `lensPlaces` gives them back.
     places: arqlet_model::binary::OverviewSet,
     /// Provisional (#430): the digest of the graph the source was opened with, the name of its lineage across revisions.
@@ -458,6 +460,7 @@ impl Source {
             staging_keep_nodes: STAGING_KEEP_NODES,
             selections: Default::default(),
             lenses: Default::default(),
+            node_ids: None,
             places: Default::default(),
             origin: String::new(),
             digest: Default::default(),
@@ -558,6 +561,7 @@ impl Source {
             + self.history_bytes
             + self.staging_bytes()
             + self.lenses.values().map(|l| l.heap_bytes()).sum::<usize>()
+            + self.node_ids.as_ref().map_or(0, |(_, t)| t.heap_bytes())
             + crate::lens_state::heap_bytes(&self.places)
             + self.derived().heap_bytes()
     }

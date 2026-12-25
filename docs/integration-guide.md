@@ -1210,8 +1210,13 @@ await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // co
   registry keeps the rows sorted by id, so one hierarchy is one key. Beside a graph whose nodes have a `parentId` the rows replace it in that
   lens (a node without a row is at the top, whatever its `parentId`); the source graph and the other lenses are unchanged; `groups` still nests inside the graph's containers. After a revision, send the change only:
   `source.setLenses({tree: {parentsDelta: {nodes: [['n3', 'B1']], removeNodes: [], containers: [['C', 'B', 'Gamma']], removeContainers: []}}})` (removals first,
-  then the rows given; the result is checked as a whole, else nothing changes). **Open views do not follow `setLenses`**: they keep the definition they were
-  opened with, and a view opened afterwards has the new one (close and open it again). Opening the lens does not take the source again; closing the view frees what it held.
+  then the rows given; the result is checked as a whole, else nothing changes). What a delta costs follows the delta, not the rows (#1134; the first
+  delta that gives containers after the graph changed also indexes the node ids once); a refused one costs a check of all rows. The key of a lens of
+  parent rows is `rows-<16 hex>` (provisional): a descriptor or snapshot made with the earlier key of such a lens is refused.
+  **Open views do not follow `setLenses` on their own**: they keep the definition they were opened with. `view.overview({..., followLens: true})`
+  (provisional, #1134; any kind of lens) takes the definition now registered under the view's lens name, without opening the view again: the
+  answer is that of a view opened now, plus `lensKey`; add `start: {carry: true}` to continue from the view's places. A refused request leaves the
+  view as it was. A view opened afterwards has the new definition. Opening the lens does not take the source again; closing the view frees what it held.
 - A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
   `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
   `overviewNeighbourhood`, `details`, `find`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle` and the like are refused with
