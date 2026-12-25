@@ -1060,3 +1060,82 @@ fn edge_seeks_of_a_kept_store_follow_every_change() {
     ok(t.both(&json!({"op": "import", "graph": graph(), "limit": 100, "scene": false})));
     ask(&mut t);
 }
+
+/// #1185, form 1: `format: "mermaid"` adds a bounded flowchart of the graph part to the answer.
+#[test]
+fn format_mermaid_adds_a_flowchart_of_the_graph_part() {
+    let mut s = session();
+    let q = "MATCH (x)-[r:calls]->(f {id: 'a'}) RETURN x, r, f";
+    let plain = ok(s.run_value(&json!({"op": "query", "query": q})));
+    let mut with = ok(s.run_value(&json!({"op": "query", "query": q, "format": "mermaid"})));
+    let mermaid = with.as_object_mut().unwrap().remove("mermaid").unwrap();
+    assert_eq!(with, plain, "the rest of the answer is the default one");
+    assert_eq!(
+        mermaid,
+        json!({
+            "text": "flowchart LR\n  n1[\"main<br/>x\"]\n  n2[\"parse<br/>a\"]\n  n1 -->|\"calls\"| n2\n",
+            "nodes": {"n1": "x", "n2": "a"},
+            "edges": ["xa"],
+            "shown": {"nodes": 2, "edges": 1},
+            "total": {"nodes": 2, "edges": 1},
+        })
+    );
+    // The stateless `dispatch` gives the same text.
+    let snapshot = ok(s.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    let request = json!({"op": "query", "query": q, "format": "mermaid", "snapshot": snapshot});
+    let stateless: Value =
+        serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap();
+    assert_eq!(stateless["mermaid"], mermaid, "{stateless}");
+}
+
+#[test]
+fn format_mermaid_states_its_cut_and_refuses_a_table() {
+    let mut s = session();
+    let cut = ok(s.run_value(
+        &json!({"op": "query", "query": "MATCH (a)-[r]->(b) RETURN r",
+        "format": "mermaid", "maxNodes": 2}),
+    ));
+    assert_eq!(cut["mermaid"]["shown"], json!({"nodes": 2, "edges": 1}));
+    assert_eq!(cut["mermaid"]["total"], json!({"nodes": 3, "edges": 2}));
+    assert_eq!(cut["mermaid"]["cut"], json!(["maxNodes"]));
+    let text = cut["mermaid"]["text"].as_str().unwrap();
+    assert!(
+        text.ends_with("  cut[\"Cut (maxNodes): shown 2 of 3 nodes, 1 of 2 relationships\"]\n"),
+        "{text}"
+    );
+    for (request, error) in [
+        (
+            json!({"query": "MATCH (n) RETURN n.id", "format": "mermaid"}),
+            "needs a node, relationship or path",
+        ),
+        (
+            json!({"query": "MATCH (n) RETURN n", "format": "dot"}),
+            "format must be \"mermaid\"",
+        ),
+        (
+            json!({"query": "MATCH (n) RETURN n", "format": "mermaid", "maxNodes": 501}),
+            "maxNodes must be a whole number from 1 to 500",
+        ),
+        (
+            json!({"query": "MATCH (n) RETURN n", "format": "mermaid", "maxChars": 199}),
+            "maxChars must be a whole number from 200 to 50000",
+        ),
+        (
+            json!({"query": "EXPLAIN MATCH (n) RETURN n", "format": "mermaid"}),
+            "EXPLAIN",
+        ),
+    ] {
+        let mut request = request;
+        request["op"] = json!("query");
+        let answer = s.run_value(&request);
+        assert_eq!(answer["ok"], false, "{request}: {answer}");
+        assert!(
+            answer["error"].as_str().unwrap().contains(error),
+            "{answer}"
+        );
+    }
+    // No rows: an empty diagram, not a refusal.
+    let empty = ok(s.run_value(&json!({"op": "query", "format": "mermaid",
+        "query": "MATCH (n {id: 'none'}) RETURN n.id"})));
+    assert_eq!(empty["mermaid"]["text"], "flowchart LR\n");
+}

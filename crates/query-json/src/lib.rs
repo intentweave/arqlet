@@ -26,7 +26,13 @@
 //! for one key of the elements of `kinds` (labels for `on: "nodes"`, types for `on: "edges"`), or of the listed `ids` when
 //! few are missing (`maxDemandIds`, default [`DEFAULT_MAX_DEMAND_IDS`]), or of every element when it has neither; `rows`
 //! asks for every property of the listed elements. The request's `round` (0 for the first) is returned incremented.
+//!
+//! Text (provisional, #1185): with `format: "mermaid"` (and optional `maxNodes`, `maxChars`) the answer also carries
+//! `mermaid: {text, nodes, edges, shown, total, cut?}`, a bounded flowchart of the graph part of the rows; see [`mermaid`].
+//! Without `format` the answer is as before.
 #![forbid(unsafe_code)]
+
+pub mod mermaid;
 
 use arqlet_model::read::GraphRead;
 use arqlet_query::demand::{self, Anchors, Frontier, Target, Watching};
@@ -438,8 +444,12 @@ fn run_with(
             Some(_) => Err(format!("query {key} must be true or false")),
         }
     };
+    let mermaid = mermaid::options(v)?;
     let (prefixed, text) = arqlet_query_cypher::split_explain(text);
     let explain_only = prefixed || flag("explain")?;
+    if explain_only && mermaid.is_some() {
+        return Err("query format \"mermaid\" draws rows, and EXPLAIN has none".into());
+    }
     let want_plan = explain_only || flag("plan")?;
     let plan = arqlet_query_cypher::lower(&text)
         .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
@@ -701,6 +711,10 @@ fn run_with(
                 json!({"used": false, "reason": "blocks"})
             };
         }
+    }
+    if let Some(options) = mermaid {
+        let incomplete = truncated || answer["completeness"]["complete"] == false;
+        answer["mermaid"] = mermaid::render(&store, &result.rows, options, incomplete)?;
     }
     Ok(Outcome {
         answer,
