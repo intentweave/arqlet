@@ -19,6 +19,16 @@ export function extractLinks(html) {
   return [...found];
 }
 
+/** The links every page of the demo carries in its footer (#1211). */
+export const IMPRINT = 'https://engtwin.dev/imprint/';
+export const FOOTER_LINKS = [IMPRINT, 'privacy.html'];
+
+/** Those of `FOOTER_LINKS` that the footer of an HTML text does not link. */
+export function missingFooterLinks(html) {
+  const footer = [...html.matchAll(/<footer\b[\s\S]*?<\/footer>/g)].map(m => m[0]).join('');
+  return FOOTER_LINKS.filter(page => !footer.includes(`href="${page}"`));
+}
+
 /** The links the tour's documents make: `base` (the page's `GITHUB` constant) plus each step's `doc`, once each. */
 export function tourLinks(tour, base) {
   return [...new Set(tour.steps.map(s => base + s.doc))];
@@ -43,7 +53,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const dist = join(here, 'generated');
   if (!existsSync(join(dist, 'index.html'))) throw Error('apps/demo/generated is missing: run `sh apps/demo/build.sh` first');
   const links = new Set();
-  for (const f of readdirSync(dist).filter(f => f.endsWith('.html'))) for (const u of extractLinks(readFileSync(join(dist, f), 'utf8'))) links.add(u);
+  const unlinked = [];
+  for (const f of readdirSync(dist).filter(f => f.endsWith('.html'))) {
+    const html = readFileSync(join(dist, f), 'utf8');
+    for (const u of extractLinks(html)) links.add(u);
+    for (const page of missingFooterLinks(html)) unlinked.push(`${f}: the footer has no link to ${page}`);
+  }
+  for (const line of unlinked) console.log(`FAIL ${line}`);
   const base = /const GITHUB = '([^']+)'/.exec(readFileSync(join(dist, 'demo.js'), 'utf8'))?.[1];
   if (!base) throw Error('demo.js has no GITHUB constant');
   for (const u of tourLinks(JSON.parse(readFileSync(join(dist, 'tour.json'), 'utf8')), base)) links.add(u);
@@ -52,5 +68,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (const r of results) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.url}${r.ok ? '' : `  (${r.reason})`}`);
   const failed = results.filter(r => !r.ok);
   console.log(failed.length ? `${failed.length} of ${results.length} links failed` : `all ${results.length} links answered`);
-  if (failed.length && process.argv.includes('--strict')) process.exit(1);
+  if ((failed.length || unlinked.length) && process.argv.includes('--strict')) process.exit(1);
 }

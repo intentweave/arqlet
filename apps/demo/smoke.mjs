@@ -8,6 +8,7 @@ import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {join, relative} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {explorerSmoke} from './explorer-smoke.mjs';
+import {missingFooterLinks} from './check-links.mjs';
 
 const root = join(import.meta.dirname, '..', '..');
 const dist = join(import.meta.dirname, 'generated');
@@ -492,6 +493,12 @@ const scripts = readdirSync(dist).filter(f => f.endsWith('.js')).map(f => readFi
 const scriptBytes = scripts.reduce((n, b) => n + b.length, 0);
 assert.equal(scriptBytes, meta.js.rawBytes);
 assert.ok(!scripts.some(b => b.includes('/Users/')), 'a bundle names a local path');
+// What the privacy note states about storage and requests (privacy.html, #1211): no bundle uses these, and only the theme uses localStorage.
+for (const f of readdirSync(dist).filter(f => f.endsWith('.js'))) {
+  const text = read(f);
+  assert.ok(!/document\.cookie|sessionStorage|indexedDB|\bcaches\.|serviceWorker|sendBeacon|XMLHttpRequest|WebSocket|EventSource/.test(text), `${f} uses storage or a request the privacy note does not name`);
+  assert.ok(f === 'theme.js' || !text.includes('localStorage'), `${f} uses localStorage`);
+}
 if (meta.minified) assert.ok(scriptBytes <= figures.scriptBudgetBytes, `the scripts are ${scriptBytes} bytes, over the budget of ${figures.scriptBudgetBytes}`);
 console.log(`scripts: ${scripts.length} files, ${meta.js.rawBytes} bytes raw, ${meta.js.gzipBytes} gzip${meta.minified ? ` (minified, budget ${figures.scriptBudgetBytes})` : ' (not minified)'}`);
 console.log(`module: ${meta.rawBytes} bytes raw, ${meta.gzipBytes} gzip (budget ${figures.budgetBytes}), engine ${meta.engineVersion}`);
@@ -499,17 +506,21 @@ console.log(`module: ${meta.rawBytes} bytes raw, ${meta.gzipBytes} gzip (budget 
 // 4. Links: every document a step names, and every link into docs/ or benchmarks/results/ in the page, exists in the repository.
 const repoLink = /(?:blob\/main\/|\.\.\/)((?:docs|benchmarks\/results|apps\/demo)\/[^"'#)\s]+)/g;
 const named = new Set([...tour.steps.map(s => s.doc)]);
-for (const f of ['index.html', 'notices.html']) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
+const pages = readdirSync(dist).filter(f => f.endsWith('.html')).sort();
+for (const page of ['index.html', 'tryit.html', 'notices.html', 'privacy.html']) assert.ok(pages.includes(page), `${page} is missing from the built folder`);
+// Every page links the imprint and the privacy note from its footer (#1211); the imprint link is only read, never requested.
+for (const page of pages) assert.deepEqual(missingFooterLinks(read(page)), [], `${page}: links missing in the footer`);
+for (const f of pages) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
 for (const f of ['demo.js', 'story.js', 'explorer.js']) for (const m of readFileSync(join(mods, f), 'utf8').matchAll(repoLink)) named.add(m[1]);
 for (const doc of named) assert.ok(existsSync(join(root, doc)), `a link names ${doc}, which does not exist`);
-for (const id of ['index.html', 'notices.html']) {
+for (const id of pages) {
   for (const m of read(id).matchAll(/(?:href|src)="(?!https?:|data:|#|mailto:)([^"]+)"/g)) {
     assert.ok(existsSync(join(dist, m[1].split('#')[0])), `${id}: the link ${m[1]} does not resolve`);
   }
 }
 
 // 5. Figures: a number with a unit in the page's text must be on the allowlist (rule 7).
-const text = [read('index.html'), read('notices.html'), ...tour.steps.flatMap(s => [s.title, s.caption, s.limits, ...s.beats.map(b => b.caption)])].join('\n').replace(/<[^>]+>/g, ' ');
+const text = [...pages.map(p => read(p)), ...tour.steps.flatMap(s => [s.title, s.caption, s.limits, ...s.beats.map(b => b.caption)])].join('\n').replace(/<[^>]+>/g, ' ');
 const unit = /\b\d[\d.,]*\s?(?:ms|s|MB|KB|kB|GB|nodes|edges)\b/g;
 const allowed = new Set(figures.allow.map(a => a.text));
 for (const m of text.matchAll(unit)) assert.ok(allowed.has(m[0].trim()), `a figure in the page text is not on the allowlist: "${m[0]}"`);

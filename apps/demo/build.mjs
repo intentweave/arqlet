@@ -27,7 +27,7 @@ mkdirSync(mods, {recursive: true});
 
 // The page's own files.
 // Served as they are: the pages, the style sheets and the data records.
-for (const file of ['index.html', 'notices.html', 'demo.css', 'tour.json', 'datasets.json', 'figures.json', 'tryit.html', 'tryit.css', 'explorer.json']) cpSync(join(demo, file), join(out, file));
+for (const file of ['index.html', 'notices.html', 'privacy.html', 'demo.css', 'tour.json', 'datasets.json', 'figures.json', 'tryit.html', 'tryit.css', 'explorer.json']) cpSync(join(demo, file), join(out, file));
 // The modules (the try-it page #986, the explorer #706 taken over in #1058), staged for the bundler and the tests.
 for (const file of ['demo.js', 'theme.js', 'tour.js', 'tryit.js', 'live.js', 'share.js', 'examples.js',
   'engine-host.js', 'scroll.js', 'glide.js', 'round.js', 'look.js', 'story.js', 'diagrams.js', 'galaxy.js', 'force.js', 'force-math.js', 'views.js', 'explorer.js', 'explorer-model.js', 'explorer-style.js']) cpSync(join(demo, file), join(mods, file));
