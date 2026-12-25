@@ -35,6 +35,11 @@ path = "tests/timings_accounting.rs"
 name = "lens_share_heap"
 path = "tests/lens_share_heap.rs"
 
+# Counts live bytes with its own global allocator, so no other test shares the binary (#1219).
+[[test]]
+name = "kept_blocks_heap"
+path = "tests/kept_blocks_heap.rs"
+
 # Counts live bytes with its own global allocator, so no other test shares the binary (#554).
 [[test]]
 name = "lens_close_heap"

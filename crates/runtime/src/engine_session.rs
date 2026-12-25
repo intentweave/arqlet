@@ -5946,6 +5946,7 @@ impl EngineSession {
                     total += memory::index(&base.index);
                 }
             }
+            total += kept_blocks(s).heap_bytes();
         }
         total
     }
@@ -6042,6 +6043,13 @@ impl EngineSession {
                         json!(view.total() + table + vectors),
                     );
                 }
+            }
+            // Provisional (#1219): what the linked lists of those graphs keep beside their own headers (entry headers and the
+            // text of replaced or removed entries), left out while no list is linked.
+            let kept = kept_blocks(s).heap_bytes();
+            if kept > 0 {
+                by.records += kept;
+                parts.insert("keptBlocks".into(), json!(kept));
             }
             let boxes = memory::boxes(&s.boxes);
             let routes = memory::routes(&s.routes, s.routes.capacity());
@@ -9094,6 +9102,19 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "readBookmark"
         )
     )
+}
+
+/// Provisional (#1219): `memory::kept_blocks` over every flat graph of a snapshot.
+fn kept_blocks(s: &Snapshot) -> crate::memory::KeptBlocks {
+    let mut graphs: Vec<&arqlet_model::Graph> = vec![s.source_graph.as_deref().unwrap_or(&s.graph)];
+    if s.source_graph.is_some() {
+        graphs.push(&s.graph);
+    }
+    if let Some(structure) = &s.structure {
+        graphs.push(&structure.view);
+        graphs.extend(structure.base.as_ref().map(|b| &*b.view));
+    }
+    crate::memory::kept_blocks(&graphs, s.full_graph.as_deref())
 }
 
 #[cfg(test)]
