@@ -1,0 +1,28 @@
+[package]
+name = "arqlet-rule-analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
+description = "Provisional: evaluation of rules held in a graph (#1203): decision table, rule trigger relation and its cycles, conflicting writes."
+# Publishing is the owner's decision.
+publish = false
+
+# Only the store seam of the query layer (`GraphStore`) and serde; no engine crate, ever, and no engine crate depends on
+# this one (`tools/check-query-isolation.mjs`).
+[dependencies]
+arqlet-query = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+arqlet-model = { workspace = true }
+arqlet-query-cypher = { workspace = true }
+arqlet-query-model = { workspace = true }
+serde_json = "1"

@@ -73,3 +73,29 @@ export function expectVersion(run, version, expected, source, what) {
     }
   }
 }
+
+// Properties (#1221). The expected content comes from `merged` below, plain JavaScript, not from the engine.
+export const opening = {set: {nodes: {n1: {owner: 'cy'}, n4: {owner: 'di', tags: ['a', 'b']}}}};
+export const propertyGroups = [
+  {patch: groups[0].patch, payload: {set: {nodes: {x: {owner: 'ann', rank: 1}}, edges: {xy: {via: 'rpc'}}}}},
+  {patch: groups[1].patch},
+  // Properties only: no view changes.
+  {payload: {set: {nodes: {y: {owner: 'bo'}, n1: {rank: 7}}}}},
+  {patch: groups[2].patch, payload: {set: {nodes: {x: {rank: 2}}}, unset: {nodes: {x: ['owner']}}}},
+  {payload: {unset: {edges: {xy: ['via']}}}},
+  {patch: groups[3].patch},
+  // Removes n4: what was said about it is kept (ADR 0023 section 1).
+  {patch: groups[4].patch},
+].map((group, i) => ({revision: i + 1, baseRevision: i, ...group}));
+
+export function merged(content, {set = {}, unset = {}} = {}) {
+  const next = structuredClone(content);
+  for (const side of ['nodes', 'edges']) {
+    for (const [id, row] of Object.entries(set[side] ?? {})) next[side][id] = {...next[side][id], ...row};
+    for (const [id, keys] of Object.entries(unset[side] ?? {})) {
+      for (const key of keys) delete next[side][id]?.[key];
+      if (next[side][id] && !Object.keys(next[side][id]).length) delete next[side][id];
+    }
+  }
+  return next;
+}
