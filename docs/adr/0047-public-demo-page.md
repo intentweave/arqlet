@@ -707,6 +707,43 @@ What 9.8 asked and what the page does now; the differences are deliberate and ar
 - **Soft group hulls and curved edges in the organic beat of `strategies` (#1107, #1110, provisional).** Hulls: `packages/viewer/bubble-hulls.js` (`bubbleHulls`, pure) makes one closed smooth outline per container around its leaves (a field over a grid, thresholded with marching squares, the distance blurred and the outline corner-cut; our own derivation), joins members that are far apart by a narrow neck found by a cheapest-path search that goes round the boxes of other groups and follows the routes between members, and reports `outside` (members not wholly inside: always empty) and `nonMembers` (boxes of other groups whose centre is inside: avoided, minimised; the page's walk allows at most three on the object). `drawScene` draws them when the step's `view.hulls` lists the scene (the organic one): the hull replaces the container's frame (same colour from the sheet's groups, fill 0.16, nested groups 0.10, the frame's rectangle not drawn, its title moved to the top of the hull), under the edges and boxes. The layered and octilinear beats keep their frames. Curved edges: the beat's request sets `defaultRouting: "curve"` (the engine's name; `"curved"` is refused). Measured with the engine's `metrics` operation on the routes of the drawn scene (a native `layout-command` of 2026-12-18, `--profile fast`, one run; not a benchmark): on the object and three organic scenes (`organic-clusters`, `large-organic-200`, `large-organic-450`) the curve has 0 line-node hits and 0 invalid routes, crossings no worse than straight (127 against 147 on the object, 0/0, 21/22, 51/51) and shorter routes than the engine's default organic routes (object 35962 against 42320 units). The figures score the sampled curve of the drawn scene, not the corner scene the snapshot's metrics use for curves. Owner decisions of 2026-12-22 (built): hulls of different groups do not overlap (groups are done in order; a later hull is zero inside an earlier outline and within `clearance` of other groups' boxes; nested groups may overlap, the inner hull is lighter and inside the outer one; `hullOverlaps` counts and the walk checks 0 overlaps between top-level hulls); the title of every hull, nested ones included, is placed by `titlePlacements` in free space at the top of its own hull (no two title boxes intersect, none over a box; the walk checks this with the browser's own boxes); each beat of `strategies` has its own summary (`view.notes` for the frames beats, the hull sentence for the organic one). Not built: hulls for the other beats or sections, a hull around groups collapsed to discs, dragging a hull.
 - **A metro beat in `strategies` (owner request of 2026-12-22, provisional).** After the octilinear beat one more beat shows the same scene (the same answer, no new layout) in the viewer's `STYLE_PRESETS.metro` with the colours from the page's CSS variables (`metroLinksSheet` in `explorer-style.js`; the preset draws buses as lines, the object has none, so the sheet adds thick links, 5 units, coloured by edge kind). A `show` may carry `style: "metro"`; it is part of the drawing's key, and the transition to the next beat uses the section's own sheet. The walk checks the same routes and boxes, a larger line width than the octilinear beat, one colour per edge kind and no request.
 
+## 10. Publishing: what has to be in place (#1211, not published)
+
+Nothing is published. Publishing needs the owner's explicit OK, and a host and domain of the owner's choice.
+
+**Legal pages.** There is no legal notice page of its own: every page links "Impressum" in its footer to
+`https://engtwin.dev/imprint/` (owner decision of 2026-12-25; a link only, nothing is loaded from there). `privacy.html` states the
+technical facts and holds marked placeholders for the texts only the owner can supply. The normal build works with them.
+**Release check:** `node apps/demo/check-release.mjs [folder]` (default `apps/demo/generated`) fails while a placeholder is left
+and names each one; run it on the folder that is to be uploaded, after `sh apps/demo/build.sh`.
+
+**What the page requests and stores.** Only its own files; no cookie; one `localStorage` entry (`arqlet-demo-theme`) written only
+by the theme button. A try-it link holds the diagram and options, encoded, not encrypted, after `#`. `smoke.mjs` checks the bundles
+for other storage and request APIs, the browser walk checks the requested origins and the storage. A host that adds cookies,
+analytics or injected scripts makes the privacy page wrong.
+
+**What a host must do** (measured on the built folder, engine 0.21.0, commit `825aa630`, one build, macOS arm64; gzip level 9,
+brotli quality 11; sizes, not timings):
+
+- Static files only, over HTTPS (the clipboard button needs a secure context). No server code, no rewrite rules.
+- 32 files, 17.7 MB (4.5 MB gzip, 3.0 MB brotli). The largest is `arqlet-engine-query.wasm`: 16.4 MB, 4.3 MB gzip, 2.8 MB brotli.
+  The host's per-file limit must allow it, and it should be compressed. Next: `data/code-index-3000.json`, 0.49 MB.
+- Content types: `.html` `text/html; charset=utf-8`, `.js` `text/javascript`, `.css` `text/css`, `.json` `application/json`,
+  `.wasm` `application/wasm` (needed to compile while downloading), `.md` and the licence files `text/plain; charset=utf-8`.
+- Caching: only `chunk-<hash>.js` has a content hash in its name and may be `public, max-age=31536000, immutable`. Every other
+  file keeps its name across releases, the module, the worker and the entry scripts included: send `Cache-Control: no-cache`
+  with `ETag` or `Last-Modified`, so that one release's files are not mixed with another's.
+- A sub-path works (all references are relative).
+- No cross-origin isolation is needed.
+- Security headers: each page carries its Content Security Policy as a `<meta>` tag, which does not cover `frame-ancestors`, nor
+  (in browsers that take a worker's policy from its own response) the worker. A host can send it as a header as well, with
+  `frame-ancestors 'none'`: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr
+  'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none';
+  form-action 'none'; frame-ancestors 'none'`. Also tolerated: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`,
+  `Cross-Origin-Embedder-Policy: require-corp`, a `Permissions-Policy` that turns off camera, microphone, geolocation and
+  payment (do not turn off `clipboard-write`), and `Strict-Transport-Security`.
+
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources
