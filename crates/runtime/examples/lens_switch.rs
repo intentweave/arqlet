@@ -3,6 +3,7 @@
 //!
 //!     cargo run --release -p arqlet-runtime --example lens_switch -- [persons] [institutions] [seed]
 //!     REQ=fresh|plain|carry|none ONLY=<case> /usr/bin/time -l lens_switch ...   (instruction counts, see `REQ` below)
+//!     REQ=session-fresh|session-carry|session-none ...                             (the same in a session, no snapshot parsed)
 //!
 //! Prints a markdown table (median of 5 runs of each request, milliseconds) and, per switch, how many boxes both drawings have and
 //! how many of them the switch kept (tolerance 1 px) against how many a fresh layout leaves where they were.
@@ -210,6 +211,33 @@ fn main() {
             "start": {"carry": {"tolerance": 0.0}}});
         let mut plain_request = request.clone();
         plain_request.as_object_mut().unwrap().remove("start");
+        // `REQ=session-none|session-fresh|session-carry`: five sessions, each with the graph and the lens `from` open (no
+        // snapshot travels), then nothing, the lens `to` or the carried switch to it.
+        if let Some(which) = std::env::var("REQ")
+            .ok()
+            .as_deref()
+            .and_then(|w| w.strip_prefix("session-"))
+        {
+            for _ in 0..5 {
+                let mut session = arqlet_runtime::engine_session::EngineSession::new();
+                let mut run = |request: Value| -> Value {
+                    let a: Value =
+                        serde_json::from_str(&session.run(&request.to_string())).unwrap();
+                    assert_eq!(a["ok"], json!(true), "{a}");
+                    a
+                };
+                run(json!({"op": "import", "graph": graph, "limit": 10_000, "layout": "defer"}));
+                run(json!({"op": "lens", "lens": from}));
+                match which {
+                    "fresh" => drop(run(json!({"op": "lens", "lens": to}))),
+                    "carry" => drop(run(
+                        json!({"op": "lens", "lens": to, "start": {"carry": {"tolerance": 0.0}}}),
+                    )),
+                    _ => {}
+                }
+            }
+            continue;
+        }
         // `REQ=fresh|plain|carry`: only that request, five times, after the first layout, for a count of instructions
         // (`/usr/bin/time -l`) that a loaded machine does not disturb; the count of `REQ=none` (the first layout alone) is taken off.
         if let Ok(which) = std::env::var("REQ") {
