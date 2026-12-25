@@ -442,3 +442,29 @@ fn a_loaded_snapshot_keeps_what_the_lens_certified() {
         without_retained(&run.answer)["scene"]
     );
 }
+
+/// `retain` where layouts are deferred: the lens draws from the members, and the scope's own drawing follows when it is asked for.
+#[test]
+fn a_deferred_layout_gives_the_same_lens_and_scene() {
+    let lens = layered(json!({}));
+    let mut now = seed(&["p1"]);
+    let expected = demand_loop(&mut now, retain(&lens), false);
+    let mut s = seed(&["p1"]);
+    let mode = s.run_value(&json!({"op": "layoutMode", "mode": "onDemand"}));
+    assert_eq!(mode["ok"], true, "{mode}");
+    let run = demand_loop(&mut s, retain(&lens), false);
+    assert_eq!(run.answer["retained"]["nodes"], 2, "{}", run.answer);
+    assert_eq!(
+        without_retained(&run.answer)["scene"],
+        without_retained(&expected.answer)["scene"]
+    );
+    // Again, now with the scope's own layout pending.
+    let second = s.run_value(&retain(&lens));
+    assert_eq!(second["ok"], true, "{second}");
+    assert!(second.get("retained").is_none(), "{second}");
+    let scene = |s: &mut EngineSession| s.run_value(&json!({"op": "scene"}))["scene"].clone();
+    let (a, b) = (scene(&mut s), scene(&mut now));
+    assert!(a["nodes"].as_array().is_some_and(|n| n.len() == 3), "{a}");
+    assert_eq!(a["nodes"], b["nodes"]);
+    assert_eq!(members(&mut s), members(&mut now));
+}
