@@ -29,7 +29,7 @@ mkdirSync(mods, {recursive: true});
 // Served as they are: the pages, the style sheets and the data records.
 for (const file of ['index.html', 'notices.html', 'demo.css', 'tour.json', 'datasets.json', 'figures.json', 'tryit.html', 'tryit.css', 'explorer.json']) cpSync(join(demo, file), join(out, file));
 // The modules (the try-it page #986, the explorer #706 taken over in #1058), staged for the bundler and the tests.
-for (const file of ['demo.js', 'theme.js', 'tour.js', 'tryit.js', 'flowchart.js', 'live.js', 'share.js', 'examples.js',
+for (const file of ['demo.js', 'theme.js', 'tour.js', 'tryit.js', 'live.js', 'share.js', 'examples.js',
   'engine-host.js', 'scroll.js', 'glide.js', 'round.js', 'look.js', 'story.js', 'diagrams.js', 'galaxy.js', 'force.js', 'force-math.js', 'views.js', 'explorer.js', 'explorer-model.js', 'explorer-style.js']) cpSync(join(demo, file), join(mods, file));
 
 // Datasets: each is made by its generator (deterministic) and must match the recorded SHA-256 and counts.
@@ -70,6 +70,7 @@ const vendor = (pkg) => {
   return to;
 };
 vendor('viewer');
+vendor('mermaid');
 const engineDir = vendor('engine-client');
 cpSync(wasmSource, join(engineDir, 'arqlet-engine-query.wasm'));
 

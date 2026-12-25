@@ -1,11 +1,11 @@
 // The try-it page (#986): a diagram typed on the left, laid out on the right as you type. Browser only: the engine runs in a worker as
-// WebAssembly; the text is parsed by flowchart.js, every edit becomes a `patch` through live.js, and the link carries the state in the
+// WebAssembly; the text is parsed by packages/mermaid, every edit becomes a `patch` through live.js, and the link carries the state in the
 // URL fragment (share.js). Rendering and export are @arqlet/viewer's (copied beside this file by build.mjs). Provisional (ADR 0047).
 import {createEngineWorker} from './vendor/engine-client/engine.js';
 import {renderSvg} from './vendor/viewer/svg.js';
 import {sceneToSvg} from './vendor/viewer/svg-export.js';
 import {STYLE_PRESETS} from './vendor/viewer/style.js';
-import {parseFlowchart, ParseError} from './flowchart.js';
+import {parseFlowchart, ParseError} from './vendor/mermaid/flowchart.js';
 import {createLiveView} from './live.js';
 import {encodeState, decodeState} from './share.js';
 import {EXAMPLES, CYPHER_EXAMPLE} from './examples.js';

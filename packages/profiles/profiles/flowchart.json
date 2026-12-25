@@ -1,0 +1,19 @@
+{
+  "profile": 1,
+  "name": "flowchart",
+  "title": "Flowchart and dependency drawing (the kinds of the Mermaid adapter: node, group, six kinds of link)",
+  "model": {"nodes": "nodes", "edges": "edges"},
+  "edgeKinds": {
+    "arrow": {"head": "triangle", "label": [{"field": "text"}]},
+    "open": {"head": "none", "label": [{"field": "text"}]},
+    "dotted": {"head": "triangle", "line": "dotted", "label": [{"field": "text"}]},
+    "dotted-open": {"head": "none", "line": "dotted", "label": [{"field": "text"}]},
+    "thick": {"head": "triangle", "label": [{"field": "text"}]},
+    "thick-open": {"head": "none", "label": [{"field": "text"}]}
+  },
+  "layout": {"options": {"markBackEdges": true, "labelRoom": true}},
+  "style": {"rules": [
+    {"selector": "edge[kind=thick]", "style": {"width": 3.5}},
+    {"selector": "edge[kind=thick-open]", "style": {"width": 3.5}}
+  ]}
+}
