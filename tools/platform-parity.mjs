@@ -26,6 +26,7 @@ import {createEngine} from '../packages/engine-client/wasm-client.js';
 import {loadNativeEngine} from '../packages/node/index.js';
 import {reachOracle} from '../examples/e2e-store/oracle.mjs';
 import {encodeColumnBatch} from '../packages/engine-client/session.js';
+import {applySceneDifference} from '../packages/engine-client/scene-difference.js';
 
 // Every child process gets a timeout (a hung native process once blocked a CI step for 35 minutes, #643): on expiry the
 // last printed line (the case before the hanging one) and the request's start are reported, and the run exits 1.
@@ -4438,5 +4439,48 @@ let lensScopeDiffer = 0;
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} lens on a scope session (${sent.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// ADR 0023 D1 (provisional): `sceneDifference` in a session and between two snapshots. Every answer text must be the same
+// bytes in WASM, in the native `layout-command` and, with --node, in the native Node module; applying each difference must
+// give the scene `scene` answers, and a difference asked from another version is refused.
+let sceneDifferenceDiffer = 0;
+{
+  const small = graph('examples/fixtures/small.json');
+  const handle = wasmText.open();
+  const script = [], answers = [];
+  const ask = request => { script.push(request); answers.push(wasmText.session(handle, JSON.stringify(request))); return JSON.parse(answers.at(-1)); };
+  ask({op: 'import', graph: small, limit: 100, scene: false});
+  let held = applySceneDifference(null, ask({op: 'sceneDifference'}));
+  const first = held.version;
+  let verdict = '';
+  for (const edit of [{op: 'toggle', nodeId: 'root'}, {op: 'toggle', nodeId: 'root'}, {op: 'direction', nodeId: null, direction: 'tb'}]) {
+    ask({...edit, scene: false});
+    held = applySceneDifference(held, ask({op: 'sceneDifference', from: held.version}));
+    if (JSON.stringify(held.scene) !== JSON.stringify(ask({op: 'scene'}).scene)) verdict += ` (${edit.op}: not the later scene)`;
+  }
+  if (ask({op: 'sceneDifference', from: first}).reason !== 'otherVersion') verdict += ' (another version is not refused)';
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  if (binary.join('\n') !== answers.join('\n')) verdict += ' (native command and WASM answer differently)';
+  if (node) {
+    const session = await node.openSession();
+    for (let i = 0; i < script.length; i++) {
+      if (await session.text(JSON.stringify(script[i])) !== answers[i]) verdict += ` (native module differs: ${script[i].op} #${i})`;
+    }
+    await session.close();
+  }
+  const snapshot = run({op: 'import', graph: small, limit: 100}).snapshot;
+  const toggled = run({op: 'toggle', snapshot, nodeId: 'root', expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion}).snapshot;
+  for (const request of [{op: 'sceneDifference', snapshot}, {op: 'sceneDifference', base: snapshot, snapshot: toggled}]) {
+    const body = JSON.stringify(request);
+    const mine = wasmText.run(body);
+    if (execFileSync(native, {input: body, maxBuffer: 1 << 30}).toString().trim() !== mine || (node && await node.text(body) !== mine)) verdict += ' (without a session: not the same bytes)';
+    answers.push(mine);
+  }
+  if (verdict) { sceneDifferenceDiffer = 1; console.error(`scene difference:${verdict}`); }
+  const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} scene difference (${answers.length} answers)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || simulateDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || compactPathDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer || lensScopeDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || simulateDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || compactPathDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer || lensScopeDiffer || sceneDifferenceDiffer ? 1 : 0);
