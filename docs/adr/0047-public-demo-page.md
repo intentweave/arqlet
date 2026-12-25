@@ -722,11 +722,11 @@ by the theme button. A try-it link holds the diagram and options, encoded, not e
 for other storage and request APIs, the browser walk checks the requested origins and the storage. A host that adds cookies,
 analytics or injected scripts makes the privacy page wrong.
 
-**What a host must do** (measured on the built folder, engine 0.21.0, commit `825aa630`, one build, macOS arm64; gzip level 9,
+**What a host must do** (measured on the built folder, engine 0.21.0, commit `453a3547`, one build, macOS arm64; gzip level 9,
 brotli quality 11; sizes, not timings):
 
 - Static files only, over HTTPS (the clipboard button needs a secure context). No server code, no rewrite rules.
-- 32 files, 17.7 MB (4.5 MB gzip, 3.0 MB brotli). The largest is `arqlet-engine-query.wasm`: 16.4 MB, 4.3 MB gzip, 2.8 MB brotli.
+- 33 files, 17.7 MB (4.5 MB gzip, 3.0 MB brotli). The largest is `arqlet-engine-query.wasm`: 16.4 MB, 4.3 MB gzip, 2.8 MB brotli.
   The host's per-file limit must allow it, and it should be compressed. Next: `data/code-index-3000.json`, 0.49 MB.
 - Content types: `.html` `text/html; charset=utf-8`, `.js` `text/javascript`, `.css` `text/css`, `.json` `application/json`,
   `.wasm` `application/wasm` (needed to compile while downloading), `.md` and the licence files `text/plain; charset=utf-8`.
