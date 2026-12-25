@@ -2,6 +2,7 @@
 //! polylines. Every metric is computed on every call, so no value is ever "not computed". Invalid drawings
 //! (unknown or cyclic parents, unknown endpoints, edges without a route, non-finite geometry) are errors.
 //! The optimizer's objective list in the layout crate decides what is improved; this module only measures.
+use crate::box_grid::{Bounds, BoxGrid};
 use crate::geom::{
     clip_length, collinear_overlap, dedupe, dist, enters, offset, proper_crossing, touches, Rect,
     EPS,
@@ -918,8 +919,9 @@ pub fn route_conflicts_replaced(
 }
 
 /// The routes of a drawing prepared once, for many measurements of single routes whose points change one at a time (#1160):
-/// the checks of the drawing and the routes of all other edges are shared, so a candidate move costs the route's own
-/// measurement. The answers are those of `route_conflicts` on the drawing with the points as set.
+/// the checks of the drawing and the routes of all other edges are shared, and a route is measured against the boxes and
+/// routes near it only (#1231), so a candidate move costs what lies around the route, not the drawing. The answers are those
+/// of `route_conflicts` on the drawing with the points as set.
 pub struct ConflictIndex<'a> {
     drawing: &'a Drawing,
     parents: Result<BTreeMap<&'a str, Option<&'a str>>, String>,
@@ -928,10 +930,52 @@ pub struct ConflictIndex<'a> {
     /// Per edge: the points as set are not a route (`validate` would refuse the drawing).
     invalid: Vec<bool>,
     invalid_count: usize,
+    /// The first edge of every id.
+    by_id: BTreeMap<&'a str, usize>,
+    node_grid: BoxGrid,
+    route_grid: BoxGrid,
+    /// Per edge: its boxes in `route_grid`.
+    boxes: Vec<Vec<Bounds>>,
 }
 
 fn is_route(points: &[Point]) -> bool {
     points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) && dedupe(points).len() >= 2
+}
+
+fn segment_box(a: &Point, b: &Point) -> Bounds {
+    (a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
+}
+
+/// The box of everything of a node a route can run into or hug: its rectangle and its corners.
+fn node_box(n: &DrawNode, r: &Rect) -> Bounds {
+    let mut b = (r.x0, r.y0, r.x1, r.y1);
+    for &(u, v) in n.corners.iter().flatten() {
+        let (x, y) = (r.x0 + u * n.width, r.y0 + v * n.height);
+        if !(x.is_finite() && y.is_finite()) {
+            return (
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            );
+        }
+        b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+    }
+    b
+}
+
+/// The boxes of the segments of the points as drawn and, where they differ, as measured (`Route::segs`).
+fn route_boxes(points: &[Point], route: Option<&Route>) -> Vec<Bounds> {
+    let mut boxes: Vec<Bounds> = points
+        .windows(2)
+        .map(|w| segment_box(&w[0], &w[1]))
+        .collect();
+    if let Some(route) = route {
+        if route.segment_bounds != boxes {
+            boxes.extend_from_slice(&route.segment_bounds);
+        }
+    }
+    boxes
 }
 
 impl<'a> ConflictIndex<'a> {
@@ -945,13 +989,36 @@ impl<'a> ConflictIndex<'a> {
         } else {
             Vec::new()
         };
+        let rects: Vec<(&'a DrawNode, Rect)> =
+            drawing.nodes.iter().map(|n| (n, rect_of(n))).collect();
+        let mut by_id = BTreeMap::new();
+        for (at, e) in drawing.edges.iter().enumerate() {
+            by_id.entry(e.id.as_str()).or_insert(at);
+        }
+        let mut node_grid = BoxGrid::new(rects.len());
+        let mut route_grid = BoxGrid::new(routes.len());
+        let mut boxes = Vec::with_capacity(routes.len());
+        if parents.is_ok() {
+            for (at, (n, r)) in rects.iter().enumerate() {
+                node_grid.insert(at, node_box(n, r));
+            }
+            for (at, route) in routes.iter().enumerate() {
+                let listed = route_boxes(&drawing.edges[at].points, Some(route));
+                listed.iter().for_each(|&b| route_grid.insert(at, b));
+                boxes.push(listed);
+            }
+        }
         ConflictIndex {
             drawing,
             parents,
-            rects: drawing.nodes.iter().map(|n| (n, rect_of(n))).collect(),
+            rects,
             routes,
             invalid_count: invalid.iter().filter(|&&b| b).count(),
             invalid,
+            by_id,
+            node_grid,
+            route_grid,
+            boxes,
         }
     }
 
@@ -972,6 +1039,23 @@ impl<'a> ConflictIndex<'a> {
         if !bad {
             self.routes[at] = Route::of_points::<false>(&self.drawing.edges[at], points);
         }
+        for &b in &self.boxes[at] {
+            self.route_grid.remove(at, b);
+        }
+        self.boxes[at] = route_boxes(points, (!bad).then(|| &self.routes[at]));
+        for &b in &self.boxes[at] {
+            self.route_grid.insert(at, b);
+        }
+    }
+
+    /// Provisional (#1231): the numbers of the edges, ascending, that have a segment whose box may come within `margin` of
+    /// the box of a segment of `points`: a superset, with every edge when the drawing was refused.
+    pub fn routes_near(&self, points: &[Point], margin: f64) -> Vec<usize> {
+        if self.parents.is_err() {
+            return (0..self.drawing.edges.len()).collect();
+        }
+        let boxes = points.windows(2).map(|w| segment_box(&w[0], &w[1]));
+        self.route_grid.near(boxes, margin)
     }
 
     /// The conflicts of the route `edge_id` (the first edge of that id), as `route_conflicts` gives them.
@@ -980,8 +1064,26 @@ impl<'a> ConflictIndex<'a> {
         if self.invalid_count > 0 {
             return Err("an edge has no route".to_string());
         }
-        let routes: Vec<&Route> = self.routes.iter().collect();
-        Ok(conflicts_among(self.drawing, parents, &self.rects, &routes, &[edge_id])?.remove(0))
+        let &at = self
+            .by_id
+            .get(edge_id)
+            .ok_or_else(|| format!("no route {edge_id}"))?;
+        let route = &self.routes[at];
+        let near =
+            |grid: &BoxGrid, margin: f64| grid.near(route.segment_bounds.iter().copied(), margin);
+        let nodes = near(&self.node_grid, HUG_MARGIN)
+            .into_iter()
+            .map(|i| &self.rects[i]);
+        let (containers, leaves): (Vec<_>, Vec<_>) = nodes.partition(|(n, _)| n.container);
+        let others = near(&self.route_grid, reach(self.drawing.track_spacing));
+        Ok(conflicts_of_route(
+            self.drawing,
+            parents,
+            route,
+            &leaves,
+            &containers,
+            others.into_iter().map(|i| &self.routes[i]),
+        ))
     }
 }
 
@@ -1001,47 +1103,70 @@ fn conflicts_among(
                 .iter()
                 .position(|r| r.edge.id == edge_id)
                 .ok_or_else(|| format!("no route {edge_id}"))?;
-            let route = routes[index];
-            let nodes = node_stats(route, &leaves, &containers, parents, HUG_MARGIN, false);
-            let mut conflicts = RouteConflicts {
-                edge: edge_id.to_string(),
-                line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
-                container_traversals: nodes.traversals.iter().map(|s| s.to_string()).collect(),
-                hugging: nodes.hug.iter().map(|(s, _)| s.to_string()).collect(),
-                container_hugging: nodes
-                    .container_hug
-                    .iter()
-                    .map(|(s, _)| s.to_string())
-                    .collect(),
-                bends: route.bends,
-                length: route.length,
-                ..RouteConflicts::default()
-            };
-            for other in routes.iter().filter(|r| {
-                near_boxes(route.bounds, r.bounds, reach(drawing.track_spacing))
-                    && r.edge.id != edge_id
-                    && !same_bus(drawing, edge_id, &r.edge.id)
-            }) {
-                let Some(stats) = pair_stats_near(route, other, drawing.track_spacing) else {
-                    continue;
-                };
-                let id = other.edge.id.clone();
-                if stats.shared > EPS {
-                    conflicts.shared_lines.push(id.clone());
-                }
-                if stats.near > EPS {
-                    conflicts.near_parallel.push(id.clone());
-                }
-                if stats.crossings > 0 {
-                    conflicts.crossings.push(id.clone());
-                }
-                if stats.shared_endpoint_crossings > 0 {
-                    conflicts.shared_endpoint_crossings.push(id);
-                }
-            }
-            Ok(conflicts)
+            Ok(conflicts_of_route(
+                drawing,
+                parents,
+                routes[index],
+                &leaves,
+                &containers,
+                routes.iter().copied(),
+            ))
         })
         .collect()
+}
+
+/// The conflicts of `route` with the nodes and the routes given: those of the drawing, or a part of it that holds every one
+/// the route has a conflict with, each in the order of the drawing.
+fn conflicts_of_route<'a, 'r>(
+    drawing: &Drawing,
+    parents: &BTreeMap<&str, Option<&str>>,
+    route: &Route<'a>,
+    leaves: &[&(&'a DrawNode, Rect)],
+    containers: &[&(&'a DrawNode, Rect)],
+    others: impl Iterator<Item = &'r Route<'a>>,
+) -> RouteConflicts
+where
+    'a: 'r,
+{
+    let edge_id = route.edge.id.as_str();
+    let nodes = node_stats(route, leaves, containers, parents, HUG_MARGIN, false);
+    let mut conflicts = RouteConflicts {
+        edge: edge_id.to_string(),
+        line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
+        container_traversals: nodes.traversals.iter().map(|s| s.to_string()).collect(),
+        hugging: nodes.hug.iter().map(|(s, _)| s.to_string()).collect(),
+        container_hugging: nodes
+            .container_hug
+            .iter()
+            .map(|(s, _)| s.to_string())
+            .collect(),
+        bends: route.bends,
+        length: route.length,
+        ..RouteConflicts::default()
+    };
+    for other in others.filter(|r| {
+        near_boxes(route.bounds, r.bounds, reach(drawing.track_spacing))
+            && r.edge.id != edge_id
+            && !same_bus(drawing, edge_id, &r.edge.id)
+    }) {
+        let Some(stats) = pair_stats_near(route, other, drawing.track_spacing) else {
+            continue;
+        };
+        let id = other.edge.id.clone();
+        if stats.shared > EPS {
+            conflicts.shared_lines.push(id.clone());
+        }
+        if stats.near > EPS {
+            conflicts.near_parallel.push(id.clone());
+        }
+        if stats.crossings > 0 {
+            conflicts.crossings.push(id.clone());
+        }
+        if stats.shared_endpoint_crossings > 0 {
+            conflicts.shared_endpoint_crossings.push(id);
+        }
+    }
+    conflicts
 }
 
 /// Checks the drawing and returns the parent of every node. Errors name the first problem found.
@@ -1678,6 +1803,183 @@ mod tests {
         assert_eq!(work.candidate_pairs, old_work.candidate_pairs);
         assert_eq!(work.segment_pair_visits * 2, old_work.segment_pair_visits);
         assert_eq!(measure_variants(drawing, &variants).unwrap(), old);
+    }
+
+    /// A linear congruential generator: the same geometry on every run and platform.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (self.0 >> 33) % n
+        }
+    }
+
+    /// Coordinates on a coarse lattice, so that boxes touch and routes share lines and ports; some a rounding error or a
+    /// track distance beside it, and the whole drawing moved far from the origin.
+    fn coordinate(rng: &mut Rng, origin: f64, step: f64) -> f64 {
+        let nudge = [0., 0., 0., 5e-7, -5e-7, 2e-6, 4., -6., 8., 12.][rng.below(10) as usize];
+        origin + (rng.below(24) as f64 - 12.) * step + nudge
+    }
+
+    fn random_route(rng: &mut Rng, origin: f64, step: f64) -> Vec<Point> {
+        let mut at = Point {
+            x: coordinate(rng, origin, step),
+            y: coordinate(rng, origin, step),
+        };
+        let mut points = vec![at.clone()];
+        for _ in 0..1 + rng.below(6) {
+            match rng.below(8) {
+                // A segment without length.
+                0 => {}
+                // A slanted segment.
+                1 => {
+                    at = Point {
+                        x: coordinate(rng, origin, step),
+                        y: coordinate(rng, origin, step),
+                    }
+                }
+                2..=4 => at.x = coordinate(rng, origin, step),
+                _ => at.y = coordinate(rng, origin, step),
+            }
+            points.push(at.clone());
+        }
+        // Now and then no route at all.
+        if dedupe(&points).len() < 2 && rng.below(10) != 0 {
+            points.push(Point {
+                x: at.x + step,
+                y: at.y,
+            });
+        }
+        points
+    }
+
+    fn random_drawing(rng: &mut Rng, origin: f64, step: f64) -> Drawing {
+        let mut nodes: Vec<DrawNode> = Vec::new();
+        for i in 0..3 + rng.below(14) {
+            let container = i < 3 && rng.below(2) == 0;
+            let shape = match rng.below(6) {
+                0 => arqlet_model::NodeShape::Circle,
+                1 => arqlet_model::NodeShape::Triangle,
+                _ => arqlet_model::NodeShape::Rect,
+            };
+            let parent_id = (!nodes.is_empty() && rng.below(3) == 0)
+                .then(|| nodes[rng.below(nodes.len() as u64) as usize].id.clone());
+            let size = if container { 6 } else { 2 };
+            nodes.push(DrawNode {
+                id: format!("n{i}"),
+                parent_id,
+                container,
+                x: coordinate(rng, origin, step),
+                y: coordinate(rng, origin, step),
+                width: step * (1 + rng.below(size)) as f64,
+                height: step * (1 + rng.below(size)) as f64,
+                shape,
+                // Corners of a unit triangle; now and then one outside the box.
+                corners: (shape == arqlet_model::NodeShape::Triangle).then(|| {
+                    let out = if rng.below(5) == 0 { 3. } else { 1. };
+                    vec![(0., 1.), (0.5, 0.), (out, 1.)]
+                }),
+            });
+        }
+        let mut edges: Vec<DrawEdge> = Vec::new();
+        for i in 0..2 + rng.below(20) {
+            let pick = |rng: &mut Rng| nodes[rng.below(nodes.len() as u64) as usize].id.clone();
+            let port = |rng: &mut Rng| (rng.below(4) == 0).then(|| format!("p{}", rng.below(2)));
+            let mut edge = DrawEdge {
+                id: format!("e{i}"),
+                source: pick(rng),
+                target: pick(rng),
+                points: random_route(rng, origin, step),
+                source_port: port(rng),
+                target_port: port(rng),
+                bundle_id: (rng.below(8) == 0).then(|| "b".to_string()),
+            };
+            if rng.below(6) == 0 {
+                edge.target = edge.source.clone();
+            }
+            // A parallel edge, on the same line.
+            if rng.below(6) == 0 && !edges.is_empty() {
+                let other = &edges[rng.below(edges.len() as u64) as usize];
+                edge.source = other.source.clone();
+                edge.target = other.target.clone();
+                edge.points = other.points.clone();
+            }
+            edges.push(edge);
+        }
+        let buses = (rng.below(4) == 0)
+            .then(|| vec![vec!["e0".to_string(), "e1".to_string()]])
+            .unwrap_or_default();
+        Drawing {
+            nodes,
+            edges,
+            track_spacing: [0., 6., 8., 40.][rng.below(4) as usize],
+            buses,
+        }
+    }
+
+    #[test]
+    fn index_measures_as_the_measurement_over_everything() {
+        let mut rng = Rng(1231);
+        // Lattice steps below, at and far above the size of an index cell, near the origin and far from it.
+        let places = [
+            (0., 20.),
+            (-5_000., 64.),
+            (1.0e9, 256.),
+            (-3.0e13, 512.),
+            (0., 9_000.),
+        ];
+        let (mut measured, mut conflicting) = (0, 0);
+        for case in 0..600 {
+            let (origin, step) = places[case % places.len()];
+            let base = random_drawing(&mut rng, origin, step);
+            let mut drawing = base.clone();
+            let mut index = ConflictIndex::new(&base);
+            for _ in 0..12 {
+                let at = rng.below(drawing.edges.len() as u64) as usize;
+                let points = random_route(&mut rng, origin, step);
+                index.set_points(at, &points);
+                drawing.edges[at].points = points;
+                // Every edge with a segment at one of the moved route is named, as drawn: the crossing count asks this.
+                let near = index.routes_near(&drawing.edges[at].points, 1e-6);
+                assert!(near.windows(2).all(|w| w[0] < w[1]), "case {case}");
+                let boxes = |p: &[Point]| -> Vec<Bounds> {
+                    p.windows(2).map(|w| segment_box(&w[0], &w[1])).collect()
+                };
+                for (k, edge) in drawing.edges.iter().enumerate() {
+                    let touches = boxes(&drawing.edges[at].points)
+                        .iter()
+                        .any(|&a| boxes(&edge.points).iter().any(|&b| near_boxes(a, b, 1e-6)));
+                    assert!(!touches || near.contains(&k), "case {case}: {at} and {k}");
+                }
+                for edge in &drawing.edges {
+                    let got = index.route_conflicts(&edge.id);
+                    // A drawing that was refused at the start stays refused.
+                    let want = match validate(&base) {
+                        Err(refused) => Err(refused),
+                        Ok(_) => route_conflicts(&drawing, &edge.id)
+                            .map_err(|_| "an edge has no route".to_string()),
+                    };
+                    assert_eq!(got, want, "case {case}, edge {}", edge.id);
+                    if let Ok(c) = got {
+                        measured += 1;
+                        conflicting += usize::from(
+                            !c.shared_lines.is_empty()
+                                && !c.crossings.is_empty()
+                                && !c.hugging.is_empty(),
+                        );
+                    }
+                }
+            }
+        }
+        // The geometry is dense enough to say something.
+        assert!(
+            measured > 10_000 && conflicting > 500,
+            "{measured} {conflicting}"
+        );
     }
 
     #[test]

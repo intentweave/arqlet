@@ -240,7 +240,9 @@ impl<'a> Measure<'a> {
         let p = &edges[mover].points;
         let m = self.boxes[mover];
         let mut n = 0;
-        for (k, e) in edges.iter().enumerate() {
+        // Only routes with a segment near one of the mover can cross it (#1231).
+        for k in self.index.routes_near(p, APART) {
+            let e = &edges[k];
             if k == mover || apart(m, self.boxes[k]) {
                 continue;
             }
