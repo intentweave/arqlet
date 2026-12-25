@@ -151,6 +151,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "arqlet-rule-analysis"
+version = "0.21.0"
+dependencies = [
+ "arqlet-model",
+ "arqlet-query",
+ "arqlet-query-cypher",
+ "arqlet-query-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "arqlet-runtime"
 version = "0.21.0"
 dependencies = [

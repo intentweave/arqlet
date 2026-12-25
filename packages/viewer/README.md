@@ -78,7 +78,7 @@ renderSvg(svg, shown, {style});   // or sceneBuffers(shown, {style}), the scene 
 
 ```cypher
 // several writers of one attribute (conflict candidates)
-MATCH (a:field)<-[w:writes]-(:rule) WITH a, count(w) AS n WHERE n > 1 RETURN a.id AS attribute ORDER BY attribute
+MATCH (a:field)<-[:writes]-(r:rule) WITH a, count(DISTINCT r) AS n WHERE n > 1 RETURN a.id AS attribute ORDER BY attribute
 // attributes written and never read (unchecked)
 MATCH (a:field) WHERE EXISTS { (a)<-[:writes]-() } AND NOT EXISTS { (a)-[:reads]->() } RETURN a.id AS attribute ORDER BY attribute
 // rules on a cycle of the trigger relation (a rule changes an attribute that the next one reads)

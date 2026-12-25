@@ -75,6 +75,8 @@ jobs:
       - run: python3 examples/cypher/oracle.py --check
       # The lens fixture and its oracle (ADR 0049 addendum, #726): expected.json must match the oracle.
       - run: python3 examples/lens/oracle.py --check
+      # The fixtures of the rule analysis (#1203): the cases and the hand-written answers must match the oracle.
+      - run: python3 examples/rule-analysis/oracle.py --check
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -258,8 +260,8 @@ jobs:
       - run: node --test --test-concurrency=1 tests/e2e/*.test.mjs
       - run: pnpm --filter @arqlet/contracts run typecheck
       - run: pnpm --filter @arqlet/playground run typecheck
-      # Notation profiles (ADR 0061): the profile `state-machine` against the viewer's hand-written derivation, golden picture.
-      - run: node --test packages/profiles/index.test.mjs
+      # Notation profiles (ADR 0061): the format, the shipped profiles against the viewer's presets and derivations, golden picture.
+      - run: node --test packages/profiles/index.test.mjs packages/profiles/profile.test.mjs
       # The hand-written declarations of the published npm packages.
       - run: pnpm --filter arqlet run typecheck
       - run: pnpm --filter arqlet-react-flow-example run build

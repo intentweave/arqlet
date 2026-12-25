@@ -1,0 +1,20 @@
+{
+  "profile": 1,
+  "name": "cause-effect",
+  "title": "Cause-effect graph (causes, AND, OR and NOT gates, effects)",
+  "nodeKinds": {"cause": {"layer": "first"}, "gate": {"shape": "circle"}, "effect": {"layer": "last"}},
+  "edgeKinds": {
+    "flow": {"setsDirection": true},
+    "negated": {"head": "circle", "line": "2 3", "setsDirection": true},
+    "constraint": {"line": "5 4"}
+  },
+  "layout": {"direction": "lr"},
+  "style": {"rules": [
+    {"selector": "leaf[kind=cause]", "style": {"fill": "#2d4a6b", "stroke": "#8fb4f0", "radius": "pill"}},
+    {"selector": "leaf[kind=effect]", "style": {"fill": "#25503f", "stroke": "#7ee1bc", "radius": "pill"}},
+    {"selector": "leaf[kind=gate]", "style": {"fill": "#4a3a1c", "stroke": "#e6a560", "strokeWidth": 2, "text": "#ffe3b8"}},
+    {"selector": "edge[kind=flow]", "style": {"stroke": "#8aa2bb", "width": 1.6}},
+    {"selector": "edge[kind=negated]", "style": {"stroke": "#e5484d", "arrow": "#e5484d", "width": 2.4}},
+    {"selector": "edge[kind=constraint]", "style": {"stroke": "#c99af0", "arrow": "none", "width": 1.4, "opacity": 0.95}}
+  ]}
+}
