@@ -28,7 +28,7 @@ Bytes of the answer texts. "(whole)": the whole scene was sent with `reason: "di
 the difference with the scene, not the two answers: an answer can be longer than the `scene` answer by its `from` and `to`
 (small "expand it", tree-100 "remove an edge"). A whole answer is 166 bytes longer than the `scene` answer (`from`, `to`
 and `reason`). Against the difference answers of `scene-difference-20261224.md` it replaces, it is shorter by up to 154 bytes
-or longer by up to 37, where the difference is only just as long as the scene.
+or longer by up to 21, where the difference is only just as long as the scene.
 
 | View | Nodes / routes | Edit | Scene bytes | Difference bytes | Share | Scene gz | Difference gz | Share gz |
 |---|---|---|---:|---:|---:|---:|---:|---:|
