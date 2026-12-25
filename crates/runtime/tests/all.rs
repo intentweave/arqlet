@@ -239,6 +239,8 @@ mod lens_render;
 mod lens_renderings;
 #[path = "lens_scene.rs"]
 mod lens_scene;
+#[path = "lens_share.rs"]
+mod lens_share;
 #[path = "lens_subgraph.rs"]
 mod lens_subgraph;
 #[path = "lens_union.rs"]
