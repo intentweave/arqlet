@@ -533,3 +533,210 @@ fn opening_a_parent_rows_lens_does_not_take_the_source_again_and_closing_it_free
     assert_eq!(store.bytes(), idle, "closing the view frees what it held");
     assert_eq!(store.weights(source, None).0, source_bytes);
 }
+
+/// An overview request as the host of an open view sends it; the answer without what names the view and the source.
+fn ask(store: &SharedViewStore, view: u64, extra: Value) -> Value {
+    let mut request = json!({"op": "overview", "options": {"communities": 0}});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    parse(&store.view_run(view, &request.to_string()))
+}
+
+fn without_key(mut answer: Value) -> Value {
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer.as_object_mut().unwrap().remove("lensKey");
+    answer
+}
+
+#[test]
+fn an_open_view_follows_a_delta_and_answers_what_a_view_opened_now_answers() {
+    for threads in [1, 4] {
+        let store = SharedViewStore::default();
+        let source = open_source(
+            &store,
+            json!({"l": {"parents": rows(parent_of)}, "other": {"parents": rows(parent_of)}}),
+        );
+        let request = json!({"threads": threads});
+        let follow = json!({"threads": threads, "followLens": true});
+        let (view, keeps, twin, other) = (
+            open_lens(&store, source, "l"),
+            open_lens(&store, source, "l"),
+            open_lens(&store, source, "l"),
+            open_lens(&store, source, "other"),
+        );
+        for v in [view, keeps, twin, other] {
+            ask(&store, v, request.clone());
+        }
+        let other_before = ask(&store, other, request.clone());
+        let answer = set_lenses(
+            &store,
+            source,
+            json!({"l": {"parentsDelta": {"nodes": [["n3", "B1"], ["n4", null], ["n5", "C"]],
+                "containers": [["C", "B", "Gamma"]]}}}),
+        );
+        assert_eq!(answer["ok"], true, "{answer}");
+
+        let fresh = open_lens(&store, source, "l");
+        let want = ask(&store, fresh, request.clone());
+        let followed = ask(&store, view, follow.clone());
+        assert_eq!(followed["lensKey"], answer["lenses"]["l"], "{followed}");
+        assert_eq!(without_key(followed), want);
+        // The view is the new lens from here on, and reads in its terms.
+        assert_eq!(ask(&store, view, request.clone()), want);
+        for read in [
+            json!({"op": "details", "nodeId": "n5"}),
+            json!({"op": "find", "query": "Gamma"}),
+        ] {
+            let read = read.to_string();
+            assert_eq!(
+                parse(&store.view_run(view, &read)),
+                parse(&store.view_run(fresh, &read)),
+                "{read}"
+            );
+        }
+
+        // Keeping the places: what a view opened now that carries them from a view of the old definition answers.
+        let opened = parse(
+            &store.open_view(
+                source,
+                &json!({"lens": "l", "carryFrom": twin,
+                    "overview": {"options": {"communities": 0}, "threads": threads}})
+                .to_string(),
+            ),
+        );
+        assert_eq!(opened["ok"], true, "{opened}");
+        let got = ask(
+            &store,
+            keeps,
+            json!({"threads": threads, "start": {"carry": true}, "followLens": true}),
+        );
+        assert_eq!(got["ok"], true, "{got}");
+        assert_eq!(got["overview"], opened["overview"]);
+
+        // A view the delta does not concern: nothing to follow.
+        let same = ask(&store, other, follow);
+        assert_eq!(without_key(same), other_before);
+    }
+}
+
+#[test]
+fn a_refused_follow_leaves_the_view_as_it_was() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"l": {"parents": rows(parent_of)}}));
+    let view = open_lens(&store, source, "l");
+    let before = ask(&store, view, json!({}));
+    let read = json!({"op": "find", "query": "Alpha"}).to_string();
+    let found = parse(&store.view_run(view, &read));
+    let answer = set_lenses(
+        &store,
+        source,
+        json!({"l": {"parentsDelta": {"nodes": [["n3", "B1"]]}}}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    for request in [
+        json!({"followLens": "yes"}),
+        json!({"followLens": true, "focus": "nowhere", "start": {"carry": true}}),
+    ] {
+        let refused = ask(&store, view, request);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(ask(&store, view, json!({})), before);
+        assert_eq!(parse(&store.view_run(view, &read)), found);
+    }
+    set_lenses(&store, source, json!({"l": null}));
+    let refused = ask(&store, view, json!({"followLens": true}));
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("not registered"),
+        "{refused}"
+    );
+    assert_eq!(ask(&store, view, json!({})), before);
+}
+
+/// Many deltas, most of them of no hierarchy, against the registration of the full definition they stand for: the same are
+/// accepted, with the same key, and the others are refused with the same words.
+#[test]
+fn a_delta_is_accepted_and_refused_as_its_full_definition_is() {
+    let store = SharedViewStore::default();
+    let oracle = SharedViewStore::default();
+    let mut nodes: std::collections::BTreeMap<String, String> = (0..N)
+        .filter_map(|i| Some((format!("n{i}"), parent_of(i)?.to_string())))
+        .collect();
+    let mut groups: std::collections::BTreeMap<String, (Option<String>, String)> = containers()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let text = |v: &Value| v.as_str().unwrap().to_string();
+            (
+                text(&c[0]),
+                (c[1].as_str().map(str::to_string), text(&c[2])),
+            )
+        })
+        .collect();
+    let source = open_source(&store, json!({"l": {"parents": rows(parent_of)}}));
+    let oracle_source = open_source(&oracle, json!({}));
+    let mut seed = 11u64;
+    let mut next = move |below: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let (mut accepted, mut refused) = (0, 0);
+    for round in 0..600 {
+        let ids = ["A", "B", "A1", "A2", "B1", "C", "D", "n3"];
+        let mut pick = |n: u64| ids[next(n) as usize].to_string();
+        let container = (
+            pick(8),
+            (round % 4 != 0).then(|| pick(7)),
+            format!("L{round}"),
+        );
+        let gone = pick(7);
+        let node = (format!("n{}", 2 + round % 7), pick(6));
+        let delta = match round % 5 {
+            0 => json!({"nodes": [[node.0, node.1]]}),
+            1 => json!({"containers": [[container.0, container.1, container.2]]}),
+            2 => json!({"removeContainers": [gone]}),
+            3 => {
+                json!({"removeNodes": [node.0], "containers": [[container.0, container.1, container.2]],
+                "removeContainers": [gone]})
+            }
+            _ => {
+                json!({"nodes": [[node.0, node.1]], "containers": [[container.0, container.1, container.2]]})
+            }
+        };
+        let (mut after_nodes, mut after_groups) = (nodes.clone(), groups.clone());
+        for id in delta["removeNodes"].as_array().into_iter().flatten() {
+            after_nodes.remove(id.as_str().unwrap());
+        }
+        for id in delta["removeContainers"].as_array().into_iter().flatten() {
+            after_groups.remove(id.as_str().unwrap());
+        }
+        if delta.get("nodes").is_some() {
+            after_nodes.insert(node.0.clone(), node.1.clone());
+        }
+        if delta.get("containers").is_some() {
+            after_groups.insert(container.0, (container.1, container.2));
+        }
+        let full = json!({"parents": {
+            "nodes": after_nodes.iter().map(|(n, p)| json!([n, p])).collect::<Vec<_>>(),
+            "containers": after_groups.iter().map(|(c, (p, l))| json!([c, p, l])).collect::<Vec<_>>()}});
+        let by_delta = set_lenses(&store, source, json!({"l": {"parentsDelta": delta}}));
+        let by_full = set_lenses(&oracle, oracle_source, json!({"l": full}));
+        assert_eq!(
+            by_delta["ok"], by_full["ok"],
+            "{delta}: {by_delta} {by_full}"
+        );
+        if by_delta["ok"] == true {
+            assert_eq!(by_delta["lenses"], by_full["lenses"], "{delta}");
+            (nodes, groups) = (after_nodes, after_groups);
+            accepted += 1;
+        } else {
+            assert_eq!(by_delta["error"], by_full["error"], "{delta}");
+            refused += 1;
+        }
+    }
+    assert!(accepted > 100 && refused > 100, "{accepted} {refused}");
+}
