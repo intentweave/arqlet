@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 /// A box: (min x, min y, max x, max y).
 pub(crate) type Bounds = (f64, f64, f64, f64);
 
-const CELL: f64 = 256.;
+const CELL: f64 = 512.;
 /// A box over more cells than this is not put into them: it is near everything.
 const MAX_CELLS: i64 = 1024;
 /// Added to the margin of a question, far above the rounding of the callers' `x <= y + margin`.
