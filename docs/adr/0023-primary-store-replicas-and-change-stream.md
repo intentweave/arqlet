@@ -342,6 +342,10 @@ Each step is useful on its own, behind an option or a new operation, and measure
   "Stored by the version's digest" is one store call per revision with all views and `sourceDigest`. A lean version needs the
   source graph in the engine's order to resume a writer (the digest is of the graph's text), so the store is offered it
   (`source()`); views beyond their `limit` store whole snapshots. Cost: `benchmarks/results/write-session-20261224.md`.
+  *Properties (#1221):* a group may hold a `payload`; layout never reads it, so the first view's session holds it, a version
+  carries the change (all properties on request, `content()`) and a group of properties only lays out nothing. A structural
+  group lays out every view whole, which is its largest cost
+  (`benchmarks/results/write-session-parts-20261224.md`).
 - **D1 — scene changes** (item 5.7): an operation that answers with the difference between two scenes (by element id,
   with the layout versions before and after), and its application in `engine-client` for a render-only client. *Exit:*
   applying the difference to the earlier scene gives the later one byte for byte; a difference for another version is

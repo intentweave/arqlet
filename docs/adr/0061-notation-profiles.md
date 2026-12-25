@@ -1,7 +1,7 @@
 # ADR 0061: Notation profiles: data that shipped with Arqlet, over generic building blocks
 
 Date: 2026-12-22.
-Status: accepted (2026-12-23; owner decisions of 2026-12-22 and 2026-12-23 are the base; every name and field is a sketch, provisional). Nothing is built.
+Status: accepted (2026-12-23; owner decisions of 2026-12-22 and 2026-12-23 are the base; every name and field is a sketch, provisional). The format of version 1 and four profiles are built (`packages/profiles`, #1154, see its README); of section 4, icons, compartment titles, a compact head, `setsDirection: false` and a `liftRow` lens are not supported and are refused.
 Issues: [#1150](https://github.com/intentweave/arqlet/issues/1150) (collapsible compartments), [#1151](https://github.com/intentweave/arqlet/issues/1151) (labels at edge ends), [#1152](https://github.com/intentweave/arqlet/issues/1152) (arrowheads and line styles), [#1153](https://github.com/intentweave/arqlet/issues/1153) (member as association), [#1154](https://github.com/intentweave/arqlet/issues/1154) (the profile format); all milestone 0.22.
 Relates to: [ADR 0011](0011-notations-as-adapters-and-label-constraints.md) (notations are adapters, rows, ports, labels), the style sheets of `packages/viewer/style.js` (`STYLE_PRESETS`: `callGraph`, `ruleDependencies`, `causeEffect`; #1003, #1006, #1008), [ADR 0055](0055-lens-with-chosen-rendering.md) (lenses), block diagrams (#769, #1136 to #1143), statecharts (#1007), swimlanes (#1115).
 

@@ -1,6 +1,7 @@
 // Cost per change group of a write session (#252) against a full layout of the same version.
 //
 //   node benchmarks/write-session/measure.mjs [NODES ...]     (default 2000 8000; prints markdown)
+//   node benchmarks/write-session/measure.mjs parts [NODES ...]   (where the instructions of a group go, #1221)
 //
 // Needs the release builds: `node packages/node/build.mjs` and `packages/engine-client/arqlet.wasm`
 // (`cargo build -p arqlet-wasm --target wasm32-unknown-unknown --release`, copied there).
@@ -90,6 +91,44 @@ async function child(mode, size) {
   console.log(JSON.stringify(ms));
 }
 
+// One process of the attribution: both views as plain engine sessions, then per group and view what the writer asks, a part
+// more in each mode. `none` is subtracted; a property-only group runs through the writer (`properties`, `open` subtracted).
+const PARTS = ['none', 'defer', 'laid', 'scene', 'export', 'digest'];
+async function part(mode, size) {
+  const engine = await nativeEngine();
+  const data = versionOf(size, 0);
+  const sessions = [];
+  for (const {setup = []} of views) {
+    const session = await engine.openSession();
+    let answer = ok(await session.run({op: 'import', graph: data, limit: 10000}));
+    for (const request of setup) answer = ok(await session.run({...request, expectedRevision: answer.revision, expectedLayoutVersion: answer.layoutVersion}));
+    sessions.push({session, state: answer});
+  }
+  if (mode === 'none') return;
+  for (let i = 0; i < GROUPS; i++) {
+    for (const view of sessions) {
+      if (mode === 'digest') {
+        ok(await view.session.run({op: 'digest'}));
+        continue;
+      }
+      // `defer` changes the graph and leaves the layout pending; `laid` lays out; `scene` also answers the drawing.
+      const extra = mode === 'defer' ? {layout: 'defer', scene: false} : mode === 'laid' ? {scene: false} : {};
+      const expected = mode === 'defer' ? {} : {expectedRevision: view.state.revision, expectedLayoutVersion: view.state.layoutVersion};
+      view.state = ok(await view.session.run({op: 'patch', patch: patch(i), ...expected, ...extra}));
+      if (mode === 'export') ok(await view.session.run({op: 'export', omitSource: true}));
+    }
+  }
+}
+
+async function properties(mode, size) {
+  const writer = writerOn(await nativeEngine());
+  ok(await writer.open(versionOf(size, 0), {revision: 0}));
+  if (mode === 'open') return;
+  for (let i = 0; i < GROUPS; i++) {
+    ok(await writer.apply({revision: i + 1, baseRevision: i, payload: {set: {nodes: {[`s${i}_0`]: {owner: `team ${i}`}}}}}));
+  }
+}
+
 async function bytes(size) {
   const engine = await wasmEngine();
   const probe = engine.openSession();
@@ -120,27 +159,45 @@ function run(args, timed) {
 
 const [first, second] = process.argv.slice(2);
 if (first === 'bytes') await bytes(Number(second));
+else if (first === 'part') await part(second, Number(process.argv[4]));
+else if (first === 'properties') await properties(second, Number(process.argv[4]));
 else if (['base', 'open', 'groups', 'full'].includes(first)) await child(first, Number(second));
 else {
-  const sizes = process.argv.slice(2).length ? process.argv.slice(2).map(Number) : [2000, 8000];
+  const parts = first === 'parts';
+  const given = process.argv.slice(parts ? 3 : 2);
+  const sizes = given.length ? given.map(Number) : [2000, 8000];
   const git = (...a) => execFileSync('git', a, {encoding: 'utf8'}).trim();
   const load = () => os.loadavg().map(n => n.toFixed(1)).join(' ');
   console.log(`Revision ${git('rev-parse', '--short', 'HEAD')}${git('status', '--porcelain', '--', 'crates', 'packages') ? ' (modified)' : ''}; ` +
     `${os.cpus()[0].model}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}; Node ${process.version}; release builds; ` +
     `load at start ${load()}. ${GROUPS} groups, views ${views.map(v => v.name).join(' and ')}.\n`);
-  console.log('| nodes | edges | instructions per group (1e9) | full layout (1e9) | ratio | peak heap per group (MiB) | full layout peak (MiB) | wall ms per group, median | full layout wall ms |');
-  console.log('|---|---|---|---|---|---|---|---|---|');
-  for (const size of sizes) {
-    const g = graph(size);
-    const counted = mode => run([mode, size], true);
-    const base = counted('base'), open = counted('open'), groups = counted('groups'), full = counted('full');
-    const perGroup = (groups.instructions - open.instructions) / GROUPS;
-    const fullCost = full.instructions - base.instructions;
-    const heap = JSON.parse(run(['bytes', size]).out);
-    const median = list => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
-    const mib = n => (n / 2 ** 20).toFixed(1);
-    console.log(`| ${g.nodes.length} | ${g.edges.length} | ${(perGroup / 1e9).toFixed(2)} | ${(fullCost / 1e9).toFixed(2)} | ${(perGroup / fullCost).toFixed(2)} | ` +
-      `${mib(median(heap.groups.map(x => x.peak)))} | ${mib(heap.full.peak)} | ${median(JSON.parse(groups.out)).toFixed(0)} | ${JSON.parse(full.out)[0].toFixed(0)} |`);
+  if (parts) {
+    console.log('Instructions per group (1e9), both views. Patch of the graph: `patch` with `layout: "defer"`. Layout: a laid-out `patch` less that.\n');
+    console.log('| nodes | patch of the graph | layout | drawing in the answer | export of the snapshot | of it: digest of the source | group of the writer (sum) | property-only group |');
+    console.log('|---|---|---|---|---|---|---|---|');
+    for (const size of sizes) {
+      const cost = Object.fromEntries(PARTS.map(mode => [mode, run(['part', mode, size], true).instructions]));
+      const per = (a, b) => (a - b) / GROUPS / 1e9;
+      const opened = run(['properties', 'open', size], true).instructions;
+      const changed = run(['properties', 'groups', size], true).instructions;
+      console.log(`| ${graph(size).nodes.length} | ${per(cost.defer, cost.none).toFixed(3)} | ${per(cost.laid, cost.defer).toFixed(2)} | ${per(cost.scene, cost.laid).toFixed(2)} | ` +
+        `${per(cost.export, cost.scene).toFixed(2)} | ${per(cost.digest, cost.none).toFixed(3)} | ${per(cost.export, cost.none).toFixed(2)} | ${per(changed, opened).toFixed(3)} |`);
+    }
+  } else {
+    console.log('| nodes | edges | instructions per group (1e9) | full layout (1e9) | ratio | peak heap per group (MiB) | full layout peak (MiB) | wall ms per group, median | full layout wall ms |');
+    console.log('|---|---|---|---|---|---|---|---|---|');
+    for (const size of sizes) {
+      const g = graph(size);
+      const counted = mode => run([mode, size], true);
+      const base = counted('base'), open = counted('open'), groups = counted('groups'), full = counted('full');
+      const perGroup = (groups.instructions - open.instructions) / GROUPS;
+      const fullCost = full.instructions - base.instructions;
+      const heap = JSON.parse(run(['bytes', size]).out);
+      const median = list => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+      const mib = n => (n / 2 ** 20).toFixed(1);
+      console.log(`| ${g.nodes.length} | ${g.edges.length} | ${(perGroup / 1e9).toFixed(2)} | ${(fullCost / 1e9).toFixed(2)} | ${(perGroup / fullCost).toFixed(2)} | ` +
+        `${mib(median(heap.groups.map(x => x.peak)))} | ${mib(heap.full.peak)} | ${median(JSON.parse(groups.out)).toFixed(0)} | ${JSON.parse(full.out)[0].toFixed(0)} |`);
+    }
   }
   console.log(`\nLoad at end ${load()}.`);
 }

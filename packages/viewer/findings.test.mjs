@@ -109,6 +109,14 @@ test('an element in several findings takes the strongest look; unknown ids are r
   assert.equal(createStyle(custom.style).node({id: 'R1'}).fill, '#000000');
 });
 
+test('the findings of arqlet-rule-analysis (#1203) are taken as they are', () => {
+  // The hand-written answer the crate is tested against (examples/rule-analysis/hand.json), without texts.
+  const answer = JSON.parse(readFileSync(new URL('../../examples/rule-analysis/hand.json', import.meta.url), 'utf8'))[0].findings;
+  const o = findingsOverlay(scene, answer, {base: sheet});
+  assert.deepEqual(o.unknown, []);
+  assert.deepEqual([...o.marked].sort(), [...NAMED].sort());
+});
+
 test('the bundled edge of a member is marked', () => {
   const r = scene.routes[0], bundled = {...scene, routes: [{...r, id: 'bundle:1', members: [r.id, 'other']}, ...scene.routes.slice(1)]};
   const o = findingsOverlay(bundled, [{kind: 'cycle', elements: [r.id]}]);

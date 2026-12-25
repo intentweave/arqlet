@@ -1,0 +1,11 @@
+{
+  "profile": 1,
+  "name": "call-graph",
+  "title": "Call graph (functions and calls; the weight of a call is its count)",
+  "layout": {"options": {"markBackEdges": true}},
+  "style": {"rules": [
+    {"selector": "edge", "style": {"widthBy": "weight", "opacity": 0.8}},
+    {"selector": "edge[back]", "style": {"stroke": "#e6a560", "arrow": "#e6a560", "dash": "6 4", "opacity": 1}},
+    {"selector": "leaf", "style": {"radius": "pill"}}
+  ]}
+}
