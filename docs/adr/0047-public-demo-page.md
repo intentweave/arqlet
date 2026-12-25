@@ -711,9 +711,9 @@ What 9.8 asked and what the page does now; the differences are deliberate and ar
 
 Nothing is published. Publishing needs the owner's explicit OK, and a host and domain of the owner's choice.
 
-**Legal pages.** There is no legal notice page of its own: every page links "Impressum" in its footer to
-`https://engtwin.dev/imprint/` (owner decision of 2026-12-25; a link only, nothing is loaded from there). `privacy.html` states the
-technical facts and holds marked placeholders for the texts only the owner can supply. The normal build works with them.
+**Legal pages.** `imprint.html` is the demo's own imprint and `privacy.html` its privacy page; every page links both in its footer
+(owner decision of 2026-12-25). The imprint is complete. `privacy.html` states the technical facts and holds marked placeholders for
+the texts only the owner can supply. The normal build works with them.
 **Release check:** `node apps/demo/check-release.mjs [folder]` (default `apps/demo/generated`) fails while a placeholder is left
 and names each one; run it on the folder that is to be uploaded, after `sh apps/demo/build.sh`.
 
