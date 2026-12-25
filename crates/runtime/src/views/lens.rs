@@ -35,8 +35,9 @@
 //! A view restored in a newer source is in this state.
 //!
 //! What the lens registry holds is copied into a view at its opening, so registering a lens again under a name (another
-//! definition) leaves the views open with the old one as they are; a descriptor names the lens by key and is refused for another.
+//! definition) leaves the views open with the old one as they are, until an `overview` with `followLens` (#1134); a descriptor names the lens by key and is refused for another.
 use super::*;
+use crate::lens_rows::LensRows;
 use serde::Deserialize;
 
 /// The version of the snapshot's form.
@@ -49,9 +50,9 @@ pub const SNAPSHOT_VERSION: u64 = 1;
 pub struct LensDef {
     /// The canonical text of the definition without its `parents` (all of it for a definition without).
     text: Box<str>,
-    /// Provisional (#908): the parent rows of the definition, as typed rows sorted by id (not as JSON: a `parentsDelta` changes them
-    /// by a merge, and no value of all of them is made).
-    rows: Option<Box<arqlet_model::LensParents>>,
+    /// Provisional (#908, #1134): the parent rows of the definition, sorted by id in shared chunks (not as JSON: a `parentsDelta`
+    /// rebuilds the chunks it touches, and no value of all of them is made).
+    rows: Option<Box<LensRows>>,
     key: String,
 }
 
@@ -74,7 +75,10 @@ impl LensDef {
                     .filter(|(k, _)| k.as_str() != "parents")
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
-                Self::with_rows(canonical(&Value::Object(rest)).to_string().into(), rows)
+                Self::with_rows(
+                    canonical(&Value::Object(rest)).to_string().into(),
+                    LensRows::new(rows),
+                )
             }
             None => {
                 let text = canonical(definition).to_string();
@@ -88,13 +92,15 @@ impl LensDef {
         }
     }
 
-    /// A definition of `text` (without `parents`) and these rows, which must be sorted and without a node row of no parent.
-    fn with_rows(text: Box<str>, rows: arqlet_model::LensParents) -> Self {
-        // O(rows): the key is a hash of the rows' text (a delta does not change the cost of the key).
-        let rows_text = serde_json::to_string(&rows).unwrap_or_default();
+    /// A definition of `text` (without `parents`) and these rows.
+    ///
+    /// Provisional (#1134): the key of a definition with parent rows is `rows-` and a hash of the text, the number of rows and a sum
+    /// of the rows' hashes, so that a delta keys its result by the rows it changed. It depends on the hierarchy only, not on the
+    /// order or the way it was built.
+    fn with_rows(text: Box<str>, rows: LensRows) -> Self {
         let key = format!(
-            "{:016x}",
-            arqlet_model::ids::hash_id(&format!("{text}\u{1}{rows_text}"))
+            "rows-{:016x}",
+            arqlet_model::ids::hash_id(&format!("{text}\u{1}{}", rows.key_text()))
         );
         LensDef {
             text,
@@ -128,12 +134,12 @@ impl LensDef {
     }
 
     /// The parent rows, when the definition has them.
-    pub(crate) fn rows(&self) -> Option<&arqlet_model::LensParents> {
+    pub(crate) fn rows(&self) -> Option<&LensRows> {
         self.rows.as_deref()
     }
 
-    /// Provisional (#909): this definition with its parent rows changed by `delta`: a merge of the sorted rows with the sorted rows of the
-    /// delta (no value of the rows is made). The rest of the definition is as it was. Not checked (the caller checks the result).
+    /// Provisional (#909): this definition with its parent rows changed by `delta`; the chunks of rows it does not touch are shared
+    /// with this one. The rest of the definition is as it was. Not checked (the caller checks the result, `check_delta`).
     pub(crate) fn with_parents_delta(
         &self,
         name: &str,
@@ -142,29 +148,12 @@ impl LensDef {
         let old = self.rows().ok_or_else(|| {
             format!("The lens {name} has no parents: a parentsDelta changes a lens defined by parent rows")
         })?;
-        let rows = crate::lens_parents::merged(old, delta)?;
-        Ok(Self::with_rows(self.text.clone(), rows))
+        Ok(Self::with_rows(self.text.clone(), old.changed(delta)?))
     }
 
-    /// The heap the definition holds.
+    /// The heap the definition holds (chunks shared with another definition are counted in both).
     pub fn heap_bytes(&self) -> usize {
-        self.text.len()
-            + self.key.capacity()
-            + self.rows.as_ref().map_or(0, |r| {
-                r.nodes.capacity() * std::mem::size_of::<(String, Option<String>)>()
-                    + r.nodes
-                        .iter()
-                        .map(|(a, b)| a.capacity() + b.as_ref().map_or(0, String::capacity))
-                        .sum::<usize>()
-                    + r.containers.capacity()
-                        * std::mem::size_of::<(String, Option<String>, String)>()
-                    + r.containers
-                        .iter()
-                        .map(|(a, b, c)| {
-                            a.capacity() + b.as_ref().map_or(0, String::capacity) + c.capacity()
-                        })
-                        .sum::<usize>()
-            })
+        self.text.len() + self.key.capacity() + self.rows.as_ref().map_or(0, |r| r.heap_bytes())
     }
 }
 
@@ -194,8 +183,9 @@ const OPEN_KEYS: [&str; 8] = [
 
 /// What the request of an overview holds of the view's state: not the graph, the lens, the threads or the places (the places are the
 /// drawing's), nor what only concerns one answer.
-const NOT_STATE: [&str; 14] = [
+const NOT_STATE: [&str; 15] = [
     "op",
+    "followLens",
     "focus",
     "depth",
     "graph",
@@ -245,6 +235,21 @@ impl Source {
         let graph = self.graph();
         self.derived()
             .import_text(&graph, arqlet_model::ENGINE_VERSION, &self.digest(), text)
+    }
+
+    /// Provisional (#1134): the positions of the graph's node ids, made by the first `parentsDelta` that gives containers and kept
+    /// until the graph changes, so that the next one looks its containers up without a pass over the nodes.
+    fn node_ids(&mut self, graph: &arqlet_model::Graph) -> arqlet_model::ids::Table {
+        match &self.node_ids {
+            Some((version, table)) if *version == self.graph_version => table.clone(),
+            _ => {
+                let (table, _) = arqlet_model::ids::Table::first(graph.nodes.len(), |i| {
+                    graph.nodes[i].id.as_str()
+                });
+                self.node_ids = Some((self.graph_version, table.clone()));
+                table
+            }
+        }
     }
 
     /// The registered lenses, name to definition.
@@ -306,7 +311,10 @@ impl Source {
                     format!("The lens {name} is not registered: a parentsDelta changes a registered lens")
                 })?;
                 let changed = old.with_parents_delta(name, &delta)?;
-                crate::lens_parents::check_delta(name, &changed, &delta, &whole)?;
+                let ids = (!delta.containers.is_empty()).then(|| self.node_ids(&whole));
+                crate::lens_parents::check_delta(name, &changed, &delta, &whole, |id| {
+                    ids.as_ref()?.get(id, |p| whole.nodes[p].id.as_str())
+                })?;
                 ready.push((name, Some(Arc::new(changed))));
                 continue;
             }
@@ -743,7 +751,38 @@ impl View {
     }
 
     /// An `overview` request, with the view's lens and the source's graph. Records what the view is (the request, the drawing).
+    ///
+    /// Provisional (#1134): `followLens: true` first takes the definition the source's registry now has under the view's lens name
+    /// (after a `setLenses`), so the view follows without being opened again; `start: {carry: true}` then continues from its
+    /// places. A refused request leaves the view with the definition it had.
     fn overview(&mut self, source: &Source, request: &Value) -> String {
+        let follow = match request.get("followLens") {
+            None | Some(Value::Null | Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => return failed("`followLens` must be true or false").to_string(),
+        };
+        if !follow {
+            return self.overview_of_lens(source, request);
+        }
+        let name = self.state.lens.as_ref().and_then(Value::as_str);
+        let registered = match Self::registered_lens(source, name.unwrap_or_default()) {
+            Ok(registered) => registered,
+            Err(refused) => return refused.to_string(),
+        };
+        let key = registered.key().to_string();
+        let old = (
+            self.state.lens_def.replace(registered),
+            self.state.lens_key.replace(key),
+        );
+        let text = self.overview_of_lens(source, request);
+        if serde_json::from_str::<OkProbe>(&text).is_ok_and(|a| a.ok) {
+            return with_field(text, "lensKey", &json!(self.state.lens_key).to_string());
+        }
+        (self.state.lens_def, self.state.lens_key) = old;
+        text
+    }
+
+    fn overview_of_lens(&mut self, source: &Source, request: &Value) -> String {
         let Some(map) = request.as_object() else {
             return failed("An overview request must be an object").to_string();
         };
@@ -778,6 +817,9 @@ impl View {
         let name = self.state.lens.clone().unwrap_or(Value::Null);
         let mut full = request.clone();
         full["op"] = json!("overview");
+        if let Some(map) = full.as_object_mut() {
+            map.remove("followLens");
+        }
         full["lens"] = name.clone();
         if let Some(map) = full.as_object_mut() {
             map.remove("depth");
@@ -1186,4 +1228,10 @@ impl View {
 #[derive(Deserialize)]
 struct WholeProbe {
     ids: Option<serde::de::IgnoredAny>,
+}
+
+/// Whether an answer is `ok`.
+#[derive(Deserialize)]
+struct OkProbe {
+    ok: bool,
 }

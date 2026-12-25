@@ -384,6 +384,9 @@ export interface EngineView<M extends CallMode = 'sync'> {
    * session's, plus `sourceRevision`. Opening another lens view lays out only that view; this one keeps its own drawing and places.
    * Provisional (#356): `focus` (a node id; `null` clears) and `depth` (levels; `null` clears) are state of the view: the last one given is kept
    * in its descriptor, `focus` anchors the request that gives it, and `depth` cuts every request after it.
+   * Provisional (#1134): `followLens: true` first takes the definition the source now has registered under the view's lens name (after a
+   * `setLenses`, a `parentsDelta` included), without opening the view again; the answer is that of a view opened now and carries `lensKey`.
+   * With `start: {carry: true}` the nodes continue from their places. A refused request leaves the view with its old definition.
    */
   overview(request?: Record<string, unknown>, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   /** Provisional (#430), lens views: `{ok, snapshot}`, the view's lean snapshot (`full: true`: with the source's graph and lenses). A view that is behind its source is refused: lay it out first. */
@@ -519,7 +522,7 @@ export interface EngineSource<M extends CallMode = 'sync'> {
   openView(options: OpenLensViewOptions | OpenLensSnapshot): Answer<M, EngineView<M>>;
   /**
    * Provisional (#430): registers lenses (`{name: definition | null}`; null removes). Checked, changes no revision; open views keep the lens they were opened with
-   * (open the lens again to follow). Provisional (#909): an entry `{parentsDelta}` changes the parent rows of a registered lens defined by `parents` (#908) and
+   * (`overview({followLens: true})`, #1134, follows; so does opening again). Provisional (#909): an entry `{parentsDelta}` changes the parent rows of a registered lens defined by `parents` (#908) and
    * keeps the rest; the result is checked as a whole, and a refused entry changes nothing.
    */
   setLenses(lenses: Record<string, LensDefinition | {parentsDelta: LensParentsDelta} | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
