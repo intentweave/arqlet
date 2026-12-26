@@ -6,11 +6,11 @@ use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-fn call(request: Value) -> Value {
+pub(crate) fn call(request: Value) -> Value {
     serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap()
 }
 
-fn node(id: &str, kind: &str, parent: Option<&str>) -> Value {
+pub(crate) fn node(id: &str, kind: &str, parent: Option<&str>) -> Value {
     let mut n = json!({"id": id, "kind": kind, "label": format!("label {id}")});
     if let Some(p) = parent {
         n["parentId"] = json!(p);
@@ -18,13 +18,13 @@ fn node(id: &str, kind: &str, parent: Option<&str>) -> Value {
     n
 }
 
-fn edge(id: &str, kind: &str, s: &str, t: &str) -> Value {
+pub(crate) fn edge(id: &str, kind: &str, s: &str, t: &str) -> Value {
     json!({"id": id, "kind": kind, "source": s, "target": t})
 }
 
 /// Persons with a cycle (p1 p2 p3), parallel edges, self-loops and a person with two employers; a team that contains two persons;
 /// institutions tied to each other; an edge to a node the store lacks.
-fn graph() -> Value {
+pub(crate) fn graph() -> Value {
     let mut i1 = node("i1", "institution", None);
     i1["shape"] = json!("circle");
     json!({
@@ -46,7 +46,7 @@ fn graph() -> Value {
 }
 
 /// The graph without the edge a full session cannot import (the store declares `nowhere` missing).
-fn importable() -> Value {
+pub(crate) fn importable() -> Value {
     let mut g = graph();
     g["edges"]
         .as_array_mut()
@@ -55,7 +55,7 @@ fn importable() -> Value {
     g
 }
 
-fn session_of(g: Value) -> EngineSession {
+pub(crate) fn session_of(g: Value) -> EngineSession {
     let mut s = EngineSession::default();
     let a = s.run_value(&json!({"op": "import", "graph": g, "limit": 100, "scene": false}));
     assert_eq!(a["ok"], true, "{a}");
@@ -63,7 +63,7 @@ fn session_of(g: Value) -> EngineSession {
 }
 
 /// The graph induced on `ids` (what a full session would hold if those were all nodes), nodes and edges ordered by id.
-fn induced(ids: &[&str]) -> Value {
+pub(crate) fn induced(ids: &[&str]) -> Value {
     let g = importable();
     let has = |v: &Value| v.as_str().is_some_and(|i| ids.contains(&i));
     let mut nodes: Vec<Value> = g["nodes"]
@@ -90,7 +90,7 @@ fn induced(ids: &[&str]) -> Value {
     json!({"nodes": nodes, "edges": edges})
 }
 
-fn load(demand: &Value) -> Vec<Value> {
+pub(crate) fn load(demand: &Value) -> Vec<Value> {
     let answer = call(
         json!({"op": "referenceBlocks", "graph": graph(), "revision": 7, "demands": demand["blocks"]}),
     );
@@ -99,7 +99,7 @@ fn load(demand: &Value) -> Vec<Value> {
 }
 
 /// A scope session opened on `scope` against the store `graph()` at revision 7.
-fn scope_session(scope: Value) -> EngineSession {
+pub(crate) fn scope_session(scope: Value) -> EngineSession {
     let mut s = EngineSession::default();
     let mut blocks: Vec<Value> = Vec::new();
     for round in 0..20 {
@@ -116,15 +116,15 @@ fn scope_session(scope: Value) -> EngineSession {
     panic!("the scope never opened");
 }
 
-fn seed(anchors: &[&str]) -> EngineSession {
+pub(crate) fn seed(anchors: &[&str]) -> EngineSession {
     scope_session(json!({"kind": "neighbourhood", "anchors": anchors, "hops": 0}))
 }
 
-fn relation() -> Value {
+pub(crate) fn relation() -> Value {
     json!({"by": {"relation": "worksAt", "container": "target"}})
 }
 
-fn layered(extra: Value) -> Value {
+pub(crate) fn layered(extra: Value) -> Value {
     let mut lens = json!({"grouping": [relation()], "render": {"strategy": "layered"}});
     lens.as_object_mut()
         .unwrap()
@@ -132,20 +132,20 @@ fn layered(extra: Value) -> Value {
     lens
 }
 
-fn hops(n: u64) -> Value {
+pub(crate) fn hops(n: u64) -> Value {
     json!({"seeds": {"subtree": "p1"}, "expand": {"hops": n, "direction": "out"}})
 }
 
-struct Run {
-    answer: Value,
+pub(crate) struct Run {
+    pub(crate) answer: Value,
     /// The ids each round asked for.
-    rounds: Vec<Vec<String>>,
+    pub(crate) rounds: Vec<Vec<String>>,
     /// All blocks the host loaded.
-    blocks: Vec<Value>,
+    pub(crate) blocks: Vec<Value>,
 }
 
 /// The host's loop: answers every demand until the lens answers. No block is asked for twice and a partial answer says so.
-fn demand_loop(s: &mut EngineSession, request: Value, reverse: bool) -> Run {
+pub(crate) fn demand_loop(s: &mut EngineSession, request: Value, reverse: bool) -> Run {
     let mut blocks: Vec<Value> = Vec::new();
     let mut rounds: Vec<Vec<String>> = Vec::new();
     let mut asked = BTreeSet::new();
@@ -195,7 +195,7 @@ fn demand_loop(s: &mut EngineSession, request: Value, reverse: bool) -> Run {
 }
 
 /// What two sessions must agree on: the answer without the session's counters and the coverage record.
-fn drawn(answer: &Value) -> Value {
+pub(crate) fn drawn(answer: &Value) -> Value {
     assert_eq!(answer["ok"], true, "{answer}");
     let mut a = answer.clone();
     let map = a.as_object_mut().unwrap();
@@ -216,11 +216,11 @@ fn drawn(answer: &Value) -> Value {
     a
 }
 
-fn full_answer(mut full: EngineSession, lens: &Value) -> Value {
+pub(crate) fn full_answer(mut full: EngineSession, lens: &Value) -> Value {
     full.run_value(&json!({"op": "lens", "lens": lens}))
 }
 
-fn request(lens: &Value) -> Value {
+pub(crate) fn request(lens: &Value) -> Value {
     json!({"op": "lens", "lens": lens})
 }
 

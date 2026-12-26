@@ -14,9 +14,15 @@ export async function connect(port) {
       msg.error ? reject(new Error(JSON.stringify(msg.error))) : resolve(msg.result);
     }
   };
+  // A page whose process crashed answers nothing: a command without an answer fails instead of waiting until the job is cancelled.
   const send = (method, params = {}) => new Promise((resolve, reject) => {
     const req = ++id;
-    pending.set(req, {resolve, reject});
+    const timer = setTimeout(() => {
+      pending.delete(req);
+      reject(new Error(`no answer to ${method} within 5 min (the page hangs or its process crashed)`));
+    }, 300_000);
+    timer.unref();
+    pending.set(req, {resolve: r => { clearTimeout(timer); resolve(r); }, reject: e => { clearTimeout(timer); reject(e); }});
     ws.send(JSON.stringify({id: req, method, params}));
   });
   const evaluate = async expression => {

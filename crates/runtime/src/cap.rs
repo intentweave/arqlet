@@ -20,6 +20,9 @@
 //! - the boxes (80 bytes and the id) and routes (64 bytes, the id and 16 per point) of the drawing;
 //! - the content: per row with properties 48 bytes and the id, per present cell 16 bytes, the key and the length of the value's
 //!   JSON text (`Side::model_bytes`), and the marks of on-demand loading;
+//! - the scene `sceneDifference` keeps (#1233): 48 bytes, the key and the text per node, route, port, label and crossing, and
+//!   the name and text of its other fields. A `sceneDifference` whose scene would take the session over the cap is refused as a
+//!   growing request is, and the scene kept before stays;
 //! - the open batch: what its writes recorded, in the same units (a rewrite of the same entity counts again, so the batch is
 //!   over-counted, never under-counted).
 //!

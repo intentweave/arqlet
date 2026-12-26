@@ -237,6 +237,8 @@ mod lens_query;
 mod lens_render;
 #[path = "lens_renderings.rs"]
 mod lens_renderings;
+#[path = "lens_retain.rs"]
+mod lens_retain;
 #[path = "lens_scene.rs"]
 mod lens_scene;
 #[path = "lens_share.rs"]
@@ -451,6 +453,8 @@ mod row_pages;
 mod row_pages_bench;
 #[path = "rows.rs"]
 mod rows;
+#[path = "scene_difference_cap.rs"]
+mod scene_difference_cap;
 #[path = "scene_route_ends.rs"]
 mod scene_route_ends;
 #[path = "scope.rs"]

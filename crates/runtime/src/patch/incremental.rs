@@ -142,6 +142,10 @@ pub(crate) fn apply(
     let idx: &GraphIndex = &base.index;
     let real_old = s.nodes.len();
     let edges_old = s.edges.len();
+    #[cfg(test)]
+    if OFF.with(std::cell::Cell::get) {
+        return Ok(None);
+    }
     if super::meets_shape_rules(patch, |id| {
         idx.node
             .get(id)
@@ -159,12 +163,32 @@ pub(crate) fn apply(
             _ => return Err(format!("Unknown node: {id}")),
         }
     }
+
+    // The new source graph. Changes in place (#292) are written first, at the old places; the lists keep their order. The
+    // removals below then see the tree and the ends as changed, as the whole path does (#1239).
+    let mut g = phases::time("apply.clone", || s.clone());
+    let mut changes = Changes::default();
+    if !patch.change_nodes.is_empty() || !patch.change_edges.is_empty() {
+        match phases::time("apply.changes", || {
+            resolve_changes(patch, s, idx, real_old, &mut g)
+        })? {
+            Some(done) => changes = done,
+            None => return Ok(None),
+        }
+    }
+    let old = |id: &str| idx.node.get(id).filter(|&i| i < real_old);
     // Everything below them, by the view's tree (its communities are on the way up).
     let mut gone = vec![false; real_old];
     let mut gone_count = 0usize;
     if !named.is_empty() {
         let n = idx.parent.len();
-        let mut state = vec![0u8; n]; // 0 unknown, 1 stays, 2 goes
+        // The moved nodes are below their new parent (one the patch adds is not there yet, so the walk ends).
+        let moved: HashMap<usize, Option<usize>> = changes
+            .parents
+            .iter()
+            .map(|(i, p)| (*i, p.as_deref().and_then(old)))
+            .collect();
+        let mut state = vec![0u8; n]; // 0 unknown, 1 stays, 2 goes, 3 on the chain
         for &i in &named {
             state[i] = 2;
         }
@@ -183,9 +207,12 @@ pub(crate) fn apply(
                         break;
                     }
                     1 => break,
+                    // A cycle of moves: the whole path says which.
+                    3 => return Ok(None),
                     _ => {
+                        state[x] = 3;
                         chain.push(x);
-                        at = idx.parent[x];
+                        at = moved.get(&x).copied().unwrap_or(idx.parent[x]);
                     }
                 }
             }
@@ -199,6 +226,10 @@ pub(crate) fn apply(
                 gone_count += 1;
             }
         }
+    }
+    // A moved node that goes (into a removed one) is left to the whole path.
+    if gone_count > 0 && changes.parents.iter().any(|&(i, _)| gone[i]) {
+        return Ok(None);
     }
     // The edges that go: named, or at a node that goes.
     let mut dropped = vec![
@@ -224,18 +255,35 @@ pub(crate) fn apply(
     }
     let mut dropped_count = 0usize;
     if !dropped.is_empty() {
+        let re_ended: HashMap<usize, (bool, bool)> = if gone_count > 0 {
+            let goes = |id: &str| old(id).is_some_and(|i| gone[i]);
+            changes
+                .ends
+                .iter()
+                .map(|(e, a, b)| (*e, (goes(a), goes(b))))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         for e in 0..edges_old {
             let (a, b) = idx.ends[e];
             let (Some(a), Some(b)) = (a, b) else {
                 return Ok(None);
             };
-            if gone[a] || gone[b] {
+            let (a, b) = re_ended.get(&e).copied().unwrap_or((gone[a], gone[b]));
+            if a || b {
                 dropped[e] = true;
             }
             dropped_count += usize::from(dropped[e]);
         }
     }
-    let stays = |id: &str| idx.node.get(id).is_some_and(|i| i < real_old && !gone[i]);
+    // What happens to an edge that goes is not judged.
+    if dropped_count > 0 {
+        let goes = |e: usize| dropped[e];
+        changes.ends.retain(|&(e, ..)| !goes(e));
+        changes.links.retain(|&e| !goes(e));
+    }
+    let stays = |id: &str| old(id).is_some_and(|i| !gone[i]);
 
     // New ids: not of a node that stays (the whole path says "Node exists"), not looking like a community.
     for node in &patch.nodes {
@@ -268,17 +316,6 @@ pub(crate) fn apply(
         }
     }
 
-    // The new source graph. Changes in place (#292) are written first, at the old places; the lists keep their order.
-    let mut g = phases::time("apply.clone", || s.clone());
-    let mut changes = Changes::default();
-    if !patch.change_nodes.is_empty() || !patch.change_edges.is_empty() {
-        match phases::time("apply.changes", || {
-            resolve_changes(patch, s, idx, real_old, &mut g)
-        })? {
-            Some(done) => changes = done,
-            None => return Ok(None),
-        }
-    }
     // The lists are held by the revision before: the changes above and the removals here leave the strings of the other entries
     // shared with it (`SharedVec::replace_shared`, `remove_marked`; #580).
     if gone_count > 0 {
@@ -415,8 +452,7 @@ pub(crate) fn apply(
 
 /// Writes `changeNodes` and `changeEdges` to `g` (a copy of the source, the old places) and resolves what moves the structure.
 /// `Err` for what the whole path refuses with its own message (unknown, repeated and removed ids, weight 0), `None` for what
-/// this module leaves to it (a community kind, a move or new ends together with a removal: the whole path judges the
-/// removal against the changed tree).
+/// this module leaves to it (a community kind).
 fn resolve_changes(
     patch: &GraphPatch,
     s: &Graph,
@@ -523,9 +559,6 @@ fn resolve_changes(
                 .map_or("", |c| c.id.as_str());
             return Err(format!("Unknown edge: {id}"));
         }
-    }
-    if !patch.remove_nodes.is_empty() && (!changes.parents.is_empty() || !changes.ends.is_empty()) {
-        return Ok(None);
     }
     Ok(Some(changes))
 }
@@ -838,7 +871,9 @@ fn restructure(
     if threshold > 0 && (!changes.parents.is_empty() || !changes.links.is_empty()) {
         if let Some(sp_old) = &sp_old {
             for (i, _) in &changes.parents {
-                mark(sp_old[*i]);
+                if sp_old[*i] == NONE || !gone[sp_old[*i]] {
+                    mark(sp_old[*i]);
+                }
                 mark(sp[*i]);
             }
         }
@@ -921,6 +956,8 @@ fn restructure(
             } else {
                 Container::Node(place(c))
             };
+            #[cfg(test)]
+            CLUSTERED.with(|c| c.set(c.get() + 1));
             match container_clusters(
                 &name,
                 container,
@@ -1170,6 +1207,15 @@ fn restructure(
 thread_local! {
     /// How many patches of this thread took the incremental path (tests check that they did).
     pub(crate) static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many containers this thread's patches on the incremental path made communities for.
+    pub(crate) static CLUSTERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: patches of this thread do not take the incremental path (the whole-graph path runs: the twin the tests compare with).
+#[cfg(test)]
+pub(crate) fn disable_for_tests(off: bool) {
+    OFF.with(|c| c.set(off));
 }
 
 #[cfg(test)]
@@ -1609,8 +1655,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The patch on both paths where the incremental one may decline (it leaves a move together with a removal to the whole
-    /// path): the same answer or the same refusal.
+    /// The patch on both paths where the incremental one may decline (a move into a removed node, a removal that takes a moved
+    /// node): the same answer or the same refusal.
     fn either(s: &arqlet_model::Snapshot, p: Value) -> Result<arqlet_model::Snapshot, String> {
         let patch = patch_of(p);
         let (r, l) = (s.revision, s.layout_version);

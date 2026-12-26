@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// ADR 0023 D1: the size of the scene difference against the whole scene, per reference edit, in one session of the WASM
+// ADR 0023 D1: the size of the scene difference (or of the whole scene sent in its place, "(whole)", #1233) against the
+// whole scene, per reference edit, in one session of the WASM
 // engine. Bytes of the answer texts (and of them gzipped, level 6): deterministic, no timing. Each applied difference is
 // checked against `scene`. Writes a Markdown table to stdout.
 //
@@ -55,7 +56,7 @@ for (const [name, file, limit] of VIEWS) {
     if (JSON.stringify(held.scene) !== JSON.stringify(wholeAnswer.scene)) throw Error(`${name}, ${what}: not the later scene`);
     const [whole, wholeGz] = size(wholeText), [part, partGz] = size(answerText);
     const share = (a, b) => `${(100 * a / b).toFixed(1)} %`;
-    console.log(`| ${name} | ${before.scene.nodes.length} / ${before.scene.routes.length} | ${what} | ${whole} | ${part} | ${share(part, whole)} | ${wholeGz} | ${partGz} | ${share(partGz, wholeGz)} |`);
+    console.log(`| ${name} | ${before.scene.nodes.length} / ${before.scene.routes.length} | ${what} | ${whole} | ${part}${JSON.parse(answerText).scene ? ' (whole)' : ''} | ${share(part, whole)} | ${wholeGz} | ${partGz} | ${share(partGz, wholeGz)} |`);
   }
   opened.close();
 }

@@ -1,0 +1,1 @@
+- A lens switch with `start.carry` that adds and removes (ranks merge) keeps the order of the boxes: the old ranks are read one after the other instead of interleaved (#1025). At 100 persons (awards in, `knows` out) `keptInOrder` goes from 40 to 98 of 127 boxes, at 300 from 173 to 328 of 376, with the same hits, shared lines, crossings and bends.

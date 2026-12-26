@@ -138,8 +138,8 @@ export interface LensViewEcho {
 /**
  * Provisional (ADR 0055 L5, #1028): the operation `lens` on a scope session. A lens that reads beyond the session's scope answers this
  * demand; load the blocks as for `openScope` and repeat the request with all blocks so far (`blocks`) and `round: demand.round`.
- * The blocks are read for that request only: the session's scope does not grow. A block with `children: true` also certifies the
- * containment children of its ids.
+ * The blocks are read for that request only and the session's scope does not grow, unless the request says `retain: true` (#1218, see
+ * {@link LensRetained}). A block with `children: true` also certifies the containment children of its ids.
  */
 export interface LensDemandAnswer {
   ok: false;
@@ -147,6 +147,20 @@ export interface LensDemandAnswer {
   demand: {blocks: {on: 'adjacency'; ids: string[]; direction: 'both'; children?: true}[]; round: number};
   demandSize: number;
   completeness: {complete: false; reason: 'demand'; storeRevision: unknown};
+}
+
+/**
+ * Provisional (#1218): `retained` of a `lens` answer whose request said `retain: true` (scope sessions only) and whose blocks brought
+ * something to keep. The blocks' ids are members now, as after an `expandScope` of them: the session's `revision` advanced, its drawing
+ * was patched (`layoutVersion`), its change log was cleared (a replica resyncs) and other lens views are behind until asked again.
+ * The same lens then demands nothing; `lensUnion.bytes` counts the members and `evictScope` releases them. A refused lens, a demand,
+ * a scope budget (`budget`; nothing is evicted for a lens) and `maxBytes` (`tooLarge`) keep nothing.
+ */
+export interface LensRetained {
+  nodes: number;
+  edges: number;
+  revision: number;
+  layoutVersion: number;
 }
 
 /**

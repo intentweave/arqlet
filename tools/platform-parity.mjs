@@ -542,6 +542,11 @@ for (const [name, query] of [
 ]) {
   requests.push([name, {op: 'query', query, snapshot: imported.snapshot, content, view: name.includes('view')}]);
 }
+// `format: "mermaid"` (#1185): the text is part of the answer, whole and cut.
+for (const [name, limits] of [['query as mermaid', {}], ['query as mermaid, cut', {maxNodes: 3, maxChars: 260}]]) {
+  requests.push([name, {op: 'query', query: 'MATCH p = (a)-[*1..2]->(b) RETURN p ORDER BY a.id, b.id LIMIT 20', format: 'mermaid',
+    ...limits, snapshot: imported.snapshot, content}]);
+}
 // The demand protocol (#278): a query on content with marks of what is loaded answers a demand (a column by kinds and by ids,
 // rows for a computed key, a refusal by size) or, with the marks complete, the rows; the same natively and in WASM.
 {
@@ -2465,6 +2470,55 @@ let scopeDiffer = 0;
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${scopeDiffer ? 'DIFFERENT' : 'same     '} scope session (${all.length} requests)${digest ? `  ${hash}` : ''}`);
+}
+// `lens` with `retain` on a scope session (#1218, provisional): the demand of the lens, the kept blocks, the same lens again, an
+// eviction and the demand again. The same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native
+// Node module.
+let lensRetainDiffer = 0;
+{
+  const people = graph('examples/lens/people.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const load = demand => nativeCall({op: 'referenceBlocks', graph: people, revision: 1, demands: demand.blocks}).blocks;
+  const scope = {kind: 'neighbourhood', anchors: [people.edges.find(e => e.kind === 'worksAt').source], hops: 0};
+  const opening = [];
+  for (let round = 0; round < 8; round++) {
+    const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks: opening, round});
+    if (answer.ok) break;
+    if (answer.error !== 'demand') { console.error(`lens retain openScope: ${answer.error}`); process.exit(1); }
+    opening.push(...load(answer.demand));
+  }
+  const lens = {op: 'lens', lens: {grouping: [{by: {relation: 'worksAt', container: 'target'}}], render: {strategy: 'layered'}}, retain: true};
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening, scene: false};
+  const demand = JSON.parse(execFileSync(native, ['--sessions'], {input: [{session: 'open'}, {session: 1, request: open}, {session: 1, request: lens}]
+    .map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30}).toString().trim().split('\n').at(-1));
+  if (demand.error !== 'demand') { console.error(`lens retain: no demand: ${demand.error}`); process.exit(1); }
+  const script = [open, lens, {...lens, blocks: load(demand.demand), round: 1}, lens, {op: 'memory'}, {op: 'export'},
+    {op: 'evictScope', keep: []}, lens];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const [, , kept, again, , , , back] = wasmAnswers.map(a => JSON.parse(a));
+  if (!(kept.ok === true && kept.retained?.nodes > 0 && again.ok === true && !again.retained && back.error === 'demand')) {
+    lensRetainDiffer++; console.error(`lens retain: not kept, not reused or not released: ${wasmAnswers[2].slice(0, 200)}`);
+  }
+  script.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    // `memory` holds figures of the host (heap), compared elsewhere.
+    if (request.op === 'memory') return;
+    if (binary[i] !== wasmAnswers[i]) { lensRetainDiffer++; console.error(`lens retain: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { lensRetainDiffer++; console.error(`lens retain: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.filter((_, i) => script[i].op !== 'memory').join('\n')).digest('hex').slice(0, 16);
+  console.log(`${lensRetainDiffer ? 'DIFFERENT' : 'same     '} lens retain on a scope session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 // The default of a large scope (#693, ADR 0051 section 6, provisional): a subtree of 1,641 members opened with no options (lifted edges
 // and a budget by default, `scopeDefault` in the answer), with a budget of its own, with both named off, and one of 411 members (no
@@ -4476,6 +4530,16 @@ let sceneDifferenceDiffer = 0;
     if (JSON.stringify(held.scene) !== JSON.stringify(ask({op: 'scene'}).scene)) verdict += ` (${edit.op}: not the later scene)`;
   }
   if (ask({op: 'sceneDifference', from: first}).reason !== 'otherVersion') verdict += ' (another version is not refused)';
+  // #1233: the whole scene where the difference would not be shorter (the toggle of the root on this graph), and a byte cap
+  // that the kept scene does not fit (`tooLarge`, the version held before stays).
+  ask({op: 'toggle', nodeId: 'root', scene: false});
+  const whole = ask({op: 'sceneDifference', from: held.version});
+  if (whole.reason !== 'differenceNotSmaller' || !whole.scene) verdict += ' (no whole scene where the difference is not shorter)';
+  held = applySceneDifference(held, whole);
+  // The collapsed scene is kept; capped at what the session holds, the expanded one does not fit.
+  ask({op: 'sessionLimit', maxBytes: ask({op: 'sessionLimit'}).bytes});
+  ask({op: 'toggle', nodeId: 'root', scene: false});
+  if (ask({op: 'sceneDifference', from: held.version}).error !== 'tooLarge') verdict += ' (a kept scene over the cap is not refused)';
   wasmText.close(handle);
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})

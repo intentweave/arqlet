@@ -152,11 +152,11 @@ pub(crate) fn needs_layout(v: &Value) -> bool {
     }
     match v["op"].as_str() {
         Some(
-            "scene" | "columns" | "export" | "keep" | "trace" | "neighbourhood" | "details"
-            | "find" | "peek" | "digest" | "compactBookmark" | "readBookmark" | "intent"
-            | "direction" | "strategy" | "routing" | "move" | "add" | "toggle" | "reveal"
-            | "filter" | "overlayAdd" | "closeGaps" | "configure" | "port" | "settle" | "pin"
-            | "restore" | "shape" | "measure" | "refine" | "refineProgressive" | "simulate"
+            "scene" | "sceneDifference" | "columns" | "export" | "keep" | "trace" | "neighbourhood"
+            | "details" | "find" | "peek" | "digest" | "compactBookmark" | "readBookmark"
+            | "intent" | "direction" | "strategy" | "routing" | "move" | "add" | "toggle"
+            | "reveal" | "filter" | "overlayAdd" | "closeGaps" | "configure" | "port" | "settle"
+            | "pin" | "restore" | "shape" | "measure" | "refine" | "refineProgressive" | "simulate"
             | "liftRow" | "dropRow",
         ) => true,
         Some("query") => v.get("view").and_then(Value::as_bool) == Some(true),

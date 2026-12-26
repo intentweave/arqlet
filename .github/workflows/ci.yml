@@ -218,6 +218,8 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
       - run: node --test tools/query-wasm.test.mjs
+      # The text of `format: "mermaid"` read back with the Mermaid reader (#1185).
+      - run: node --test tools/query-mermaid.test.mjs
       # The npm package around that module (@arqlet/query), on the build above.
       - run: node --test packages/query/index.test.mjs
   wasm-js:

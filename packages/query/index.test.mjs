@@ -36,6 +36,17 @@ test('the example of the README gives the answer it shows', {skip}, async () => 
   assert.ok(readme.includes("// answer.rows: [['main', {node: 'parse'}, 120]]"));
 });
 
+test('the Mermaid example of the README gives the text it shows (#1185)', {skip}, async () => {
+  const engine = await loadQueryEngine(wasm);
+  engine.load(graph, {payload});
+  const {mermaid} = engine.query('MATCH (a)-[r:calls]->(b) RETURN r', {format: 'mermaid'});
+  assert.equal(mermaid.text, 'flowchart LR\n  n1["main"]\n  n2["parse"]\n  n1 -->|"calls"| n2\n');
+  assert.deepEqual([mermaid.nodes, mermaid.edges], [{n1: 'main', n2: 'parse'}, ['e1']]);
+  const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes(mermaid.text.trimEnd().split('\n').map(line => `// ${line}`).join('\n')));
+  assert.match(engine.query('MATCH (n) RETURN count(*)', {format: 'mermaid'}).error, /values only/);
+});
+
 test('functions and UNION answer through the package', {skip}, async () => {
   const engine = await loadQueryEngine(wasm);
   engine.load(graph);
