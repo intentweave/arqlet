@@ -1139,7 +1139,8 @@ What is built, and where it differs from the sketch above:
 `fuzz/` holds one libFuzzer target per reader (record with the streaming reader and the lens state, graph file, row page,
 lookup index, checkpoint) and a round-trip target, with overflow checks on and a bound on what a reader holds at once
 (`sh fuzz/run.sh`; `.github/workflows/fuzz.yml` runs each briefly at night). The first recorded run is
-`benchmarks/results/fuzz-20261225-binary-readers-982.md`. Two points were found while the targets were written; both are
+`benchmarks/results/fuzz-20261225-binary-readers-982.md`; an hour per target on the readers as described here, without a
+finding, is `benchmarks/results/fuzz-20261226-binary-readers-982.md`. Two points were found while the targets were written; both are
 **decided and built** (#982, 2026-12-26). The byte format is unchanged.
 
 - **The decoded size is bounded before strings are copied.** The string table holds a string once, the decoded nodes, edges and
