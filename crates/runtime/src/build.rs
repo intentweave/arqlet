@@ -562,7 +562,9 @@ pub(crate) fn precheck_resume(
     let cap = Build::begin(v, 0)
         .map_err(|e| json!({"ok": false, "error": e}))?
         .cap;
-    let wanted = (claim.nodes + claim.edges).saturating_mul(INDEX) + claim.string_bytes;
+    let wanted = (claim.nodes + claim.edges)
+        .saturating_mul(INDEX)
+        .saturating_add(claim.text_bytes());
     if let Some(cap) = cap.filter(|cap| wanted > *cap) {
         return Ok(Some(
             json!({"ok": false, "error": "tooLarge", "scope": "build", "cap": cap,

@@ -1139,13 +1139,24 @@ What is built, and where it differs from the sketch above:
 `fuzz/` holds one libFuzzer target per reader (record with the streaming reader and the lens state, graph file, row page,
 lookup index, checkpoint) and a round-trip target, with overflow checks on and a bound on what a reader holds at once
 (`sh fuzz/run.sh`; `.github/workflows/fuzz.yml` runs each briefly at night). The first recorded run is
-`benchmarks/results/fuzz-20261225-binary-readers-982.md`. Two points are **open**, found while the targets were written:
+`benchmarks/results/fuzz-20261225-binary-readers-982.md`. Two points were found while the targets were written; both are
+**decided and built** (#982, 2026-12-26). The byte format is unchanged.
 
-- **The decoded size is not bounded by the file or by a cap.** The string table holds a string once, the decoded nodes,
-  edges and rows hold it once per field: a graph file of 124 KB (1,000 nodes, one label of 100,000 bytes) decodes to 100 MB
-  of labels, and the growth is quadratic in the file's size. The byte cap's lower bound from the counts (section 5) takes the
-  string pool once. The targets allow for this expansion explicitly.
-- **The streaming reader accepts a record the whole-file reader refuses:** it does not look at the group bits of a section's
-  flags outside `NODE`, `EDGE` and `MEMB`, so a `LAYR` flagged as of the source graph is read by it and is "no LAYR section"
-  for `decode_snapshot`; a `LENS` section so flagged is read by the one and ignored by the other. No writer of this crate
-  makes such a file; the record target does not compare the two readers on one.
+- **The decoded size is bounded before strings are copied.** The string table holds a string once, the decoded nodes, edges and
+  rows hold it once per field: a graph file of 124 KB (1,000 nodes, one label of 100,000 bytes) decodes to 100 MB of labels,
+  and the growth is quadratic in the file's size. Every reader that copies strings per field (the typed graph, the compact
+  columns, which share kinds and ends but copy ids and labels, snapshot, checkpoint, row page) now sums what the columns name
+  (one pass over the indices, all graphs of a record together) before it copies. `GraphView` and the lookup index share
+  their strings and are not limited.
+  - With a byte cap of the host, the sum is part of the cap's lower bound (section 5): the refusal is the cap's `tooLarge`
+    with `bytes`, `cap` and `held`. The pages of one `rowsToChange` are summed together.
+  - Without one, more than 4 GiB of named strings is refused `tooLarge` (`DecodeLimits::max_string_bytes`, `section: "STRS"`).
+  - The streaming reader learns the sum only as the graphs arrive: it refuses before it copies the graph that passes the
+    limit, and its `bytes` under a cap count the graphs read so far.
+  - Not covered by this limit: the JSON sections (bounded by the file), and what a host makes of the decoded values.
+- **The streaming reader answers as the whole-file reader for a flagged section.** It ignored the group bits of a section's
+  flags outside `NODE`, `EDGE` and `MEMB`; it now skips such a section, as `decode_snapshot` does. No writer of this crate
+  makes such a file.
+
+The fuzz targets give the readers a string cap of 1 MiB and allow memory for that cap, whatever a file names, and compare the
+two snapshot readers on every record both accept.

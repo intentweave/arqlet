@@ -40,20 +40,25 @@ pub const MAX_BYTES: u64 = 1 << 20;
 pub const LIMITS: DecodeLimits = DecodeLimits {
     max_bytes: MAX_BYTES,
     verify_crc: true,
+    max_string_bytes: MAX_BYTES,
 };
 
 const BASE: usize = 4 << 20;
 /// Bytes of memory per byte of input: a JSON value of short elements takes a few tens.
 const PER_BYTE: usize = 128;
-/// Copies of the expanded strings (see `expansion`) a reader may hold at once.
-const PER_EXPANDED: usize = 8;
+/// Copies of the decoded strings a target may hold at once: the decoded values, and what the targets write of them (JSON and
+/// debug text, with escapes).
+const PER_STRINGS: usize = 8;
 
 /// Runs `read` and fails when it held more than the bound at once.
 pub fn bounded(bytes: &[u8], read: impl FnOnce()) {
+    // The decoded strings are not bounded by the input (the string table holds a string once, the decoded form once per field),
+    // but by `LIMITS.max_string_bytes`: a reader refuses more before it copies them (#982). So the allowance for them is that
+    // cap, whatever the input names.
     let allowed = BASE
         + PER_BYTE * bytes.len()
         + MAX_BYTES as usize
-        + PER_EXPANDED.saturating_mul(expansion(bytes));
+        + PER_STRINGS * LIMITS.max_string_bytes as usize;
     let before = LIVE.load(Relaxed);
     PEAK.store(before, Relaxed);
     read();
@@ -73,73 +78,6 @@ fn rd32(b: &[u8], at: usize) -> Option<u64> {
 fn rd64(b: &[u8], at: usize) -> Option<u64> {
     let s = b.get(at..at.checked_add(8)?)?;
     Some(u64::from_le_bytes(s.try_into().ok()?))
-}
-
-/// (tag, count, data) of each section the table names, as far as it can be read.
-fn sections(bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], usize, &[u8])> {
-    (0..rd32(bytes, 28).unwrap_or(0).min(64) as usize).filter_map(move |i| {
-        let e = 64 + i * 40;
-        let tag = bytes.get(e..e + 4)?.try_into().ok()?;
-        let offset = usize::try_from(rd64(bytes, e + 8)?).ok()?;
-        let length = usize::try_from(rd64(bytes, e + 16)?).ok()?;
-        let count = usize::try_from(rd64(bytes, e + 24)?).ok()?;
-        let data = bytes.get(offset..offset.checked_add(length)?)?;
-        Some((tag, count, data))
-    })
-}
-
-/// Whether a section outside a graph is flagged as of the source or whole graph. The streaming reader reads such a
-/// section, the whole-file reader does not see it: a known difference (#982, ADR 0046), which no writer can produce.
-pub fn has_grouped_section(bytes: &[u8]) -> bool {
-    (0..rd32(bytes, 28).unwrap_or(0).min(64) as usize).any(|i| {
-        let e = 64 + i * 40;
-        let graph = matches!(bytes.get(e..e + 4), Some(b"NODE" | b"EDGE" | b"MEMB"));
-        !graph && rd32(bytes, e + 4).is_some_and(|flags| flags & 6 != 0)
-    })
-}
-
-/// The bytes of the strings the rows of a file name, each as often as it is named. The string table holds a string once,
-/// the decoded form holds it once per field, so this (and not the file's length) is what the decoded values grow with.
-/// The readers do not limit it; it is allowed for here and reported with #982.
-pub fn expansion(bytes: &[u8]) -> usize {
-    let Some((_, n, strs)) = sections(bytes).find(|s| &s.0 == b"STRS") else {
-        return 0;
-    };
-    let len_of = |i: u64| -> usize {
-        let i = i as usize;
-        if i >= n {
-            return 0;
-        }
-        match (rd32(strs, i * 4), rd32(strs, i * 4 + 4)) {
-            (Some(a), Some(b)) => (b.saturating_sub(a) as usize).min(strs.len()),
-            _ => 0,
-        }
-    };
-    let mut total = 0usize;
-    for (tag, count, data) in sections(bytes) {
-        let (skip, columns) = match &tag {
-            b"NODE" | b"EDGE" | b"OPEN" => (0, 4),
-            b"ROWS" => (2, 1),
-            _ => continue,
-        };
-        // A column of `count` numbers, or of bytes, padded to 8.
-        let Some(wide) = count
-            .checked_mul(4)
-            .and_then(|b| b.checked_next_multiple_of(8))
-        else {
-            continue;
-        };
-        let start = skip * (count.min(data.len()).div_ceil(8) * 8);
-        for column in 0..columns {
-            let at = start.saturating_add(column * wide.min(data.len()));
-            for i in 0..count.min(data.len() / 4) {
-                if let Some(index) = rd32(data, at.saturating_add(i * 4)) {
-                    total = total.saturating_add(len_of(index));
-                }
-            }
-        }
-    }
-    total
 }
 
 /// The input as a container of `kind` whose header, table, checksums and trailer are right: the sections keep their tags,

@@ -24,8 +24,8 @@ mod view;
 use crate::lookup::LookupIndex;
 pub use lens_state::{LensSections, OverviewPlaces, OverviewRef, OverviewSet};
 pub use page::{
-    decode_page, encode_page, split_pages, Page, PageBody, PageOp, PageRow, KIND_PAGE,
-    PAGE_MAX_ROWS,
+    decode_page, encode_page, page_string_bytes, split_pages, Page, PageBody, PageOp, PageRow,
+    KIND_PAGE, PAGE_MAX_ROWS,
 };
 pub use view::{add_lookup, EdgeCols, GraphView, NodeCols};
 
@@ -67,6 +67,9 @@ const LAYR: u32 = tag(b"LAYR");
 /// Provisional (#910): the lens definitions of a record (one JSON object); see `lens_state`.
 const LENS: u32 = tag(b"LENS");
 const CKPT: u32 = tag(b"CKPT");
+// The sections of a page with rows of strings (see `page`; `named_bytes` reads them).
+const ROWS: u32 = tag(b"ROWS");
+const OPEN: u32 = tag(b"OPEN");
 /// Provisional (#910): the places of each lens's overview (binary columns); see `lens_state`.
 const OVWP: u32 = tag(b"OVWP");
 /// Provisional (#838): the lookup index (id, kind, name, qualified name; ADR 0045 I10); see `lookup`.
@@ -150,12 +153,21 @@ fn tag_name(t: u32) -> String {
         .collect()
 }
 
-/// What a reader is told: the size limit of one file (the host's request limit; at most `MAX_FILE`) and whether the section CRCs
-/// are verified (the header and table CRCs always are, and every structural check runs either way).
+/// The most bytes of strings the columns of one file may name when the host gives no limit of its own (#982): 4 GiB.
+pub const MAX_STRING_BYTES: u64 = 4 << 30;
+
+/// What a reader is told: the size limit of one file (the host's request limit; at most `MAX_FILE`), whether the section CRCs
+/// are verified (the header and table CRCs always are, and every structural check runs either way), and the decoded size.
+///
+/// The string table holds a string once, but a reader that copies strings per field (the typed graph, the compact columns, the
+/// rows of a page) holds it once per use, so the decoded size is not bounded by the file (#982). Such a reader sums what the
+/// columns name before it copies anything and refuses `tooLarge` above `max_string_bytes`. Readers that share the strings
+/// (`GraphView`, in place; `decode_index`, its own string block) do not expand and do not look at it.
 #[derive(Clone, Copy, Debug)]
 pub struct DecodeLimits {
     pub max_bytes: u64,
     pub verify_crc: bool,
+    pub max_string_bytes: u64,
 }
 
 impl Default for DecodeLimits {
@@ -163,6 +175,7 @@ impl Default for DecodeLimits {
         DecodeLimits {
             max_bytes: MAX_FILE,
             verify_crc: true,
+            max_string_bytes: MAX_STRING_BYTES,
         }
     }
 }
@@ -950,7 +963,7 @@ pub struct Checkpoint {
 
 /// The sizes a checkpoint file claims, before any column is decoded (as `claimed` does for a snapshot).
 pub fn claimed_checkpoint(bytes: &[u8], limits: &DecodeLimits) -> Result<Claimed, BinaryError> {
-    claim_of(&open(bytes, limits, KIND_CHECKPOINT)?)
+    claim_named(&open(bytes, limits, KIND_CHECKPOINT)?)
 }
 
 /// Reads a checkpoint file. A refusal builds nothing the caller keeps.
@@ -975,6 +988,7 @@ pub fn decode_checkpoint(bytes: &[u8], limits: &DecodeLimits) -> Result<Checkpoi
         .at(META));
     }
     let pool = Pool::parse(find(STRS).ok_or_else(|| BinaryError::bad("no STRS section"))?)?;
+    within(named_bytes(&pool, &sections), limits)?;
     let graph = get_graph(&pool, &sections, 0)?
         .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))?;
     let payload = match find(PAYL) {
@@ -1822,6 +1836,14 @@ impl<'a> Pool<'a> {
         );
         Ok(&self.text[a..b])
     }
+    /// The bytes of the string `index`; 0 for one that is not there (`NONE`, or out of range).
+    fn len_of(&self, index: u32) -> u64 {
+        if index >= self.count {
+            return 0;
+        }
+        let i = index as usize * 4;
+        u64::from(rd32(self.offsets, i + 4) - rd32(self.offsets, i))
+    }
     fn opt(&self, index: u32) -> Result<Option<&'a str>, BinaryError> {
         if index == NONE {
             Ok(None)
@@ -1972,6 +1994,78 @@ pub struct Claimed {
     /// The number of strings of the table.
     pub strings: u64,
     pub json_bytes: u64,
+    /// The bytes of the strings the columns name, each as often as it is named: what a decoded graph holds (#982). The streaming
+    /// reader knows it as far as it has read the graphs.
+    pub named_bytes: u64,
+}
+
+impl Claimed {
+    /// What the strings take at least, for a byte cap.
+    pub fn text_bytes(&self) -> u64 {
+        self.string_bytes.max(self.named_bytes)
+    }
+}
+
+/// The bytes of the strings that the columns of the graph sections (`NODE`, `EDGE`, `OPEN`: four columns of indices) and of
+/// `ROWS` (one, behind two columns of bytes) name. One pass over the indices, nothing copied; what does not fit is left to the
+/// reader to refuse.
+fn named_bytes(pool: &Pool<'_>, sections: &[Section<'_>]) -> u64 {
+    let mut total = 0u64;
+    for s in sections {
+        let (skip, columns) = match s.tag {
+            NODE | EDGE | OPEN => (0, 4),
+            ROWS => (2, 1),
+            _ => continue,
+        };
+        let Ok(count) = usize::try_from(s.count) else {
+            continue;
+        };
+        let (Some(bytes), Some(flags)) = (
+            count
+                .checked_mul(4)
+                .and_then(|b| b.checked_next_multiple_of(8)),
+            count.checked_next_multiple_of(8),
+        ) else {
+            continue;
+        };
+        let mut at = flags.saturating_mul(skip);
+        for _ in 0..columns {
+            let Some(column) = s.data.get(at..at.saturating_add(count.saturating_mul(4))) else {
+                break;
+            };
+            for index in column.chunks_exact(4) {
+                total = total.saturating_add(pool.len_of(rd32(index, 0)));
+            }
+            at = at.saturating_add(bytes);
+        }
+    }
+    total
+}
+
+/// The refusal of more strings than the limit: before any of them is copied. The reason does not name the sum, which the
+/// streaming reader knows only as far as it has come.
+fn within(named: u64, limits: &DecodeLimits) -> Result<(), BinaryError> {
+    if named <= limits.max_string_bytes {
+        return Ok(());
+    }
+    Err(BinaryError::new(
+        ErrorKind::TooLarge,
+        format!(
+            "the columns name more than {} bytes of strings",
+            limits.max_string_bytes
+        ),
+    )
+    .at(STRS))
+}
+
+/// `claim_of` with `named_bytes`. A string table that does not parse names nothing; the reader says what is wrong with it.
+fn claim_named(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
+    let mut claim = claim_of(sections)?;
+    let strs = sections.iter().find(|s| s.tag == STRS);
+    if let Some(Ok(pool)) = strs.map(Pool::parse) {
+        claim.named_bytes = named_bytes(&pool, sections);
+    }
+    Ok(claim)
 }
 
 fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
@@ -2003,14 +2097,15 @@ fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
     Ok(())
 }
 
-/// Checks the container and what the sections claim, and gives the claim. Cheap: no string or column is decoded.
+/// Checks the container and what the sections claim, and gives the claim. Cheap: no string is copied and no column is decoded
+/// (the indices are read once, for `named_bytes`).
 pub fn claimed(bytes: &[u8], limits: &DecodeLimits) -> Result<Claimed, BinaryError> {
-    claim_of(&open(bytes, limits, KIND_SNAPSHOT)?)
+    claim_named(&open(bytes, limits, KIND_SNAPSHOT)?)
 }
 
 /// `claimed` for a graph file (kind 1).
 pub fn claimed_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Claimed, BinaryError> {
-    claim_of(&open(bytes, limits, KIND_GRAPH)?)
+    claim_named(&open(bytes, limits, KIND_GRAPH)?)
 }
 
 fn claim_of(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
@@ -2062,6 +2157,7 @@ fn claim_from(
 /// rules of `import` (an empty or duplicate id, a dangling parent) are the import's, which runs on the graph after this.
 pub fn decode_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Graph, BinaryError> {
     let (sections, pool) = open_graph(bytes, limits)?;
+    within(named_bytes(&pool, &sections), limits)?;
     get_graph(&pool, &sections, 0)?.ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))
 }
 
@@ -2130,6 +2226,8 @@ pub fn decode_graph_compact<'a>(
     builder: &mut crate::compact::CompactBuilder,
 ) -> Result<Option<GraphIds<'a>>, BinaryError> {
     let (sections, pool) = open_graph(bytes, limits)?;
+    // The compact columns share the kinds and the ends, but copy every id and label: the same limit as the typed graph.
+    within(named_bytes(&pool, &sections), limits)?;
     read_compact(pool, &sections, 0, builder)?
         .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))
 }
@@ -2374,6 +2472,8 @@ fn decode_snapshot_in<'a>(
     let layr = find(LAYR).ok_or_else(|| BinaryError::bad("no LAYR section"))?;
     let mut snapshot: Snapshot = json(layr)?;
     apply_meta(&mut snapshot, &fields);
+    // All groups together, before the first is copied (also for the compact read, which copies ids and labels).
+    within(named_bytes(&pool, &sections), limits)?;
     snapshot.graph = get_graph(&pool, &sections, 0)?
         .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))?;
     snapshot.source_graph = get_graph(&pool, &sections, SOURCE)?.map(Arc::new);
@@ -2502,7 +2602,8 @@ impl SnapshotReader {
         }
     }
 
-    /// The sizes the file claims, once its header and table are in (a lower bound for a byte cap, as `claimed`).
+    /// The sizes the file claims, once its header and table are in (a lower bound for a byte cap, as `claimed`; `named_bytes`
+    /// grows as the graphs are read).
     pub fn claimed(&self) -> Option<Claimed> {
         self.claim
     }
@@ -2609,6 +2710,8 @@ impl SnapshotReader {
             Stage::Trailer => {
                 let header = self.header.as_ref().expect("the header is read");
                 check_trailer(&self.buf, header.table_crc, header.total - TRAILER, false)?;
+                // The last graph, so that its refusal comes from `feed`.
+                self.flush()?;
                 self.buf = Vec::new();
                 self.stage = Stage::Done;
             }
@@ -2625,6 +2728,10 @@ impl SnapshotReader {
                 .offset(e.offset));
         }
         let graph = matches!(e.tag, NODE | EDGE | MEMB);
+        // As `decode_snapshot`, which finds every other section by its tag without a group (#982).
+        if !graph && e.sflags & GROUP_BITS != 0 {
+            return Ok(());
+        }
         if !graph {
             self.flush()?;
         }
@@ -2642,6 +2749,17 @@ impl SnapshotReader {
             }
             NODE | EDGE | MEMB | LAYR | OPTS | SCOP | PAYL => {
                 if self.fields.is_none() {
+                    // A file that has no such section at all is refused as `decode_snapshot` refuses it.
+                    let has = |t: u32| {
+                        self.entries
+                            .iter()
+                            .any(|e| e.tag == t && e.sflags & GROUP_BITS == 0)
+                    };
+                    for (tag, why) in [(META, "no META section"), (STRS, "no STRS section")] {
+                        if !has(tag) {
+                            return Err(BinaryError::bad(why));
+                        }
+                    }
                     return Err(BinaryError::bad(
                         "a streamed file has META and STRS before its other sections",
                     )
@@ -2762,6 +2880,12 @@ impl SnapshotReader {
                 data: &h.data,
             })
             .collect();
+        // This is the earliest the strings of these sections are known, and before they are copied.
+        let claim = self.claim.as_mut().expect("the table is read");
+        claim.named_bytes = claim
+            .named_bytes
+            .saturating_add(named_bytes(&pool, &sections));
+        within(claim.named_bytes, &self.limits)?;
         let graph = get_graph(&pool, &sections, group)?;
         let at = match group {
             0 => 0,
@@ -3128,10 +3252,17 @@ mod tests {
         assert!(reader.claimed().is_none());
         let at = HEADER as usize + 40 * rd32(&bytes, 28) as usize;
         reader.feed(&bytes[63..at]).unwrap();
+        let whole = claimed(&bytes, &DecodeLimits::default()).unwrap();
+        // What the columns name is known once they are there.
         assert_eq!(
             reader.claimed(),
-            Some(claimed(&bytes, &DecodeLimits::default()).unwrap())
+            Some(Claimed {
+                named_bytes: 0,
+                ..whole
+            })
         );
+        reader.feed(&bytes[at..]).unwrap();
+        assert_eq!(reader.claimed(), Some(whole));
     }
 
     #[test]
@@ -3163,7 +3294,7 @@ mod tests {
         // The size limit applies to the declared total, before the body is read.
         let mut small = SnapshotReader::new(DecodeLimits {
             max_bytes: 100,
-            verify_crc: true,
+            ..DecodeLimits::default()
         });
         assert_eq!(
             small.feed(&bytes[..64]).unwrap_err().kind.name(),

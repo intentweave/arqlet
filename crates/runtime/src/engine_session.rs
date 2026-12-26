@@ -343,7 +343,6 @@ pub struct RecordLoader {
     refused: Option<String>,
     cap: Option<u64>,
     held: u64,
-    checked: bool,
 }
 
 impl RecordLoader {
@@ -352,21 +351,23 @@ impl RecordLoader {
         if let Some(refusal) = &self.refused {
             return Err(refusal.clone());
         }
-        let result = self
-            .reader
-            .feed(piece)
-            .map_err(|e| crate::binary::refusal(&e).to_string());
-        let result = result.and_then(|()| {
-            if let (false, Some(claim), Some(cap)) = (self.checked, self.reader.claimed(), self.cap)
-            {
-                self.checked = true;
-                let bound = crate::binary::claimed_model(&claim);
-                if bound > cap && bound > self.held {
-                    return Err(crate::cap::refusal(bound, cap, self.held).to_string());
-                }
+        let result = self.reader.feed(piece);
+        // The claim grows as the graphs are read (#982), so it is looked at after every piece.
+        let tells_size = match &result {
+            Ok(()) => true,
+            Err(e) => e.kind == arqlet_model::binary::ErrorKind::TooLarge,
+        };
+        let mut over = None;
+        if let (true, Some(claim), Some(cap)) = (tells_size, self.reader.claimed(), self.cap) {
+            let bound = crate::binary::claimed_model(&claim);
+            if bound > cap && bound > self.held {
+                over = Some(crate::cap::refusal(bound, cap, self.held).to_string());
             }
-            Ok(())
-        });
+        }
+        let result = match over {
+            Some(refusal) => Err(refusal),
+            None => result.map_err(|e| crate::binary::refusal(&e).to_string()),
+        };
         if let Err(refusal) = &result {
             self.refused = Some(refusal.clone());
         }
@@ -1548,9 +1549,38 @@ impl EngineSession {
             // The pages are read and checked first, and the rows of all of them together are limited before any is made JSON.
             let mut pages = Vec::new();
             let mut total = 0u64;
+            // The strings of all pages together, summed before a page is decoded (#982), against the session's cap or, without
+            // one, what one reader allows.
+            let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
+            let cap = self.max_bytes.or(default_cap);
+            let held = cap.map_or(0, |_| self.model_total());
+            let mut strings = 0u64;
             for file in
                 arqlet_model::binary::split_pages(bytes).map_err(|e| crate::binary::refusal(&e))?
             {
+                // The sizing reads no body: the section checksums are left to the decode.
+                let unchecked = arqlet_model::binary::DecodeLimits {
+                    verify_crc: false,
+                    ..limits
+                };
+                let named = arqlet_model::binary::page_string_bytes(file, &unchecked)
+                    .map_err(|e| crate::binary::refusal(&e))?;
+                strings = strings.saturating_add(named);
+                match cap {
+                    Some(cap) if strings > cap && strings > held => {
+                        return Err(crate::cap::refusal(strings, cap, held));
+                    }
+                    None if strings > limits.max_string_bytes => {
+                        return Err(json!({"ok": false, "error": "tooLarge",
+                            "reason": format!("the columns name more than {} bytes of strings", limits.max_string_bytes),
+                            "section": "STRS"}));
+                    }
+                    _ => {}
+                }
+                let limits = arqlet_model::binary::DecodeLimits {
+                    max_string_bytes: u64::MAX,
+                    ..limits
+                };
                 let page = arqlet_model::binary::decode_page(file, &limits)
                     .map_err(|e| crate::binary::refusal(&e))?;
                 if !page.diff {
@@ -1778,12 +1808,18 @@ impl EngineSession {
         };
         // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
         let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
+        let cap = self.max_bytes.or(default_cap);
+        let held = self.model_total();
+        let mut limits = limits;
+        // With a cap, the reader stops at what the cap allows (#982); `feed` answers that as the cap's refusal.
+        if let Some(cap) = cap {
+            limits.max_string_bytes = cap.max(held);
+        }
         RecordLoader {
             reader: arqlet_model::binary::SnapshotReader::new(limits),
             refused,
-            cap: self.max_bytes.or(default_cap),
-            held: self.model_total(),
-            checked: false,
+            cap,
+            held,
         }
     }
 
@@ -1923,7 +1959,7 @@ impl EngineSession {
             &arqlet_model::binary::DecodeLimits,
         ) -> Result<T, arqlet_model::binary::BinaryError>,
     ) -> Result<T, Value> {
-        let limits = Self::decode_limits(head)?;
+        let mut limits = Self::decode_limits(head)?;
         // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
         let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
         if let Some(cap) = self.max_bytes.or(default_cap) {
@@ -1933,6 +1969,8 @@ impl EngineSession {
             if bound > cap && bound > held {
                 return Err(crate::cap::refusal(bound, cap, held));
             }
+            // The host's cap has decided: the reader's own limit on strings is for a host without one (#982).
+            limits.max_string_bytes = u64::MAX;
         }
         decode(bytes, &limits).map_err(|e| crate::binary::refusal(&e))
     }
