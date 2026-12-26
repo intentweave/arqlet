@@ -28,9 +28,7 @@ pub const KIND_PAGE: u8 = 5;
 /// The most rows one page may claim, checked against the table before anything is allocated from it (`tooLarge`).
 pub const PAGE_MAX_ROWS: u64 = 1 << 20;
 
-const ROWS: u32 = tag(b"ROWS");
 const HASH: u32 = tag(b"HASH");
-const OPEN: u32 = tag(b"OPEN");
 const PROP: u32 = tag(b"PROP");
 const NODX: u32 = tag(b"NODX");
 
@@ -447,6 +445,17 @@ pub fn split_pages(bytes: &[u8]) -> Result<Vec<&[u8]>, BinaryError> {
     Ok(out)
 }
 
+/// The bytes of the strings the columns of a page file name (#982), without decoding it: a host that keeps the rows of several
+/// pages sums them before it decodes. `decode_page` holds each page alone to `max_string_bytes`.
+pub fn page_string_bytes(bytes: &[u8], limits: &DecodeLimits) -> Result<u64, BinaryError> {
+    let sections = open(bytes, limits, KIND_PAGE)?;
+    let strs = sections.iter().find(|s| s.tag == STRS);
+    Ok(match strs.map(Pool::parse) {
+        Some(Ok(pool)) => named_bytes(&pool, &sections),
+        _ => 0,
+    })
+}
+
 /// A page read from a file. Everything is checked before anything is allocated from a count: the container, the counts against the
 /// sections' lengths, the string indices, the padding, UTF-8; and with a content key, the key and the hash of every row with a body.
 pub fn decode_page(bytes: &[u8], limits: &DecodeLimits) -> Result<Page, BinaryError> {
@@ -495,6 +504,8 @@ pub fn decode_page(bytes: &[u8], limits: &DecodeLimits) -> Result<Page, BinaryEr
         .at(ROWS));
     }
     let pool = Pool::parse(need(STRS)?)?;
+    // The ids of `ROWS` and the strings of the bodies, before any is copied.
+    within(named_bytes(&pool, &sections), limits)?;
     let mut c = Columns {
         tag: ROWS,
         data: rows_s.data,

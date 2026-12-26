@@ -18,13 +18,14 @@ pub(crate) fn refusal(error: &BinaryError) -> Value {
 }
 
 /// What the file's own counts say the session will hold at least, in the portable model of the byte cap (`crate::cap`: 112 bytes
-/// a node, 96 an edge, and the strings once). A lower bound: the cap is checked again on what is decoded.
+/// a node, 96 an edge, and the strings: as often as the columns name them, as the typed graph holds them, #982). A lower bound:
+/// the cap is checked again on what is decoded.
 pub(crate) fn claimed_model(claim: &Claimed) -> u64 {
     claim
         .nodes
         .saturating_mul(112)
         .saturating_add(claim.edges.saturating_mul(96))
-        .saturating_add(claim.string_bytes)
+        .saturating_add(claim.text_bytes())
 }
 
 /// Provisional (#600): what a view over a graph file allocates at most, in the same portable model as `claimed_model`: the sort of

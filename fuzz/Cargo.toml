@@ -1,0 +1,67 @@
+# Fuzz targets of the binary readers (#982, ADR 0046). Not a member of the workspace and never published: it has its own
+# lock file, needs a nightly toolchain and cargo-fuzz (see run.sh).
+[package]
+name = "arqlet-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+arbitrary = { version = "=1.4.2", features = ["derive"] }
+arqlet-model = { path = "../crates/model" }
+libfuzzer-sys = "=0.4.13"
+serde_json = "1"
+
+# The readers must not overflow: the checks of a debug build stay on under the optimiser.
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "record"
+path = "fuzz_targets/record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph"
+path = "fuzz_targets/graph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "page"
+path = "fuzz_targets/page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lookup"
+path = "fuzz_targets/lookup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "checkpoint"
+path = "fuzz_targets/checkpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roundtrip"
+path = "fuzz_targets/roundtrip.rs"
+test = false
+doc = false
+bench = false

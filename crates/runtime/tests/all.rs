@@ -10,6 +10,8 @@ mod aggregate_labels;
 mod batch;
 #[path = "binary_compact.rs"]
 mod binary_compact;
+#[path = "binary_decoded_size.rs"]
+mod binary_decoded_size;
 #[path = "binary_graph.rs"]
 mod binary_graph;
 #[path = "binary_load_compact.rs"]
